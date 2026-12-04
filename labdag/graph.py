@@ -86,8 +86,8 @@ Number = DataType("Number", 0.0, "#4c9be8", parse=float)
 Text = DataType("Text", "", "#e8a23c", parse=str)
 # Takes Trigger. A type of that name stands for the one defined below.
 Bool = DataType("Bool", False, "#5fb760", takes=(DataType("Trigger"),))
-# The location of a file or folder, as text.
-Path = DataType("Path", "", "#a1887f", parse=str)
+# The location of a file or folder, as text. An input of this type also takes Text.
+Path = DataType("Path", "", "#a1887f", parse=str, takes=(Text,))
 # A NumPy array.
 Array = DataType("Array", color="#b07ce8")
 # A Python list of values of any type.
@@ -806,11 +806,11 @@ class Graph:
 
         def encoded(node):
             for name, port in node.inputs.items():
-                if (
-                    not port.persist
-                    or port.type.default is None
-                    or node.values[name] is None
-                    or name in node.files
+                if not port.persist or node.values[name] is None or name in node.files:
+                    continue
+                if port.type.default is None and (
+                    port.type.encode is None
+                    or any(source in index for source, _ in self.sources(node, name))
                 ):
                     continue
                 value = node.values[name]

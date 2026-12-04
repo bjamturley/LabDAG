@@ -33,7 +33,11 @@ def press(graph, button):
 
 
 def test_loader_finds_components_in_menu_order():
-    found = {name: sorted(cls.__name__ for cls in classes) for name, classes in PLUGINS.items()}
+    # The MNE plugin loads only where its extra is installed.
+    found = {
+        name: sorted(cls.__name__ for cls in classes)
+        for name, classes in PLUGINS.items() if name != "mne"
+    }
     assert list(found.items()) == [
         ("values", ["Bool", "Number", "Path", "Text"]),
         (
@@ -45,10 +49,14 @@ def test_loader_finds_components_in_menu_order():
                 "Image",
                 "ImageBuffer",
                 "List",
+                "Table",
                 "Video",
             ],
         ),
-        ("geometry", ["Box", "Ellipse", "Line", "Point", "Shape"]),
+        (
+            "geometry",
+            ["Box", "Cube", "Ellipse", "Line", "Mesh", "Point", "Point3D", "Shape", "Sphere"],
+        ),
         ("generators", ["Random", "Timer", "Waveform"]),
         (
             "functions",
@@ -70,7 +78,10 @@ def test_loader_finds_components_in_menu_order():
             ],
         ),
         ("functions.audio", ["FrequencyFilter", "Gain", "Mix", "Resample"]),
-        ("functions.geometry", ["Center", "Contains", "Distance", "Grow", "Intersects", "Shrink"]),
+        (
+            "functions.geometry",
+            ["Center", "Contains", "Distance", "Grow", "Intersects", "Project", "Shrink"],
+        ),
         (
             "functions.graphics",
             ["Dimensions", "Flip", "Grayscale", "Invert", "Mask", "Overlay", "Resize", "Rotate"],
@@ -101,7 +112,7 @@ def test_loader_finds_components_in_menu_order():
         ),
         ("logic", ["AND", "IF", "NAND", "NOR", "NOT", "OR", "XNOR", "XOR"]),
         ("events", ["Button", "Clock", "Delay", "Scheduler"]),
-        ("system", ["Camera", "Date", "Datetime", "Directory", "Microphone", "Time"]),
+        ("system", ["Camera", "Console", "Date", "Datetime", "Directory", "Microphone", "Time"]),
         ("networking", ["HTTP", "TCP", "UDP", "Webhook"]),
         (
             "table",
@@ -114,7 +125,7 @@ def test_loader_finds_components_in_menu_order():
                 "Transpose",
             ],
         ),
-        ("figures", ["BarPlot", "LinePlot", "ScatterPlot", "Table"]),
+        ("figures", ["BarPlot", "LinePlot", "ScatterPlot"]),
         (
             "outputs",
             [
@@ -157,10 +168,10 @@ def test_outputs_load_without_portaudio(monkeypatch):
 
 def test_each_concrete_default_data_type_has_a_node():
     kinds = set()
-    for category, classes in PLUGINS.items():
-        if category == "ponemah":
-            continue
+    for classes in PLUGINS.values():
         for cls in classes:
+            if not cls.__module__.startswith("plugins.default."):
+                continue
             for port in cls.ports.values():
                 ports = port.ports.values() if isinstance(port, ld.Stack) else (port,)
                 for field in ports:

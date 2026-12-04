@@ -1,5 +1,6 @@
 """Functions on points and shapes."""
 
+from dataclasses import replace
 from math import isfinite
 
 import labdag as ld
@@ -11,27 +12,47 @@ from labdag.geometry import (
     intersects,
     offset,
 )
+from labdag.mesh import CubeType, MeshInput, MeshType, Point3DType, SphereType
+
+POINT = replace(
+    PointType | Point3DType,
+    encode=lambda p: p.wire_type.encode(p),
+    decode=lambda data: (Point3DType if "z" in data else PointType).decode(data),
+)
 
 
 class Distance(ld.Node):
     """Measures the straight-line distance between two points in their coordinate units."""
 
-    a = GeometryInput(PointType)
-    b = GeometryInput(PointType)
+    a = GeometryInput(POINT)
+    b = GeometryInput(POINT)
     out = ld.Out(ld.Number)
 
     def update(self, ports):
-        self.out = self.a.distance(self.b) if None not in (self.a, self.b) else None
+        if self.a is None or self.b is None:
+            self.out = None
+        elif self.a.wire_type != self.b.wire_type:
+            raise ValueError("Distance requires two points of the same dimension.")
+        else:
+            self.out = self.a.distance(self.b)
+
+
+class CenterOutput(ld.Out):
+    def carried_type(self, source, value):
+        if source == ld.Any:
+            return ld.Any
+        return Point3DType if source == Point3DType or MeshType.accepts(source) else PointType
 
 
 class Center(ld.Node):
-    """Finds the area centroid of a polygon or the point halfway along a line.
+    """Finds the area centroid of a polygon or mesh, or the point halfway along a line.
 
     A zero-area polygon uses the center of its bounds. An empty shape clears the output.
+    Each mesh face contributes in proportion to its area. A mesh without faces clears the output.
     """
 
-    shape = ld.In(ShapeType)
-    out = ld.Out(PointType)
+    shape = ld.In(ShapeType | MeshType | CubeType | SphereType | Point3DType)
+    out = CenterOutput(ld.Any, like="shape", show_value=True)
 
     def update(self, ports):
         self.out = self.shape.center() if self.shape is not None else None
@@ -57,6 +78,17 @@ class Intersects(ld.Node):
 
     def update(self, ports):
         self.out = intersects(self.a, self.b)
+
+
+class Project(ld.Node):
+    """Projects mesh faces onto XY, XZ, or YZ and returns their filled 2D silhouette."""
+
+    mesh = MeshInput(MeshType)
+    plane = ld.In(ld.Text, "XY", choices=("XY", "XZ", "YZ"))
+    out = ld.Out(ShapeType)
+
+    def update(self, ports):
+        self.out = self.mesh.project(self.plane) if self.mesh is not None else None
 
 
 def boundary_offset(name, sign):

@@ -1,0 +1,91 @@
+"""Orbitable wireframe previews for 3D geometry nodes."""
+
+from math import cos, pi, sin
+
+import numpy as np
+from PyQt6.QtCore import QLineF, QPointF, Qt
+from PyQt6.QtGui import QColor, QPainter, QPen
+from PyQt6.QtWidgets import QWidget
+
+from labdag.geometry import GeometryObject
+from labdag.mesh import Cube, Sphere
+
+
+class MeshObject(GeometryObject):
+    def figure(self):
+        return MeshPreview()
+
+    def draw(self, figure):
+        value = self.sent.get("out") if self.graph.playing else self.current_value()
+        figure.set_mesh(value.mesh if isinstance(value, (Cube, Sphere)) else value)
+
+
+class MeshPreview(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.mesh = None
+        self.yaw = pi / 6
+        self.pitch = pi / 8
+        self.zoom = 1.0
+        self.drag = None
+        self.setProperty("canvasInput", True)
+        self.setAccessibleName("Mesh preview")
+        self.setToolTip("Drag to orbit · Scroll to zoom")
+        self.setAccessibleDescription(self.toolTip())
+
+    def set_mesh(self, mesh):
+        if mesh is self.mesh:
+            return
+        self.mesh = mesh
+        if mesh is not None and len(mesh.vertices):
+            low, high = mesh.vertices.min(axis=0), mesh.vertices.max(axis=0)
+            centered = mesh.vertices - (low / 2 + high / 2)
+            radius = np.hypot.reduce(centered, axis=1).max()
+            self.positions = centered / radius if radius else centered
+        self.update()
+
+    def paintEvent(self, event):
+        with QPainter(self) as painter:
+            painter.fillRect(self.rect(), QColor("#20282b"))
+            if self.mesh is None or not len(self.mesh.vertices):
+                return
+            right = (cos(self.yaw), sin(self.yaw), 0)
+            down = (
+                sin(self.yaw) * sin(self.pitch),
+                -cos(self.yaw) * sin(self.pitch),
+                -cos(self.pitch),
+            )
+            scale = 0.45 * min(self.width(), self.height()) * self.zoom
+            xy = self.positions @ np.array((right, down)).T * scale
+            xy += (self.width() / 2, self.height() / 2)
+            points = [QPointF(x, y) for x, y in xy]
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(QPen(QColor("#9cd9d0"), 1))
+            painter.drawLines([QLineF(points[a], points[b]) for a, b in self.mesh.edges])
+            painter.drawPoints(points)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.drag = event.position()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.drag is not None:
+            delta = event.position() - self.drag
+            self.drag = event.position()
+            self.yaw += delta.x() * 0.01
+            self.pitch = max(-pi / 2, min(pi / 2, self.pitch + delta.y() * 0.01))
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.drag = None
+            self.unsetCursor()
+
+    def wheelEvent(self, event):
+        steps = event.angleDelta().y() / 120 or event.pixelDelta().y() / 120
+        self.zoom = max(0.1, min(10, self.zoom * 1.15 ** max(-20, min(20, steps))))
+        self.update()
+        event.accept()

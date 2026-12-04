@@ -32,7 +32,7 @@ class GeometryEditor(QWidget):
         return self.instructions
 
     def preview(self):
-        value = self.node.value if self.node.uses_value else self.node.construct()
+        value = self.node.current_value()
         return Shape((value,)) if isinstance(value, Point) else value
 
     def layout_canvas(self):

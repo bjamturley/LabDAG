@@ -113,7 +113,7 @@ FILES = "LabDAG (*.dag)"
 ICONS = FilePath(__file__).with_name("icons")
 PLUGIN_LABELS = {
     "freesurfer": "FreeSurfer", "matlab": "MATLAB", "mouselite": "MouseLite",
-    "mne": "MNE", "bids": "BIDS", "fnirs": "fNIRS",
+    "mne": "MNE",
 }
 # The folder that keeps the chip configurations. Each is a .dag file of the name of its chip,
 # which describes the inside of the chip.
@@ -1743,7 +1743,8 @@ class Scene(QGraphicsScene):
         conditional = set()
         for node, port in stale:
             item = self.node_items.get(node)
-            if port in node.outputs or (item and item.editable_figure):
+            interactive = item and item.figure and item.figure.property("canvasInput")
+            if port in node.outputs or (item and item.editable_figure) or interactive:
                 self.drawn.add(node)
             for thing in [node, *self.path(node)]:
                 item = self.node_items.get(thing)

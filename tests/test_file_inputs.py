@@ -14,6 +14,8 @@ from labdag.graph import Graph
 from labdag.loader import load
 from labdag.ui import Scene, View, Viewer, Window
 from plugins.default.data import LoadCSV, LoadJSON, LoadSQLite
+from plugins.default.functions.arrays import Iterator
+from plugins.default.geometry import Mesh
 from plugins.default.objects import Audio, Image, Video
 from plugins.default.system import Directory
 from plugins.default.values import Path as PathNode
@@ -45,14 +47,16 @@ def test_desktop_files_preview_move_cancel_and_drop(app, tmp_path, snap):
     pixel = QImage(1, 1, QImage.Format.Format_RGB32)
     pixel.fill(QColor("red"))
     assert pixel.save(str(picture))
+    model = tmp_path / "triangle.OBJ"
+    model.write_text("v 0 0 3\nv 2 0 3\nv 0 4 3\nf 1 2 3\n", encoding="ascii")
     other = tmp_path / "notes.txt"
     other.touch()
     mime = QMimeData()
     mime.setUrls(
-        [QUrl.fromLocalFile(str(path)) for path in (csv, picture, other, tmp_path)]
+        [QUrl.fromLocalFile(str(path)) for path in (csv, picture, model, other, tmp_path)]
         + [QUrl("https://example.com/image.png")]
     )
-    plugins = {"table": [LoadCSV, Image, PathNode]}
+    plugins = {"table": [LoadCSV, Image, Mesh, PathNode]}
     scene = Scene(plugins)
     view = View(scene)
     view.resize(800, 600)
@@ -77,9 +81,10 @@ def test_desktop_files_preview_move_cancel_and_drop(app, tmp_path, snap):
     start, end = QPoint(340, 120), QPoint(475, 210)
     drag(QDragEnterEvent, start)
     previews = list(scene.file_previews)
-    assert [type(item.node) for item in previews] == [LoadCSV, Image, PathNode]
+    assert [type(item.node) for item in previews] == [LoadCSV, Image, Mesh, PathNode]
     assert previews[1].node.value is None
     assert previews[1].node.files == {"value": str(picture)}
+    assert previews[2].node.value is None and previews[2].node.files == {"value": str(model)}
     drag(QDragMoveEvent, end)
     first = previews[0]
     assert first.pos() == scene.grid(view.mapToScene(end) - first.header.center())
@@ -92,15 +97,19 @@ def test_desktop_files_preview_move_cancel_and_drop(app, tmp_path, snap):
     drag(QDragEnterEvent, start)
     drag(QDropEvent, QPointF(end))
     scene.graph.flush()
-    data, image, path = scene.graph.nodes
+    data, image, mesh, path = scene.graph.nodes
     assert not scene.file_previews and edits
     assert scene.position(data) == first.pos()
     assert data.path == str(csv) and list(data.sent["out"]) == [{"name": "mouse"}]
     assert image.sent["out"].pixelColor(0, 0) == QColor("red")
+    np.testing.assert_array_equal(mesh.sent["vertices_out"], [[0, 0, 3], [2, 0, 3], [0, 4, 3]])
+    np.testing.assert_array_equal(mesh.sent["faces_out"], [[0, 1, 2]])
     assert path.sent["out"] == str(other)
     saved = scene.dump()
     restored = Scene.from_data(plugins, saved)
     assert restored.dump() == saved
+    restored_mesh = restored.graph.nodes[2]
+    assert restored.node_items[restored_mesh].figure.mesh is restored_mesh.value
     scene.graph.pause()
     view.close()
 
@@ -111,6 +120,7 @@ def test_desktop_file_node_types(app, tmp_path):
         ("PNG", Image, "value"),
         ("mp4", Video, "value"),
         ("wav", Audio, "value"),
+        ("GLB", Mesh, "value"),
         ("JSON", LoadJSON, "path"),
         ("m", MATLABFunction, "file"),
         ("tsv", LoadCSV, "path"),
@@ -289,3 +299,17 @@ def test_missing_saved_file_opens_in_editor_and_can_be_replaced(app, monkeypatch
     assert sink.received == b"new"
     scene.graph.pause()
     window.close()
+
+
+def test_path_input_takes_text_from_an_iterator(tmp_path):
+    for name in ("a", "b"):
+        (tmp_path / f"{name}.csv").write_text(f"{name}\n1\n")
+    graph = Graph(failed=pytest.fail)
+    folder, each, load = (graph.add(cls) for cls in (Directory, Iterator, LoadCSV))
+    graph.connect(folder, "out", each, "items")
+    graph.connect(each, "out", load, "path")
+    folder.path = str(tmp_path)
+    graph.play()
+    for _ in range(4):
+        graph.flush()
+    assert list(load.sent["out"].columns) == ["b"]

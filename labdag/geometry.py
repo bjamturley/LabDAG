@@ -106,8 +106,27 @@ class VertexInput(GeometryInput):
         return super().receive(value)
 
 
-class GeometryNode(ObjectNode):
+class GeometryObject(ObjectNode):
     """Passes through supplied geometry or constructs it from the local inputs."""
+
+    def hidden_ports(self):
+        if self.uses_value:
+            return self.ports.keys() - self.outputs.keys() - {"value"}
+        return set()
+
+    def current_value(self):
+        return self.value if self.uses_value else self.construct()
+
+    def update(self, ports):
+        if self.uses_value and "value" not in ports and "out" in self.sent:
+            return
+        value = self.current_value()
+        self.out = value
+        self.send_components(value)
+
+
+class GeometryNode(GeometryObject):
+    """Edits planar geometry over an optional image or video."""
 
     reference = In(ImageType | VideoType)
 
@@ -116,21 +135,11 @@ class GeometryNode(ObjectNode):
         cls.ports["reference"] = cls.ports.pop("reference")
 
     def hidden_ports(self):
-        if self.uses_value:
-            return self.ports.keys() - self.outputs.keys() - {"value", "reference"}
-        return set()
+        return super().hidden_ports() - {"reference"}
 
     def update(self, ports):
-        if self.uses_value:
-            if "value" not in ports and "out" in self.sent:
-                return
-            value = self.value
-        else:
-            if ports == {"reference"} and "out" in self.sent:
-                return
-            value = self.construct()
-        self.out = value
-        self.send_components(value)
+        if ports != {"reference"} or "out" not in self.sent:
+            super().update(ports)
 
     def figure(self):
         return self.editor_type(self)
