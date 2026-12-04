@@ -1,0 +1,120 @@
+{
+  "nodes": [
+    {
+      "kind": "plugins.default.values.Number",
+      "stacks": {},
+      "values": {
+        "value": 0.0
+      },
+      "title": "Value",
+      "position": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "kind": "plugins.default.values.Number",
+      "stacks": {},
+      "values": {
+        "value": 90.0
+      },
+      "title": "Min",
+      "position": [
+        0.0,
+        175.0
+      ]
+    },
+    {
+      "kind": "plugins.default.logic.IF",
+      "stacks": {},
+      "values": {
+        "a": 0.0,
+        "test": "\u2265",
+        "b": 0.0
+      },
+      "title": "Min test",
+      "position": [
+        275.0,
+        125.0
+      ]
+    },
+    {
+      "kind": "plugins.default.values.Number",
+      "stacks": {},
+      "values": {
+        "value": 105.0
+      },
+      "title": "Max",
+      "position": [
+        0.0,
+        375.0
+      ]
+    },
+    {
+      "kind": "plugins.default.logic.IF",
+      "stacks": {},
+      "values": {
+        "a": 0.0,
+        "test": "\u2264",
+        "b": 1.0
+      },
+      "title": "Max test",
+      "position": [
+        275.0,
+        325.0
+      ]
+    },
+    {
+      "kind": "plugins.default.logic.AND",
+      "stacks": {},
+      "values": {
+        "a": true,
+        "b": true
+      },
+      "title": "In Range",
+      "position": [
+        575.0,
+        225.0
+      ]
+    }
+  ],
+  "links": [
+    [
+      0,
+      "out",
+      2,
+      "a"
+    ],
+    [
+      0,
+      "out",
+      4,
+      "a"
+    ],
+    [
+      1,
+      "out",
+      2,
+      "b"
+    ],
+    [
+      3,
+      "out",
+      4,
+      "b"
+    ],
+    [
+      2,
+      "out",
+      5,
+      "a"
+    ],
+    [
+      4,
+      "out",
+      5,
+      "b"
+    ]
+  ],
+  "chips": []
+}

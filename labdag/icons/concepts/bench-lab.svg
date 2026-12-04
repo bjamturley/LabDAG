@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+  <title>Bench Lab</title>
+  <g stroke="#20374a" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path fill="#fff" d="M31 35C38 20 51 15 64 15c15 0 27 6 34 20l5 33c-1 14-6 23-15 29-5 11-14 16-24 16s-19-5-24-16c-9-6-14-15-15-29z"/>
+    <path fill="#20374a" d="M34 30C25 28 16 39 12 48 8 56 6 67 9 76c2 6 7 7 11 2 7-9 8-23 14-35m60-13c9-2 18 9 22 18 4 8 6 19 3 28-2 6-7 7-11 2-7-9-8-23-14-35"/>
+    <path fill="none" d="M49 96q8 5 15-2 7 7 15 2m-15-2v-6"/>
+    <path fill="#20374a" d="M55 83q9-3 18 0-1 6-9 8-8-2-9-8z"/>
+  </g>
+  <path fill="#4c9be8" d="M12 47h104v9H12z"/>
+  <path fill="#d5ebfb" stroke="#20374a" stroke-width="4.5" d="M26 41q38-5 76 0 5 1 5 7l-2 17q-1 9-10 9H77q-4 0-7-5l-3-5q-3-4-6 0l-3 5q-3 5-7 5H33q-9 0-10-9l-2-17q0-6 5-7z"/>
+  <path d="M30 47q34-4 68 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+  <g fill="#20374a"><circle cx="45" cy="57" r="4.3"/><circle cx="83" cy="57" r="4.3"/></g>
+  <path d="M27 52v8m74-8v8" stroke="#6894ae" stroke-width="2.8" stroke-linecap="round"/>
+</svg>

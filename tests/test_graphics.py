@@ -1,0 +1,235 @@
+import numpy as np
+import pytest
+from PyQt6.QtGui import QColor
+
+import labdag as ld
+from labdag.geometry import Box, Ellipse, Line, Point, Shape
+from labdag.graph import Graph
+from labdag.images import Image, ImageType, pixels
+from labdag.video import ImageBuffer, Video, VideoType
+from plugins.default import graphics, objects
+
+
+def test_dimensions_follow_the_current_frame(app):
+    graph = Graph()
+    node = graph.add(graphics.Dimensions)
+    image = Image.from_array(np.zeros((3, 7), np.uint8))
+    frame = Image.from_array(np.zeros((8, 2), np.uint8))
+    graph.play()
+    try:
+        for value, size in (
+            (image, (7, 3)),
+            (Video(None, frame, 1.5), (2, 8)),
+            (ImageBuffer((image,), 10), (7, 3)),
+            (None, (None, None)),
+        ):
+            node.value = value
+            graph.flush()
+            assert (node.sent["width"], node.sent["height"]) == size
+    finally:
+        graph.pause()
+
+
+def test_mask_and_overlay_switch_between_a_still_file_and_buffer_playback(app, tmp_path):
+    errors = []
+    graph = Graph(failed=errors.append)
+    mask, overlay, invert, buffer = (
+        graph.add(cls)
+        for cls in (graphics.Mask, graphics.Overlay, graphics.Invert, objects.ImageBuffer)
+    )
+    graph.connect(mask, "out", overlay, "value")
+    graph.connect(overlay, "out", invert, "value")
+    still = Image.from_array(np.full((24, 32, 4), [60, 80, 100, 128], np.uint8))
+    path = tmp_path / "still.png"
+    assert still.save(str(path))
+    graph.set_file(mask, "value", str(path))
+    assert all(graph.resolve(node, "out") == ImageType for node in (mask, overlay, invert))
+    image_sink = graph.add(objects.Image)
+    graph.connect(invert, "out", image_sink, "value")
+
+    mask.shape = Box((Point(4, 4), Point(24, 20)))
+    overlay.shapes[0].shape = Point(8, 8)
+    graph.play()
+    try:
+        graph.flush()
+        annotated = overlay.sent["out"]
+        assert annotated.pixelColor(0, 0).alpha() == 0
+        assert annotated.pixelColor(8, 8) != still.pixelColor(8, 8)
+        assert annotated.pixelColor(16, 12) == still.pixelColor(16, 12)
+        inverted = image_sink.sent["out"]
+        assert inverted.pixelColor(16, 12).getRgb() == (195, 175, 155, 128)
+        preview = invert.figure()
+        invert.draw(preview)
+        assert preview.image == inverted and mask.hidden_ports() == {"loop"}
+
+        graph.connect(buffer, "out", mask, "value")
+        assert all(graph.resolve(node, "out") == VideoType for node in (mask, overlay, invert))
+        assert graph.resolve(image_sink, "value") == ImageType
+        buffer.image = still
+        graph.flush()
+        clip = invert.sent["out"]
+        assert isinstance(clip, Video) and clip.position == 0 and clip.image == inverted
+        assert image_sink.value is clip.image
+        assert mask.hidden_ports() == set() and overlay.hidden_ports() == {"loop"}
+        graph.disconnect(buffer, "out", mask, "value")
+        graph.flush()
+        assert isinstance(invert.sent["out"], Image) and invert.sent["out"] == inverted
+        assert graph.resolve(invert, "out") == ImageType and not errors
+    finally:
+        graph.pause()
+
+
+def test_dynamic_graphics_wire_carries_the_output_type_for_each_value():
+    class Source(ld.Node):
+        out = ld.Out(ld.Any)
+
+    errors = []
+    graph = Graph(failed=errors.append)
+    source, invert, sink = (graph.add(cls) for cls in (Source, graphics.Invert, objects.Image))
+    preview = graph.add(objects.Image)
+    graph.connect(source, "out", preview, "value")
+    graph.connect(source, "out", invert, "value")
+    graph.connect(invert, "out", sink, "value")
+    graph.play()
+    image = Image.from_array(np.array([[10]], np.uint8))
+    source.out = Video(None, image, 2.5)
+    graph.flush()
+    assert preview.value is image
+    assert invert.sent["out"].position == 2.5 and invert.sent_types["out"] == VideoType
+    assert sink.value is invert.sent["out"].image
+    assert graph.input_type(sink, "value") == ImageType
+    source.out = image
+    graph.flush()
+    assert invert.sent_types["out"] == ImageType and sink.value.pixelColor(0, 0).red() == 245
+    source.out = None
+    graph.flush()
+    assert preview.value is None and sink.value is None
+    assert not errors
+    graph.pause()
+
+
+def test_video_transforms_chain_and_reapply_to_the_source_frame(tmp_path):
+    errors = []
+    graph = Graph(failed=errors.append)
+    resize, rotate, flip, gray = (
+        graph.add(cls)
+        for cls in (graphics.Resize, graphics.Rotate, graphics.Flip, graphics.Grayscale)
+    )
+    for source, target in ((resize, rotate), (rotate, flip), (flip, gray)):
+        graph.connect(source, "out", target, "value")
+    resize.width, resize.height = 2, 3
+    graph.play()
+    path = tmp_path / "clip.mp4"
+    for second, rgb in enumerate(((255, 0, 0), (0, 255, 0)), start=1):
+        image = Image.from_array(np.array([[rgb, (0, 0, 255)]], np.uint8))
+        resize.value = Video(path, image, second / 4)
+        graph.flush()
+        clip = gray.sent["out"]
+        assert (clip.path, clip.position) == (path, second / 4)
+        luma = 76 if second == 1 else 150
+        np.testing.assert_array_equal(pixels(clip.image)[..., 0], [[luma] * 3, [29] * 3])
+        assert image.pixelColor(0, 0).getRgb() == (*rgb, 255)
+    flip.axis = "Vertical"
+    graph.flush()
+    np.testing.assert_array_equal(pixels(gray.sent["out"].image)[..., 0], [[29] * 3, [150] * 3])
+    resize.width = 0
+    graph.flush()
+    assert errors == ["Resize: Width and height must be positive whole numbers."]
+    resize.width = 1
+    graph.flush()
+    assert gray.sent["out"].image.height() == 1
+    graph.disconnect(resize, "out", rotate, "value")
+    graph.flush()
+    assert all(node.sent["out"] is None for node in (rotate, flip, gray))
+    graph.pause()
+
+
+@pytest.mark.parametrize(
+    ("shape", "inside", "outside"),
+    [
+        (Box((Point(2, 2), Point(10, 10))), (2, 2), (10, 10)),
+        (Ellipse((Point(2, 2), Point(10, 10))), (6, 6), (2, 2)),
+        (Line((Point(2, 6), Point(10, 6))), (6, 6), (6, 8)),
+        (Line((Point(2, 2), Point(10, 2), Point(10, 10))), (10, 6), (6, 6)),
+        (Point(7, 8), (7, 8), (8, 8)),
+        (
+            Shape.from_list(
+                [
+                    [(-3, -3), (12, -3), (12, 12), (-3, 12)],
+                    [(4, 4), (8, 4), (8, 8), (4, 8)],
+                ]
+            ),
+            (0, 0),
+            (5, 5),
+        ),
+    ],
+)
+def test_mask_invert_swaps_inside_and_outside_on_a_buffer(app, shape, inside, outside):
+    errors = []
+    graph = Graph(failed=errors.append)
+    mask = graph.add(graphics.Mask)
+    original = np.full((12, 12, 4), [40, 80, 120, 135], np.uint8)
+    image = Image.from_array(original)
+    mask.value = ImageBuffer((image,), 10)
+    mask.shape = shape
+    graph.play()
+    try:
+        graph.flush()
+        output = mask.sent["out"].image
+        assert output.pixelColor(*inside) == image.pixelColor(*inside)
+        assert output.pixelColor(*outside).alpha() == 0
+        mask.invert = True
+        graph.flush()
+        inverted = mask.sent["out"].image
+        assert inverted.pixelColor(*outside) == image.pixelColor(*outside)
+        np.testing.assert_array_equal(pixels(output)[..., 3] + pixels(inverted)[..., 3], 135)
+        mask.invert, mask.shape = False, Shape(())
+        graph.flush()
+        assert not pixels(mask.sent["out"].image)[..., 3].any()
+        mask.shape = None
+        graph.flush()
+        assert mask.sent["out"].image == image
+        np.testing.assert_array_equal(pixels(image), original)
+        assert not errors
+    finally:
+        graph.pause()
+
+
+def test_overlay_draws_shapes_and_tracks_each_rows_color_and_label(app):
+    errors = []
+    graph = Graph(failed=errors.append)
+    overlay = graph.add(graphics.Overlay)
+    graph.push(overlay, "shapes")
+    box, point = overlay.shapes
+    box.shape = Box((Point(8, 40), Point(30, 60)))
+    point.shape = Point(66, 40)
+    image = Image.from_array(np.zeros((70, 100), np.uint8))
+    overlay.value = Video(None, image, 3.5)
+    graph.play()
+    graph.flush()
+    unlabelled = overlay.sent["out"].image
+    box_color, point_color = unlabelled.pixelColor(8, 50), unlabelled.pixelColor(66, 40)
+    assert box_color != point_color
+    assert QColor("black") not in (box_color, point_color)
+    assert unlabelled.pixelColor(20, 50) == QColor("black")
+    assert image.pixelColor(8, 50) == QColor("black")
+    point.label = "A"
+    graph.flush()
+    with_label = pixels(overlay.sent["out"].image)
+    assert np.any(with_label[:38, 62:] != pixels(unlabelled)[:38, 62:])
+    point.label = "BB"
+    graph.move(overlay, "shapes", 1, 0)
+    graph.flush()
+    clip = overlay.sent["out"]
+    assert clip.position == 3.5
+    assert clip.image.pixelColor(8, 50) == box_color
+    assert clip.image.pixelColor(66, 40) == point_color
+    assert np.any(pixels(clip.image)[:38, 62:] != with_label[:38, 62:])
+    graph.pop(overlay, "shapes", 1)
+    graph.flush()
+    assert overlay.sent["out"].image.pixelColor(66, 40) == QColor("black")
+    graph.pop(overlay, "shapes", 0)
+    graph.flush()
+    assert overlay.sent["out"].image == image
+    assert not errors
+    graph.pause()

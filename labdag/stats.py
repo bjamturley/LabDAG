@@ -1,0 +1,69 @@
+"""Shared inputs and outputs for statistical nodes."""
+
+from math import isfinite, isnan
+
+import numpy as np
+
+import labdag as ld
+
+
+def numbers(value):
+    data = np.asarray(value)
+    if data.dtype.kind not in "biuf" or not np.isfinite(data).all():
+        raise ValueError("Use finite, real numbers for every observation.")
+    return data
+
+
+def sample(value, minimum=1, *, flatten=False):
+    data = numbers(value)
+    if flatten:
+        data = data.ravel()
+    if data.ndim != 1:
+        raise ValueError("Use a one-dimensional sample.")
+    if data.size < minimum:
+        unit = "observation" if minimum == 1 else "observations"
+        raise ValueError(f"Each sample needs at least {minimum} {unit}.")
+    return data
+
+
+def matched(*samples):
+    if len({len(data) for data in samples}) != 1:
+        raise ValueError("Paired samples must have the same length.")
+    return samples
+
+
+class SampleStatistic(ld.Node):
+    """Reduce all observations in a List or Array to one Number."""
+
+    array = ld.In(ld.Array | ld.List)
+    out = ld.Out(ld.Number)
+
+    def update(self, ports):
+        result = None
+        try:
+            if all(value is not None for value in self.values.values()):
+                result = float(self.calculate(sample(self.array, flatten=True)))
+        finally:
+            self.out = result
+
+
+class HypothesisTest(ld.Node):
+    """Send both results together and clear them when a test lacks a valid result."""
+
+    statistic = ld.Out(ld.Number)
+    p_value = ld.Out(ld.Number)
+    optional_inputs = ()
+
+    def update(self, ports):
+        statistic = p_value = None
+        try:
+            if all(
+                value is not None or name in self.optional_inputs
+                for name, value in self.values.items()
+            ):
+                result = self.calculate()
+                if isnan(result.statistic) or not isfinite(result.pvalue):
+                    raise ValueError("These observations give an undefined test result.")
+                statistic, p_value = float(result.statistic), float(result.pvalue)
+        finally:
+            self.statistic, self.p_value = statistic, p_value

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+  <title>Patch</title>
+  <path fill="#fff6e6" stroke="#452e28" stroke-width="4.5" stroke-linejoin="round" d="M25 48c-1-20 14-33 34-34 20-2 38 8 43 24l4 24q6 8 4 18-2 13-17 17-8 16-28 16-21-1-31-17-13-5-16-18z"/>
+  <path fill="#a95932" d="M62 17c18-2 32 8 37 21l4 23q-5 11-19 9c-12-1-21-11-21-23 1-11 7-22-1-30z"/>
+  <path fill="#452e28" d="M34 28c-12-2-22 10-25 27-3 14-3 32 1 42q4 8 13 1c13-10 19-32 18-50q0-15-7-20z"/>
+  <path fill="#dc9860" d="m12 47 27-3 1 8-29 3z"/>
+  <path fill="#eff9f8" fill-opacity=".84" stroke="#452e28" stroke-width="4.5" stroke-linejoin="round" d="m35 40 17-3 53 2q5 0 5 6l-1 17q-1 8-9 8h-9q-5 0-7-5l-3-5q-2-3-5 0l-4 7q-2 4-7 5l-17 1-11-5-5-22q-1-4 3-6z"/>
+  <path d="m48 40 3 28m-13-22 2 9m3-10 2 9" fill="none" stroke="#846c59" stroke-width="2.7" stroke-linecap="round"/>
+  <g fill="#452e28"><circle cx="62" cy="54" r="4"/><circle cx="96" cy="53" r="3.8"/>
+    <path d="M72 79q9-5 20-1 4 2 1 7-3 6-11 9-8-2-12-10-1-3 2-5z"/></g>
+  <path d="m82 92-1 4q-7 9-18 3m18-3q7 4 12 0" stroke="#452e28" stroke-width="3.8" fill="none" stroke-linecap="round"/>
+</svg>

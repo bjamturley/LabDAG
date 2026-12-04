@@ -1,0 +1,180 @@
+"""Nodes that collect values and group them."""
+
+import numpy as np
+
+import labdag as ld
+from labdag.audio import SAMPLE_RATE, AudioType
+from labdag.audio import Audio as AudioValue
+from labdag.graph import ObjectNode
+from labdag.images import Image as ImageValue
+from labdag.images import ImagePreview, ImageType
+from labdag.video import GraphicsNode, ImageBufferType, VideoType, check_frame_rate
+from labdag.video import ImageBuffer as BufferValue
+
+from .functions.arrays import sequence
+
+
+class CollectionInput(ld.In):
+    def check(self, value):
+        if value is None or isinstance(value, np.ndarray):
+            return
+        if self.type != ld.List or not isinstance(value, list):
+            raise ValueError(f"{self.name} expects {self.type.name} values.")
+
+
+def newest(collection, size):
+    if size is None or collection is None:
+        return collection
+    values = sequence(collection)
+    if len(values) <= size:
+        return collection
+    kept = values[len(values) - int(size) :]
+    return kept.copy() if isinstance(kept, np.ndarray) else kept
+
+
+def collector(kind, item_type, empty, add):
+    """Builds a collection from individual arrivals or accepts a whole collection."""
+
+    class Collector(ObjectNode):
+        value = CollectionInput(kind)
+        append = ld.In(item_type)
+        size = ld.In(ld.Number, None)
+        clear = ld.In(ld.Trigger)
+        out = ld.Out(kind, like="value", show_value=True)
+        items = empty
+        last_size = None
+
+        def hidden_ports(self):
+            return {"append", "clear"} if self.uses_value else set()
+
+        def update(self, ports):
+            supplied = self.uses_value
+            size = self.size
+            changed = (
+                "out" not in self.sent
+                or "value" in ports
+                or size != self.last_size
+                or (not supplied and bool(ports & {"clear", "append"}))
+            )
+            if not changed:
+                return
+            self.last_size = size
+            if size is not None and (not float(size).is_integer() or size < 0):
+                raise ValueError("Size must be blank or a nonnegative whole number.")
+            if not supplied:
+                if "clear" in ports:
+                    self.items = empty
+                if "append" in ports:
+                    self.items = add(self.items, self.append)
+            self.items = newest(self.items, size)
+            collection = newest(self.value, size) if supplied else self.items
+            if isinstance(collection, np.ndarray) and kind == ld.List:
+                collection = sequence(collection).tolist()
+            self.out = collection
+
+    Collector.__name__ = kind.name
+    Collector.__doc__ = (
+        f"Accepts {kind.name} values on value. Each value on append adds to the local collection. "
+        "Size keeps the newest items. Leave it blank for no cap."
+    )
+    return Collector
+
+
+List = collector(ld.List, ld.Any, [], lambda items, value: [*items, value])
+Array = collector(ld.Array, ld.Number, np.zeros(0), np.append)
+
+
+class Image(ImagePreview, ld.Node):
+    """Shows and sends the image from its input wire or selected file."""
+
+    value = ld.In(ImageType, drop_files=("image",))
+    out = ld.Out(ImageType, like="value")
+
+    def update(self, ports):
+        if self.value is not None or self.sent:
+            self.out = self.value
+
+
+class ImageBuffer(ld.Node):
+    """Keeps the latest images in arrival order. Capacity sets the maximum frame count.
+
+    Each image sends a snapshot, even before the buffer fills. FPS sets the playback and
+    export rate. A clear trigger empties the buffer.
+    """
+
+    image = ld.In(ImageType)
+    capacity = ld.In(ld.Number, 30)
+    fps = ld.In(ld.Number, 30)
+    clear = ld.In(ld.Trigger)
+    out = ld.Out(ImageBufferType)
+
+    def update(self, ports):
+        if not float(self.capacity).is_integer() or self.capacity < 1:
+            raise ValueError("Capacity must be a positive whole number.")
+        check_frame_rate(self.fps)
+        previous = self.sent.get("out")
+        frames = previous.frames if previous is not None and "clear" not in ports else ()
+        if "image" in ports and self.image is not None:
+            if self.image.isNull():
+                raise ValueError("The image is empty.")
+            frames = (*frames, ImageValue(self.image.copy()))
+        if frames or "clear" in ports:
+            self.out = BufferValue(frames[-int(self.capacity) :], self.fps)
+
+
+class Video(GraphicsNode):
+    """Plays a file or an image buffer, or shows the current frame from another Video.
+
+    Image inputs receive each frame. Video inputs receive the clip with its playback position.
+    """
+
+    value = ld.In(VideoType, drop_files=("video",))
+    out = ld.Out(VideoType, like="value")
+
+
+class Audio(ld.Node):
+    """Holds an audio clip. The sample rate input sets the rate for sample arrays.
+
+    The waveform shows the first channel against time in seconds.
+    """
+
+    value = ld.In(AudioType, drop_files=("audio",))
+    sample_rate = ld.In(ld.Number, SAMPLE_RATE)
+    out = ld.Out(AudioType, like="value")
+
+    def update(self, ports):
+        if isinstance(self.value, AudioValue):
+            if "value" in ports or not self.sent:
+                self.out = self.value
+        elif self.value is not None:
+            self.out = AudioValue(self.value, self.sample_rate)
+        elif self.sent and self.sent["out"] is not None:
+            self.out = None
+
+    def figure(self):
+        from .figures import Chart
+
+        return Chart(bars=False, dots=False)
+
+    def draw(self, figure):
+        from .figures import thin
+
+        clip = self.sent.get("out")
+        if clip is None:
+            figure.plot([], np.empty(0))
+            return
+        data = clip.samples if clip.samples.ndim == 1 else clip.samples[:, 0]
+        positions, levels = thin(data, figure.width())
+        figure.plot([("s", positions / clip.sample_rate)], levels)
+
+
+class Bundle(ld.Node):
+    """A trigger on the input sends all items together through their value outputs."""
+
+    trigger = ld.In(ld.Trigger)
+    items = ld.Stack(value=ld.In(ld.Any), out=ld.Out(ld.Any, like="value"))
+
+    def update(self, ports):
+        if "trigger" in ports:
+            for item in self.items:
+                item.out = item.value

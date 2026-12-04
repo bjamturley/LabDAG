@@ -1,0 +1,291 @@
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+from PyQt6.QtGui import QColor, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QImage
+from PyQt6.QtTest import QSignalSpy, QTest
+from PyQt6.QtWidgets import QFileDialog, QLineEdit, QToolButton
+
+import labdag as ld
+from labdag.__main__ import PLUGINS
+from labdag.graph import Graph
+from labdag.loader import load
+from labdag.ui import Scene, View, Viewer, Window
+from plugins.default.data import LoadCSV, LoadJSON, LoadSQLite
+from plugins.default.objects import Audio, Image, Video
+from plugins.default.system import Directory
+from plugins.default.values import Path as PathNode
+from plugins.matlab import MATLABFunction
+
+Binary = ld.DataType(
+    "Binary", load_file=lambda path: Path(path).read_bytes(), file_filter="Binary (*.bin)"
+)
+
+
+class BinarySource(ld.Node):
+    out = ld.Out(Binary)
+
+
+class BinarySink(ld.Node):
+    value = ld.In(Binary)
+    rows = ld.Stack(value=ld.In(Binary))
+
+    def update(self, ports):
+        if "value" in ports:
+            self.received = self.value
+
+
+@pytest.mark.parametrize("snap", [False, True])
+def test_desktop_files_preview_move_cancel_and_drop(app, tmp_path, snap):
+    csv = tmp_path / "two rows.CSV"
+    csv.write_text("name\nmouse\n", encoding="utf-8")
+    picture = tmp_path / "pixel.png"
+    pixel = QImage(1, 1, QImage.Format.Format_RGB32)
+    pixel.fill(QColor("red"))
+    assert pixel.save(str(picture))
+    other = tmp_path / "notes.txt"
+    other.touch()
+    mime = QMimeData()
+    mime.setUrls(
+        [QUrl.fromLocalFile(str(path)) for path in (csv, picture, other, tmp_path)]
+        + [QUrl("https://example.com/image.png")]
+    )
+    plugins = {"table": [LoadCSV, Image, PathNode]}
+    scene = Scene(plugins)
+    view = View(scene)
+    view.resize(800, 600)
+    view.show()
+    view.scale(1.5, 1.5)
+    view.centerOn(350, -210)
+    view.snap.setChecked(snap)
+    scene.graph.play()
+    edits = QSignalSpy(scene.edited)
+
+    def drag(kind, point):
+        event = kind(
+            point,
+            Qt.DropAction.CopyAction | Qt.DropAction.MoveAction,
+            mime,
+            Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+        app.sendEvent(view.viewport(), event)
+        assert event.isAccepted() and event.dropAction() == Qt.DropAction.CopyAction
+
+    start, end = QPoint(340, 120), QPoint(475, 210)
+    drag(QDragEnterEvent, start)
+    previews = list(scene.file_previews)
+    assert [type(item.node) for item in previews] == [LoadCSV, Image, PathNode]
+    assert previews[1].node.value is None
+    assert previews[1].node.files == {"value": str(picture)}
+    drag(QDragMoveEvent, end)
+    first = previews[0]
+    assert first.pos() == scene.grid(view.mapToScene(end) - first.header.center())
+    assert previews[1].y() > first.sceneBoundingRect().bottom()
+    assert not scene.dump()["nodes"] and not scene.graph.nodes and not edits
+    app.sendEvent(view.viewport(), QDragLeaveEvent())
+    assert not scene.file_previews and all(item.scene() is None for item in previews)
+    assert not scene.graph.nodes and not edits
+
+    drag(QDragEnterEvent, start)
+    drag(QDropEvent, QPointF(end))
+    scene.graph.flush()
+    data, image, path = scene.graph.nodes
+    assert not scene.file_previews and edits
+    assert scene.position(data) == first.pos()
+    assert data.path == str(csv) and list(data.sent["out"]) == [{"name": "mouse"}]
+    assert image.sent["out"].pixelColor(0, 0) == QColor("red")
+    assert path.sent["out"] == str(other)
+    saved = scene.dump()
+    restored = Scene.from_data(plugins, saved)
+    assert restored.dump() == saved
+    scene.graph.pause()
+    view.close()
+
+
+def test_desktop_file_node_types(app, tmp_path):
+    scene = Scene(load(PLUGINS))
+    for suffix, cls, port in (
+        ("PNG", Image, "value"),
+        ("mp4", Video, "value"),
+        ("wav", Audio, "value"),
+        ("JSON", LoadJSON, "path"),
+        ("m", MATLABFunction, "file"),
+        ("tsv", LoadCSV, "path"),
+        ("db", LoadSQLite, "path"),
+        ("sqlite3", LoadSQLite, "path"),
+        ("unknown", PathNode, "value"),
+    ):
+        assert scene.file_node(tmp_path / f"sample.{suffix}") == (cls, port)
+
+
+def test_directory_lists_files_on_selection_and_refresh(app, tmp_path, monkeypatch):
+    folder = tmp_path / "nested"
+    folder.mkdir()
+    first = tmp_path / "z.txt"
+    second = folder / "a.csv"
+    first.touch()
+    second.touch()
+
+    scene = Scene({"system": [Directory]})
+    scene.add(Directory, QPointF())
+    (node,) = scene.graph.nodes
+    scene.graph.play()
+    scene.graph.flush()
+    assert node.sent["out"] == []
+
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(tmp_path))
+    item = scene.node_items[node]
+    item.fields[node, "path"][0].findChild(QToolButton).click()
+    scene.graph.flush()
+    assert node.sent["out"] == [str(second), str(first)]
+
+    second.unlink()
+    third = folder / "b.json"
+    third.touch()
+    refresh = next(
+        button
+        for button in item.panel.findChildren(QToolButton)
+        if button.toolTip() == "Fire refresh"
+    )
+    refresh.click()
+    scene.graph.flush()
+    assert node.sent["out"] == [str(third), str(first)]
+
+    node.path = str(folder)
+    scene.graph.flush()
+    assert node.sent["out"] == [str(third)]
+    scene.graph.pause()
+
+
+def test_graph_keeps_file_separate_from_wire_across_save_and_load(tmp_path):
+    graph = Graph()
+    source, sink = graph.add(BinarySource), graph.add(BinarySink)
+    path = tmp_path / "sample.bin"
+    path.write_bytes(b"local")
+    graph.set_file(sink, "value", str(path))
+    graph.play()
+    graph.flush()
+    assert sink.received == b"local"
+    with pytest.raises(ValueError, match=r"missing\.bin"):
+        graph.set_file(sink, "value", str(tmp_path / "missing.bin"))
+    assert sink.value == b"local" and sink.files["value"] == str(path)
+    graph.connect(source, "out", sink, "value")
+    assert sink.value is None
+    with pytest.raises(ValueError, match="unwired"):
+        graph.set_file(sink, "value", str(path))
+    source.out = b"from wire"
+    graph.flush()
+    assert sink.received == b"from wire"
+    saved = json.loads(json.dumps(graph.dump()))
+    assert saved["nodes"][1]["files"] == {"value": str(path)}
+    path.unlink()
+    errors = []
+    restored = Graph(failed=errors.append)
+    source, sink = restored.load(saved, [BinarySource, BinarySink])
+    restored.play()
+    restored.flush()
+    assert not errors and sink.value is None
+    path.write_bytes(b"restored local")
+    restored.disconnect(source, "out", sink, "value")
+    restored.flush()
+    assert sink.received == b"restored local"
+    restored.set_file(sink, "value", "")
+    assert not sink.files and sink.value is None
+
+
+def test_unwired_input_offers_a_picker_and_undo_restores_a_stack_selection(
+    app, tmp_path, monkeypatch
+):
+    scene = Scene({"objects": [BinarySource, BinarySink]})
+    scene.add(BinarySource, QPointF())
+    scene.add(BinarySink, QPointF(400, 0))
+    source, sink = scene.graph.nodes
+    field = scene.node_items[sink].fields[sink, "rows.0.value"][0]
+    picker = field.findChild(QToolButton)
+    line = field.currentWidget().findChild(QLineEdit)
+    path = tmp_path / "sample.bin"
+    path.write_bytes(b"sample")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(path), args[-1]))
+    picker.click()
+    scene.refresh()
+    assert line.text() == str(path)
+    scene.graph.connect(source, "out", sink, "rows.0.value")
+    scene.rewire()
+    assert not picker.isVisibleTo(field) and field.isEnabled()
+    scene.graph.play()
+    source.out = b"live"
+    scene.graph.flush()
+    scene.refresh()
+    assert "live" in field.currentWidget().text()
+    scene.pop(sink, "rows", 0)
+    scene.undo()
+    scene.graph.flush()
+    assert sink.rows[0].value == b"live" and sink.files["rows.0.value"] == str(path)
+    scene.graph.disconnect(source, "out", sink, "rows.0.value")
+    scene.rewire()
+    scene.graph.flush()
+    assert sink.rows[0].value == b"sample"
+    scene.graph.pause()
+
+
+def test_wired_audio_input_opens_the_array_viewer_until_disconnected(app):
+    class Source(ld.Node):
+        out = ld.Out(ld.Array)
+
+    window = Window({"objects": [Source, Audio]})
+    window.show()
+    scene = window.scene
+    scene.add(Source, QPointF())
+    scene.add(Audio, QPointF(400, 0))
+    source, sink = scene.graph.nodes
+    field = scene.node_items[sink].fields[sink, "value"][0]
+    picker = field.currentWidget()
+    scene.graph.connect(source, "out", sink, "value")
+    scene.rewire()
+    scene.graph.play()
+    values = np.arange(6).reshape(3, 2)
+    source.out = values
+    scene.graph.flush()
+    scene.refresh()
+    viewer = field.currentWidget()
+    assert isinstance(viewer, Viewer) and viewer.isEnabled()
+    QTest.mouseClick(viewer, Qt.MouseButton.LeftButton)
+    assert viewer.popup.isVisible()
+    np.testing.assert_array_equal(viewer.items.rows, values.ravel())
+    viewer.popup.hide()
+    scene.graph.disconnect(source, "out", sink, "value")
+    scene.rewire()
+    assert field.currentWidget() is picker and viewer.items.rowCount() == 0
+    scene.graph.pause()
+    window.close()
+
+
+def test_missing_saved_file_opens_in_editor_and_can_be_replaced(app, monkeypatch, tmp_path):
+    plugins = {"objects": [BinarySink]}
+    window = Window(plugins)
+    window.scene.add(BinarySink, QPointF())
+    missing = tmp_path / "gone.bin"
+    missing.write_bytes(b"x")
+    window.scene.graph.set_file(window.scene.graph.nodes[0], "value", str(missing))
+    project = tmp_path / "files.dag"
+    project.write_text(json.dumps(window.scene.dump()), encoding="utf-8")
+    missing.unlink()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(project), ""))
+    window.open()
+    scene = window.scene
+    scene.graph.flush()
+    assert window.file == str(project)
+    assert str(missing) in window.view.message.text.text()
+    sink = scene.graph.nodes[0]
+    assert sink.value is None and sink.files == {"value": str(missing)}
+    replacement = tmp_path / "found.bin"
+    replacement.write_bytes(b"new")
+    scene.select_file(sink, "value", str(replacement))
+    scene.graph.play()
+    scene.graph.flush()
+    assert sink.received == b"new"
+    scene.graph.pause()
+    window.close()

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24" fill="none" stroke-linecap="round">
+  <defs><path id="plus" d="M5 12h14M12 5v14"/></defs>
+  <use xlink:href="#plus" stroke="white" stroke-opacity=".85" stroke-width="4"/>
+  <use xlink:href="#plus" stroke="#647380" stroke-width="1.8"/>
+</svg>

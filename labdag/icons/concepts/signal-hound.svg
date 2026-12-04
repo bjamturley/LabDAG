@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+  <title>Signal Hound</title>
+  <path fill="#214cb1" d="M19 113c6-12 13-24 13-39C15 76 6 68 8 57c3-16 16-31 34-39 11-5 23-7 34-4 13 3 20 15 22 27l3 14 18 9q5 2 3 8c-4 14-16 21-32 21h-9q-5 10-4 20z"/>
+  <path d="M14 66c7 5 21 3 28-3 9-8 13-20 13-31" fill="none" stroke="#fff" stroke-width="4.5" stroke-linecap="round"/>
+  <path fill="#fff" d="m50 34 25 3-1 7-27-3z"/>
+  <path fill="#d3eaff" stroke="#214cb1" stroke-width="3.5" stroke-linejoin="round" d="m62 33 32-2q8-1 10 6l3 17q1 7-6 9l-18 2q-8 1-13-6l-9-15q-4-7 1-11z"/>
+  <path d="m70 36 8 19" fill="none" stroke="#6398d0" stroke-width="3"/>
+  <path d="m64 39 3 7m2-8 3 7" fill="none" stroke="#214cb1" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="92" cy="47" r="4" fill="#214cb1"/>
+  <path fill="#15294c" d="M110 61q8-1 13 5 1 7-6 12-8-6-7-17z"/>
+  <path d="M87 81q10 4 20-1" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+  <path d="m34 97 18-6q8-3 15 0l10 4" fill="none" stroke="#fff" stroke-width="4"/>
+  <circle cx="52" cy="91" r="5" fill="#fff"/>
+</svg>

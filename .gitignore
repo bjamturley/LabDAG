@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.mne/
+*.egg-info/
+build/
+dist/
+.venv/
+.mne/
+
+# Data & artifacts
+/Data/
+/chips/**/*.dag
+!/chips/default/**/*.dag
+
+# Logs
+/logs/
+*.log
+
+# Editor
+.vscode/
+.idea/
+*.swp
+
+# OS
+Thumbs.db
+.DS_Store
+
+# AI tools and debugging
+.claude/
+.agents/
+scratch/
+sandbox/
+AGENTS.md
+CLAUDE.md
