@@ -8,6 +8,8 @@ from labdag.audio import Audio as AudioValue
 from labdag.graph import ObjectNode
 from labdag.images import Image as ImageValue
 from labdag.images import ImagePreview, ImageType
+from labdag.tables import Table as TableValue
+from labdag.tables import TablePreview, TableType, column_labels, distinct_names, labeled_columns
 from labdag.video import GraphicsNode, ImageBufferType, VideoType, check_frame_rate
 from labdag.video import ImageBuffer as BufferValue
 
@@ -82,6 +84,66 @@ def collector(kind, item_type, empty, add):
 
 List = collector(ld.List, ld.Any, [], lambda items, value: [*items, value])
 Array = collector(ld.Array, ld.Number, np.zeros(0), np.append)
+
+
+class TableInput(ld.In):
+    def receive(self, value):
+        if isinstance(value, list):
+            return TableValue.from_records(value)
+        if value is not None and not isinstance(value, TableValue):
+            raise ValueError(f"{self.name} expects a Table or a list of records.")
+        return value
+
+
+class Table(TablePreview, ObjectNode):
+    """Show and send a Table or a list of records on value.
+
+    Without a value, each column event logs one row with the latest cells.
+    Give each column a label or use its wire type. Fire clear to empty the log.
+    """
+
+    value = TableInput(
+        ld.DataType("Table or List", color=TableType.color, takes=(TableType, ld.List))
+    )
+    clear = ld.In(ld.Trigger)
+    columns = labeled_columns()
+    out = ld.Out(TableType, like="value", show_value=True)
+
+    def __init__(self, graph):
+        super().__init__(graph)
+        self.history = {}
+        self.row_count = 0
+
+    def hidden_ports(self):
+        return {"clear", "columns"} if self.uses_value else set()
+
+    def update(self, ports):
+        if self.uses_value:
+            if "value" in ports or "out" not in self.sent:
+                self.out = self.value
+            return
+        if "clear" in ports:
+            self.history.clear()
+            self.row_count = 0
+        append = any(port.endswith(".value") for port in ports)
+        history, columns = {}, {}
+        entries = self.columns
+        for entry, name in zip(entries, distinct_names(column_labels(entries)), strict=True):
+            cells = self.history.get(entry.prefix)
+            if cells is None:
+                cells = [None] * self.row_count
+            if append:
+                cells.append(entry.value)
+            history[entry.prefix] = columns[name] = cells
+        self.history = history
+        if append:
+            self.row_count += 1
+        self.out = TableValue(columns, row_count=self.row_count)
+
+    def draw(self, figure):
+        super().draw(figure)
+        if not self.uses_value:
+            figure.scrollToBottom()
 
 
 class Image(ImagePreview, ld.Node):

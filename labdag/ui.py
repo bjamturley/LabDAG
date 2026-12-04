@@ -111,7 +111,10 @@ PORT_RADIUS = 7
 GRID = 25
 FILES = "LabDAG (*.dag)"
 ICONS = FilePath(__file__).with_name("icons")
-PLUGIN_LABELS = {"matlab": "MATLAB", "mouselite": "MouseLite"}
+PLUGIN_LABELS = {
+    "freesurfer": "FreeSurfer", "matlab": "MATLAB", "mouselite": "MouseLite",
+    "mne": "MNE", "bids": "BIDS", "fnirs": "fNIRS",
+}
 # The folder that keeps the chip configurations. Each is a .dag file of the name of its chip,
 # which describes the inside of the chip.
 CHIPS = FilePath(__file__).parent.parent / "chips"
@@ -818,7 +821,8 @@ class NodeItem(QGraphicsItem):
                         yield declared.ports, f"{stack}.{key}."
 
         def add_figure():
-            self.figure.setFixedSize(QSize(*look["size"]) if "size" in look else FIGURE)
+            size = QSize(*look["size"]) if "size" in look else getattr(node, "figure_size", FIGURE)
+            self.figure.setFixedSize(size)
             column.addWidget(self.figure)
             scene.graph.call(node.draw, self.figure)
 
@@ -1036,13 +1040,14 @@ class Scene(QGraphicsScene):
     def __init__(self, plugins):
         super().__init__(-10000, -10000, 20000, 20000)
         self.plugins = plugins
-        self.file_nodes = {
-            kind: (cls, name)
-            for cls in chain.from_iterable(plugins.values())
-            for name, port in cls.ports.items()
-            if isinstance(port, In)
-            for kind in port.drop_files
-        }
+        self.file_nodes = {}
+        self.folder_nodes = {}
+        for cls in chain.from_iterable(plugins.values()):
+            for name, port in cls.ports.items():
+                if isinstance(port, In) and port.drop_files:
+                    folders = isinstance(port, FileInput) and port.directory
+                    targets = self.folder_nodes if folders else self.file_nodes
+                    targets.update(dict.fromkeys(port.drop_files, (cls, name)))
         self.file_previews = []
         self.graph = Graph(
             self.wake,
@@ -1050,6 +1055,7 @@ class Scene(QGraphicsScene):
             lambda link: self.lit.add(link),
             lambda node: self.drawn.add(node),
             self.failed.emit,
+            edited=self.edited.emit,
         )
         self.woke.connect(self.run, Qt.ConnectionType.QueuedConnection)
         # Set while a call of `run` waits in the event queue.
@@ -1905,10 +1911,16 @@ class Scene(QGraphicsScene):
             self.node_items[node].setSelected(True)
 
     def file_node(self, path):
-        """Finds the node and input that accept a local file."""
-        suffix = path.suffix.lower()
-        if suffix in self.file_nodes:
-            return self.file_nodes[suffix]
+        """Match a folder by its contents or a file by its suffix or media type."""
+        if path.is_dir():
+            return next(
+                (node for marker, node in self.folder_nodes.items() if (path / marker).is_file()),
+                None,
+            )
+        suffixes = path.suffixes
+        for index in range(len(suffixes)):
+            if match := self.file_nodes.get("".join(suffixes[index:]).lower()):
+                return match
         mime = QMimeDatabase().mimeTypeForFile(str(path), QMimeDatabase.MatchMode.MatchExtension)
         category = mime.name().partition("/")[0]
         if category == "image" and animated_image(QImageReader(str(path))):
@@ -1940,7 +1952,7 @@ class Scene(QGraphicsScene):
             if not url.isLocalFile():
                 continue
             path = FilePath(url.toLocalFile())
-            if not path.is_file() or not (target := self.file_node(path)):
+            if not (path.is_file() or path.is_dir()) or not (target := self.file_node(path)):
                 continue
             cls, port = target
             node = self.graph.create(cls)
@@ -2618,9 +2630,9 @@ class View(QGraphicsView):
             return consumed
         if event.modifiers() != Qt.KeyboardModifier.NoModifier:
             return False
-        self.z_held = True
         proxy = self.scene().focusItem()
         field = proxy.widget().focusWidget() if isinstance(proxy, QGraphicsProxyWidget) else None
+        self.z_held = True
         spot = self.viewport().mapFromGlobal(QCursor.pos())
         over_canvas = self.viewport().rect().contains(spot) and self.itemAt(spot) is not proxy
         self.typing_z = (
@@ -2669,7 +2681,7 @@ class View(QGraphicsView):
             return
         held = event.modifiers() & Qt.KeyboardModifier.ControlModifier
         modes = QGraphicsView.DragMode
-        if self.scroll_area_at(spot):
+        if self.wheel_target_at(spot):
             self.setDragMode(modes.NoDrag)
         else:
             self.setDragMode(modes.RubberBandDrag if held else modes.ScrollHandDrag)
@@ -2712,7 +2724,7 @@ class View(QGraphicsView):
             painter.setPen(QPen(QColor("#384756"), 0, Qt.PenStyle.DashLine))
             painter.drawLine(self.stroke)
 
-    def scroll_area_at(self, spot):
+    def wheel_target_at(self, spot):
         item = self.itemAt(spot)
         if isinstance(item, QGraphicsProxyWidget):
             root = item.widget()
@@ -2720,20 +2732,23 @@ class View(QGraphicsView):
             under = root.childAt(local) or root
         else:
             return None
-        while under and not isinstance(under, QAbstractScrollArea):
+        child = under
+        while under:
+            if under.property("canvasInput"):
+                return under
+            if isinstance(under, QAbstractScrollArea):
+                bars = (under.horizontalScrollBar(), under.verticalScrollBar())
+                return child if child in bars else under.viewport()
             under = under.parentWidget()
-        return under
+        return None
 
     def wheelEvent(self, event):
         spot = event.position().toPoint()
-        area = self.scroll_area_at(spot)
-        if area:
+        target = self.wheel_target_at(spot)
+        if target:
             proxy = self.itemAt(spot)
             root = proxy.widget()
             local = proxy.mapFromScene(self.mapToScene(spot))
-            child = root.childAt(local.toPoint())
-            bars = (area.horizontalScrollBar(), area.verticalScrollBar())
-            target = child if child in bars else area.viewport()
             wheel = QWheelEvent(
                 target.mapFrom(root, local), event.globalPosition(), event.pixelDelta(),
                 event.angleDelta(), event.buttons(), event.modifiers(), event.phase(),

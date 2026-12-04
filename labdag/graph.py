@@ -179,7 +179,7 @@ class In:
 
 
 class FileInput(In):
-    """A Path input with a picker for an existing file or folder."""
+    """Pick a path. Match dropped files by suffix or folders by a file inside them."""
 
     def __init__(self, *drop_files: str, directory: bool = False):
         super().__init__(Path, drop_files=drop_files)
@@ -367,6 +367,7 @@ class Graph:
         carried: Callable[[Link], None] = lambda link: None,
         updated: Callable[[Node], None] = lambda node: None,
         failed: Callable[[str], None] = lambda message: None,
+        edited: Callable[[], None] = lambda: None,
     ):
         self.wake = wake
         # Called when the latest value of a port changes.
@@ -376,6 +377,8 @@ class Graph:
         # Called after a node updates.
         self.updated = updated
         self.failed = failed
+        # A node calls this when it edits its saved configuration during execution.
+        self.edited = edited
         self.playing = False
         self.generation = 0
         self.nodes: list[Node] = []

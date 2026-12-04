@@ -9,9 +9,9 @@ import labdag as ld
 from labdag.graph import Graph, value_type
 from labdag.tables import Table, TableType
 from plugins.default.data import Filter, LoadCSV, LoadJSON, LoadSQLite, Sort, Transpose
-from plugins.default.figures import Table as TableNode
 from plugins.default.functions.arrays import Get, Iterator, Length, Slice
 from plugins.default.logic import IF
+from plugins.default.objects import Table as TableNode
 from plugins.default.outputs import SaveSQLite
 from plugins.default.system import Moment
 from plugins.default.values import Path as PathNode

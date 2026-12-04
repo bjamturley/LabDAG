@@ -37,13 +37,13 @@ from plugins.default import figures
 from plugins.default.audio import Gain
 from plugins.default.data import Filter, LoadCSV, LoadSQLite, Sort
 from plugins.default.events import Button, Delay, Scheduler
-from plugins.default.figures import Chart, Table
+from plugins.default.figures import Chart
 from plugins.default.functions import Convert, Operation, Round
 from plugins.default.functions.arrays import Get, Iterator
 from plugins.default.functions.geometry import Grow, Shrink
 from plugins.default.geometry import Box, Ellipse, Line, Point, Shape
 from plugins.default.graphics import Invert, Overlay, Resize
-from plugins.default.objects import Array, Bundle, Image, ImageBuffer, List, Video
+from plugins.default.objects import Array, Bundle, Image, ImageBuffer, List, Table, Video
 from plugins.default.outputs import Email, Notification, SaveVideo, Speakers
 from plugins.default.system import Date, Datetime, Time
 from plugins.default.system.camera import Camera
@@ -560,7 +560,7 @@ def test_plot_reveals_share_scale_with_a_second_x_axis(app):
 
 
 def test_table_history_follows_columns_through_move_remove_and_add(app):
-    scene = Scene({"figures": [Table]})
+    scene = Scene({"objects": [Table]})
     scene.add(Table, QPointF())
     table = scene.graph.nodes[0]
     scene.push(table, "columns")

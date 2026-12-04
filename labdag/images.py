@@ -150,15 +150,18 @@ class ImageView(QWidget):
             self.image_key = key
             self.update()
 
+    def image_rect(self):
+        size = self.image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        target = QRect(self.rect().topLeft(), size)
+        target.moveCenter(self.rect().center())
+        return target
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.fillRect(self.rect(), Qt.GlobalColor.black)
         if self.image is not None:
-            size = self.image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
-            target = QRect(self.rect().topLeft(), size)
-            target.moveCenter(self.rect().center())
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.drawImage(target, self.image)
+            painter.drawImage(self.image_rect(), self.image)
 
 
 class ImagePreview:
