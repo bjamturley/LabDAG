@@ -10,10 +10,12 @@ dependencies = [
     "shapely>=2.1",
     "sounddevice",
     "soundfile>=0.14.0",
+    "trimesh>=4.7",
 ]
 
 [project.optional-dependencies]
 basler = ["pypylon>=26.6"]
+mne = ["mne>=1.13", "scikit-learn"]
 mouselite = ["mouselite==0.1.3", "rfdetr>=1.12.1"]
 
 [project.scripts]

@@ -1,0 +1,68 @@
+# MNE
+
+The MNE plugin reads, cleans, epochs, and averages EEG and MEG recordings with [MNE-Python](https://mne.tools). Three wire types carry MNE's own objects: `Recording`, `Epochs`, and `Evoked`. Each node shows MNE's plot of the value it sends. A change to any field reruns the nodes that follow it. Ports take seconds, hertz, and microvolts.
+
+```bash
+uv run --extra mne labdag
+```
+
+## ERP example
+
+1. Drop a recording onto the canvas. A `Recording` node opens it and plots its traces.
+2. Wire `Recording → Filter → Epoch`. Set `low` to 0.1 and `high` to 30 on `Filter`. `Epoch` cuts one trial per event from 0.2 s before it to 0.5 s after it.
+3. Wire `Epoch` to two `Average` nodes and choose a condition in each. The dropdown lists the event labels of the recording.
+4. Wire both into `Contrast`, then into `Measure`. Choose a channel and a time window. `Measure` sends the mean, the peak, and the peak latency as numbers.
+
+The graph holds eight data wires and no trigger. Edit the filter band, the trial window, or the condition, and every figure and number downstream follows.
+
+## Clean a recording
+
+Place these nodes between `Recording` and `Epoch`.
+
+- `Montage` assigns channel positions from a standard cap layout. Scalp maps and interpolation need positions.
+- `Bad Channels` marks the channels you list and rebuilds each from its neighbors.
+- `Reference` references EEG to the channels you list, or to the average with a blank list.
+- `ICA` maps each component on the scalp. List the numbers of the blink and heartbeat components under `exclude`. The fit runs in the background, and the figure stays blank until it finishes. An edit to `exclude` reuses the fit.
+
+`Resample`, `Crop`, `Pick`, `Montage`, `Bad Channels`, and `Reference` take a recording, epochs, or a response, and send the same type.
+
+## Use the default nodes
+
+- Plot a waveform: wire `Samples.samples` to `LinePlot.y` and `Samples.time` to an axis row.
+- Choose trials: `Events` sends a table with a `time` and a `label` column. Wire it through the table nodes into `Epoch.events`, or wire a `Load CSV` table with those columns.
+- Run every file in a folder: wire `Directory → Iterator → Recording.path`, and wire `Measure.mean` to `List.append` at the end. The list collects one value per recording for the statistics nodes.
+- Keep a scalp map: wire `Topomap.out` to `Save Image`.
+
+## Nodes
+
+| Node | Inputs | Sends |
+| --- | --- | --- |
+| `Recording` | `path` | The recording in a FIF, EDF, BDF, GDF, BrainVision, EEGLAB, or Neuroscan file. |
+| `Filter` | `data`, `low`, `high`, `notch` | The recording between `low` and `high`, without the notch frequency and its harmonics. A blank field skips that part. |
+| `Resample` | `data`, `rate` | The data at `rate` samples per second. |
+| `Crop` | `data`, `begin`, `end` | The samples from `begin` to `end`. A blank field keeps that end. |
+| `Pick` | `data`, `channels` | The channels you list. |
+| `Montage` | `data`, `layout` | The data with a position for each channel that the layout names. |
+| `Bad Channels` | `data`, `channels`, `interpolate` | The data with those channels marked bad, or rebuilt from their neighbors. |
+| `Reference` | `data`, `channels` | EEG referenced to the mean of those channels, or of every channel. |
+| `ICA` | `data`, `components`, `exclude` | The recording or epochs without the components you exclude. |
+| `Events` | `recording` | A table with the time and the label of each event. |
+| `Epoch` | `recording`, `events`, `before`, `after`, `baseline`, `reject` | One trial per event. `reject` drops each trial whose EEG swings by more than that many microvolts. |
+| `Average` | `epochs`, `condition` | The mean response of one condition, or of every trial. |
+| `Contrast` | `a`, `b` | Response `a` minus response `b`. |
+| `Topomap` | `evoked`, `times` | An image with one scalp map per time. |
+| `Spectrum` | `data`, `low`, `high` | `frequencies` and the `power` of each channel in microvolts squared per hertz. |
+| `Samples` | `data`, `channel` | `time` and `samples` as arrays, for one channel or for all. |
+| `Measure` | `evoked`, `channel`, `begin`, `end` | `mean`, `peak`, and `latency` of one channel, or of the mean of all channels. |
+| `Save` | `data`, `path`, `save` | Nothing. Writes a FIF file each time `save` fires. |
+
+An unwired `Epochs` or `Evoked` input opens a FIF file that `Save` wrote.
+
+## Limits
+
+- Each node keeps the value it sends. A long recording costs its size once per node on its path, so place `Resample` or `Crop` early.
+- `Epoch` reads events from annotations, or from the trigger channel of a recording without annotations.
+- `reject` applies to EEG channels.
+- `Samples`, `Measure`, and `Spectrum` send microvolts for EEG, femtoteslas for magnetometers, and femtoteslas per centimeter for gradiometers.
+
+[Node implementation](../plugins/mne/__init__.py)
