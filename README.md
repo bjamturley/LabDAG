@@ -1,5 +1,9 @@
 # LabDAG
 
+<p align="center">
+  <img src="labdag/icons/app/node-dog.svg" alt="LabDAG app icon" width="96">
+</p>
+
 LabDAG is a Python dataflow research workbench. Because all functionality lives as simple Python modules, writing plugins for custom hardware and software is a breeze. LabDAG comes with several third-party integrations available.
 
 It also plays very friendly with your AI coding agent of choice for simple iteration. All key functions are exposed for headless development.
