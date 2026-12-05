@@ -4,6 +4,8 @@
 
 # LabDAG
 
+[![CI](https://github.com/bjamturley/LabDAG/actions/workflows/ci.yml/badge.svg)](https://github.com/bjamturley/LabDAG/actions/workflows/ci.yml)
+
 LabDAG is a Python dataflow research workbench. Because all functionality lives as simple Python modules, writing plugins for custom hardware and software is a breeze. LabDAG comes with several third-party integrations available.
 
 It also plays very friendly with your AI coding agent of choice for simple iteration. All key functions are exposed for headless development.
