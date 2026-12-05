@@ -12,8 +12,8 @@ import numpy as np
 import pytest
 
 from labdag.graph import Graph
-from plugins.default.outputs import SaveCSV
-from plugins.matlab import ARRAY_CLASSES, MATLABFunction
+from labdag.plugins.default.outputs import SaveCSV
+from labdag.plugins.matlab import ARRAY_CLASSES, MATLABFunction
 
 
 def wait_for(graph, condition, timeout=5):

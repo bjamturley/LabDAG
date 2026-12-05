@@ -4,8 +4,8 @@ from PyQt6.QtGui import QImage
 
 from labdag.graph import Graph
 from labdag.images import Image, pixels
-from plugins.default import graphics as tools
-from plugins.default.functions import Convert
+from labdag.plugins.default import graphics as tools
+from labdag.plugins.default.functions import Convert
 
 
 def transform(node, **inputs):

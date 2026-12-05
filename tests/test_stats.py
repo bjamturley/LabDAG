@@ -5,10 +5,10 @@ from scipy import stats
 
 import labdag as ld
 from labdag.graph import Graph
+from labdag.plugins.default.functions import stats as nodes
+from labdag.plugins.default.objects import Array, List
 from labdag.tables import Table
 from labdag.ui import Window
-from plugins.default.functions import stats as nodes
-from plugins.default.objects import Array, List
 
 
 def run(kind, **inputs):
@@ -174,7 +174,6 @@ def test_all_group_rows_contribute(kind, settings, result):
 @pytest.mark.parametrize(
     "kind, inputs, error",
     [
-        (nodes.Percentile, {"array": [1], "percentile": 101}, "between 0 and 100"),
         (nodes.Percentile, {"array": []}, "at least 1 observation"),
         (nodes.StandardDeviation, {"array": [1]}, "at least two"),
         (nodes.Correlation, {"x": [1, 1, 1], "y": [2, 3, 4]}, "variation"),
@@ -191,7 +190,7 @@ def test_all_group_rows_contribute(kind, settings, result):
 )
 def test_invalid_data_clears_the_result_and_reports_the_error(kind, inputs, error):
     node = run(kind, **inputs)
-    assert error in node.graph.failing[node.update]
+    assert error in node.graph.failing[node, "update"]
     assert node.sent == dict.fromkeys(node.outputs)
 
 
@@ -207,7 +206,7 @@ def test_paired_results_clear_on_error_and_recover_through_wires():
     b.value = [3, 1]
     graph.flush()
     assert test.sent == {"statistic": None, "p_value": None}
-    assert "same length" in graph.failing[test.update]
+    assert "same length" in graph.failing[test, "update"]
     b.value = C
     graph.flush()
     assert_test(test, stats.ttest_rel(A, C))

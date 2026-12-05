@@ -9,9 +9,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from labdag.graph import Graph
-from plugins.default.networking.http import HTTP, Webhook
-from plugins.default.networking.sockets import TCP, UDP
-from plugins.default.objects import List
+from labdag.plugins.default.networking.http import HTTP, Webhook
+from labdag.plugins.default.networking.sockets import TCP, UDP
+from labdag.plugins.default.objects import List
 
 
 @pytest.fixture

@@ -65,4 +65,4 @@ An unwired `Epochs` or `Evoked` input opens a FIF file that `Save` wrote.
 - `reject` applies to EEG channels.
 - `Samples`, `Measure`, and `Spectrum` send microvolts for EEG, femtoteslas for magnetometers, and femtoteslas per centimeter for gradiometers.
 
-[Node implementation](../plugins/mne/__init__.py)
+[Node implementation](../labdag/plugins/mne/__init__.py)

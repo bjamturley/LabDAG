@@ -1,20 +1,32 @@
 import json
 import sqlite3
 from contextlib import closing
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
 import labdag as ld
 from labdag.graph import Graph, value_type
+from labdag.plugins.default.data import (
+    Column,
+    Filter,
+    LoadCSV,
+    LoadJSON,
+    LoadSQLite,
+    Sort,
+    Transpose,
+)
+from labdag.plugins.default.functions import Convert
+from labdag.plugins.default.functions.arrays import Get, Iterator, Length, Mean, Slice
+from labdag.plugins.default.logic import IF
+from labdag.plugins.default.objects import Array, List
+from labdag.plugins.default.objects import Table as TableNode
+from labdag.plugins.default.outputs import SaveSQLite
+from labdag.plugins.default.system import Moment
+from labdag.plugins.default.values import Number
+from labdag.plugins.default.values import Path as PathNode
 from labdag.tables import Table, TableType
-from plugins.default.data import Filter, LoadCSV, LoadJSON, LoadSQLite, Sort, Transpose
-from plugins.default.functions.arrays import Get, Iterator, Length, Slice
-from plugins.default.logic import IF
-from plugins.default.objects import Table as TableNode
-from plugins.default.outputs import SaveSQLite
-from plugins.default.system import Moment
-from plugins.default.values import Path as PathNode
 
 
 @pytest.mark.parametrize("step", [False, True])
@@ -124,6 +136,36 @@ def test_saving_inputs_that_receive_table_rows_and_json_records():
     saved = json.loads(json.dumps(graph.dump([compare])))
     (copy,) = Graph().load(saved, [IF])
     assert copy.a == {"trial": [7, None]} and copy.test == "="
+
+
+def test_convert_restores_a_registered_target():
+    with patch.dict(ld.CONVERTIBLE):
+        distance = ld.DataType("Centimeters", convert=lambda meters: meters * 100)
+        graph = Graph(failed=pytest.fail)
+        number, convert = graph.add(Number), graph.add(Convert)
+        graph.connect(number, "out", convert, "value")
+        number.value, convert.to = 2, distance.name
+        graph.play()
+        graph.flush()
+        assert convert.sent["out"] == 200
+
+        restored = Graph(failed=pytest.fail)
+        _, copy = restored.load(graph.dump(), [Number, Convert])
+        restored.play()
+        restored.flush()
+        assert copy.to == distance.name and copy.sent["out"] == 200
+
+
+def test_table_connects_to_lists_of_records_and_rejects_array_wires():
+    graph = Graph(failed=pytest.fail)
+    array, records, table = (graph.add(cls) for cls in (Array, List, TableNode))
+    with pytest.raises(ValueError, match="Array -> Table or List input mismatch"):
+        graph.connect(array, "out", table, "value")
+    graph.connect(records, "out", table, "value")
+    records.value = [{"trial": 1}, {"trial": 2}]
+    graph.play()
+    graph.flush()
+    assert list(table.sent["out"]) == records.value
 
 
 def test_load_json_on_selection_and_reload(tmp_path):
@@ -511,3 +553,23 @@ def test_table_disconnect_restores_local_log():
     graph.disconnect(other, "out", table, "value")
     graph.flush()
     assert list(table.sent["out"]["p"]) == [3, 7]
+
+
+def test_column_sends_the_cells_of_the_chosen_column_as_an_array():
+    graph = Graph()
+    column, mean = graph.add(Column), graph.add(Mean)
+    graph.connect(column, "out", mean, "array")
+    graph.play()
+    column.table = Table({"dose": [1.0, 3.0], "mouse": ["a", "b"]})
+    graph.flush()
+    assert column.inputs["column"].choices == ("dose", "mouse") and column.column == "dose"
+    assert mean.sent["out"] == 2.0
+    column.column = "mouse"
+    graph.flush()
+    assert column.sent["out"].tolist() == ["a", "b"]
+    column.table = Table({"weight": [3.0]})
+    graph.flush()
+    assert "Unknown column 'mouse'" in graph.failing[column, "update"]
+    column.table = None
+    graph.flush()
+    assert column.sent["out"] is None and column.inputs["column"].choices == ("",)

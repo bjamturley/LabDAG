@@ -1,18 +1,19 @@
 import json
 import time
 from itertools import pairwise
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
 import labdag as ld
 from labdag.graph import Graph
+from labdag.plugins.default.functions.arrays import Iterator
+from labdag.plugins.default.objects import List
 from labdag.tables import Table
-from plugins.default.functions.arrays import Iterator
-from plugins.default.objects import List
 
 mne = pytest.importorskip("mne")
-import plugins.mne as m  # noqa: E402
+import labdag.plugins.mne as m  # noqa: E402
 
 RATE = 250
 
@@ -241,13 +242,13 @@ def test_ica_fits_in_the_background_and_excludes_without_a_new_fit(graph):
     graph.play()
     source.out = raw
     graph.flush()
-    assert ica.busy and ica.sent["out"] is None
+    assert ica.fit is None and ica.sent["out"] is None
     ica.components = 4
     graph.flush()
     ica.components = 3
     graph.flush()
     wait_for(graph, lambda: ica.sent["out"] is not None)
-    assert not ica.busy and ica.fit.n_components_ == 3
+    assert ica.fit.n_components_ == 3
     assert np.allclose(ica.sent["out"].get_data(), raw.get_data())
 
     fit = ica.fit
@@ -265,6 +266,21 @@ def test_ica_fits_in_the_background_and_excludes_without_a_new_fit(graph):
     ica.components = 20
     wait_for(graph, lambda: errors)
     assert errors[0].startswith("ICA: ") and ica.sent["out"] is None
+
+
+def test_ica_restarts_an_interrupted_fit_on_play(graph, monkeypatch):
+    ica = graph.add(m.ICA)
+    background = Mock()
+    monkeypatch.setattr(ica, "background", background)
+    ica.components = 2
+    ica.data = mne.io.RawArray(np.zeros((2, 10)), mne.create_info(["Fp1", "Fp2"], RATE, "eeg"))
+    graph.play()
+    graph.flush()
+    assert background.call_count == 1
+    graph.pause()
+    graph.play()
+    graph.flush()
+    assert background.call_count == 2
 
 
 def test_samples_and_spectrum_send_microvolts(graph):

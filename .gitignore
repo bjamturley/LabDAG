@@ -17,7 +17,6 @@ dist/
 # Data & artifacts
 /Data/
 /chips/**/*.dag
-!/chips/default/**/*.dag
 
 # Logs
 /logs/

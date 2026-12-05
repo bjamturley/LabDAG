@@ -1,0 +1,157 @@
+{
+  "version": 2,
+  "nodes": [
+    {
+      "kind": "labdag.counter",
+      "stacks": {},
+      "values": {
+        "interval": 1.0
+      },
+      "locked": [
+        "interval",
+        "reset"
+      ],
+      "position": [
+        -325.0,
+        -125.0
+      ]
+    },
+    {
+      "kind": "labdag.gate",
+      "stacks": {
+        "items": [
+          0
+        ]
+      },
+      "values": {},
+      "title": "out",
+      "position": [
+        675.0,
+        -150.0
+      ]
+    },
+    {
+      "kind": "labdag.if",
+      "stacks": {},
+      "values": {
+        "test": ">",
+        "b": 0.0
+      },
+      "locked": [
+        "b",
+        "test"
+      ],
+      "position": [
+        25.0,
+        -50.0
+      ]
+    },
+    {
+      "kind": "labdag.and",
+      "stacks": {},
+      "values": {},
+      "position": [
+        425.0,
+        -25.0
+      ]
+    },
+    {
+      "kind": "labdag.operation",
+      "stacks": {
+        "numbers": [
+          0,
+          1
+        ]
+      },
+      "values": {
+        "operation": "mod"
+      },
+      "locked": [
+        "operation"
+      ],
+      "position": [
+        -100.0,
+        150.0
+      ]
+    },
+    {
+      "kind": "labdag.if",
+      "stacks": {},
+      "values": {
+        "test": "=",
+        "b": 0.0
+      },
+      "locked": [
+        "b",
+        "test"
+      ],
+      "position": [
+        175.0,
+        150.0
+      ]
+    },
+    {
+      "kind": "labdag.number",
+      "stacks": {},
+      "values": {
+        "value": 10.0
+      },
+      "title": "Every N Items",
+      "position": [
+        -400.0,
+        225.0
+      ]
+    }
+  ],
+  "links": [
+    [
+      0,
+      "out",
+      2,
+      "a"
+    ],
+    [
+      0,
+      "value_out",
+      1,
+      "items.0.value"
+    ],
+    [
+      2,
+      "out",
+      3,
+      "a"
+    ],
+    [
+      0,
+      "out",
+      4,
+      "numbers.0.value"
+    ],
+    [
+      4,
+      "out",
+      5,
+      "a"
+    ],
+    [
+      6,
+      "out",
+      4,
+      "numbers.1.value"
+    ],
+    [
+      5,
+      "out",
+      3,
+      "b"
+    ],
+    [
+      3,
+      "out",
+      1,
+      "enabled"
+    ]
+  ],
+  "chips": []
+}

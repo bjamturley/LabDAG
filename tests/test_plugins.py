@@ -4,18 +4,21 @@ import json
 import sys
 import threading
 import time
-from pathlib import Path
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
+from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
+from PyQt6.QtSerialPort import QSerialPort
 
 import labdag as ld
+from labdag import loader
 from labdag.audio import Audio as AudioValue
 from labdag.graph import Graph
 from labdag.loader import load
 
-PLUGINS = load(Path(__file__).parent.parent / "plugins")
+PLUGINS = load()
 NODES = {cls.__name__: cls for classes in PLUGINS.values() for cls in classes}
 ARRAY_NODES = {cls.__name__: cls for cls in PLUGINS["functions.arrays"]}
 
@@ -36,10 +39,11 @@ def test_loader_finds_components_in_menu_order():
     # The MNE plugin loads only where its extra is installed.
     found = {
         name: sorted(cls.__name__ for cls in classes)
-        for name, classes in PLUGINS.items() if name != "mne"
+        for name, classes in PLUGINS.items()
+        if name != "MNE"
     }
     assert list(found.items()) == [
-        ("values", ["Bool", "Number", "Path", "Text"]),
+        ("values", ["Bool", "Color", "Note", "Number", "Path", "Text"]),
         (
             "objects",
             [
@@ -60,7 +64,17 @@ def test_loader_finds_components_in_menu_order():
         ("generators", ["Random", "Timer", "Waveform"]),
         (
             "functions",
-            ["Convert", "Counter", "Gate", "Merge", "Operation", "Round", "Type", "TypeCheck"],
+            [
+                "Convert",
+                "Counter",
+                "Gate",
+                "Merge",
+                "Operation",
+                "Python",
+                "Round",
+                "Type",
+                "TypeCheck",
+            ],
         ),
         (
             "functions.arrays",
@@ -112,11 +126,24 @@ def test_loader_finds_components_in_menu_order():
         ),
         ("logic", ["AND", "IF", "NAND", "NOR", "NOT", "OR", "XNOR", "XOR"]),
         ("events", ["Button", "Clock", "Delay", "Scheduler"]),
-        ("system", ["Camera", "Console", "Date", "Datetime", "Directory", "Microphone", "Time"]),
+        (
+            "system",
+            [
+                "Camera",
+                "Console",
+                "Date",
+                "Datetime",
+                "Directory",
+                "Microphone",
+                "Serial",
+                "Time",
+            ],
+        ),
         ("networking", ["HTTP", "TCP", "UDP", "Webhook"]),
         (
             "table",
             [
+                "Column",
                 "Filter",
                 "LoadCSV",
                 "LoadJSON",
@@ -141,8 +168,8 @@ def test_loader_finds_components_in_menu_order():
             ],
         ),
         ("basler", ["BaslerCamera"]),
-        ("matlab", ["MATLABFunction"]),
-        ("mouselite", ["MouseLite"]),
+        ("MATLAB", ["MATLABFunction"]),
+        ("MouseLite", ["MouseLite"]),
         ("ponemah", ["Ponemah"]),
     ]
 
@@ -150,7 +177,7 @@ def test_loader_finds_components_in_menu_order():
 def test_outputs_load_without_portaudio(monkeypatch):
     monkeypatch.setitem(sys.modules, "sounddevice", None)
     monkeypatch.delitem(sys.modules, NODES["Speakers"].__module__)
-    outputs = load(Path(__file__).parent.parent / "plugins")["outputs"]
+    outputs = load()["outputs"]
     nodes = {cls.__name__: cls for cls in outputs}
     assert set(nodes) == {
         "Speakers",
@@ -170,7 +197,7 @@ def test_each_concrete_default_data_type_has_a_node():
     kinds = set()
     for classes in PLUGINS.values():
         for cls in classes:
-            if not cls.__module__.startswith("plugins.default."):
+            if not cls.__module__.startswith("labdag.plugins.default."):
                 continue
             for port in cls.ports.values():
                 ports = port.ports.values() if isinstance(port, ld.Stack) else (port,)
@@ -855,6 +882,24 @@ def test_iterator_sends_each_item_on_its_own_downstream_turn():
     assert len(sink.items) == 7 and graph.deferred.empty()
 
 
+def test_iterator_finishes_each_list_from_a_single_update():
+    class Lists(ld.Node):
+        out = ld.Out(ld.List)
+
+        def update(self, ports):
+            self.out = [1, 2]
+            self.out = [3, 4]
+
+    graph = playing()
+    lists, iterator, sink = (graph.add(cls) for cls in (Lists, NODES["Iterator"], NODES["List"]))
+    graph.connect(lists, "out", iterator, "items")
+    graph.connect(iterator, "out", sink, "append")
+    graph.flush(through_current=True)
+    assert sink.items == [1]
+    graph.flush()
+    assert sink.items == [1, 2, 3, 4]
+
+
 def test_iterator_steps_pauses_wraps_and_restarts_with_new_input():
     graph = playing()
     iterator, button, sink = (graph.add(NODES[name]) for name in ("Iterator", "Button", "List"))
@@ -1398,3 +1443,207 @@ def test_clock_keeps_its_schedule_when_an_input_receives_the_value_it_has():
         graph.flush()
     assert 3 <= sink.fired <= 6
     graph.pause()
+
+
+def write_plugins(folder, **modules):
+    folder.mkdir()
+    for name, source in modules.items():
+        (folder / f"{name}.py").write_text(source, encoding="utf-8")
+
+
+NODE = """import labdag as ld
+
+
+class {name}(ld.Node):
+    KIND = "rig.{name}"
+    value = ld.In(ld.Number)
+"""
+
+
+def test_loader_skips_private_modules_and_records_why_a_plugin_failed(tmp_path):
+    write_plugins(
+        tmp_path / "lab_rig",
+        scale=NODE.format(name="Scale"),
+        _base=NODE.format(name="Base"),
+        scope="import vendor_sdk_that_is_absent\n",
+        imaging='import labdag as ld\n\nImageType = ld.DataType("Image")\n'
+        + NODE[20:].format(name="Frame"),
+    )
+    failed = {}
+    plugins = load(tmp_path / "lab_rig", failed)
+    assert {place: [cls.__name__ for cls in classes] for place, classes in plugins.items()} == {
+        "scale": ["Scale"]
+    }
+    assert failed == {
+        "scope": "No module named 'vendor_sdk_that_is_absent'",
+        "imaging": "labdag defines another type named Image.",
+    }
+
+
+def test_loader_finds_the_plugins_that_distributions_register(tmp_path, monkeypatch):
+    package = tmp_path / "site" / "lab_sensor"
+    package.parent.mkdir()
+    write_plugins(package, __init__=NODE.format(name="Probe"), pressure=NODE.format(name="Gauge"))
+    write_plugins(tmp_path / "lab_empty")
+    monkeypatch.syspath_prepend(str(package.parent))
+    points = [SimpleNamespace(name="sensors", value="lab_sensor")]
+    monkeypatch.setattr(
+        loader, "entry_points", lambda group: points if group == loader.GROUP else []
+    )
+    plugins = load(tmp_path / "lab_empty")
+    assert {place: [cls.__name__ for cls in classes] for place, classes in plugins.items()} == {
+        "sensors": ["Probe"],
+        "sensors.pressure": ["Gauge"],
+    }
+    assert plugins["sensors"][0].__module__ == "lab_sensor"
+
+
+def test_loader_isolates_failure_in_parent_of_registered_module(tmp_path, monkeypatch):
+    write_plugins(tmp_path / "unavailable_rig", __init__="raise RuntimeError('SDK unavailable')")
+    write_plugins(tmp_path / "working_rig", __init__=NODE.format(name="Probe"))
+    folder = tmp_path / "entry_point_test"
+    folder.mkdir()
+    points = [
+        SimpleNamespace(name="broken", value="unavailable_rig.sensor"),
+        SimpleNamespace(name="working", value="working_rig"),
+    ]
+    monkeypatch.setattr(loader, "entry_points", lambda group: points)
+    failed = {}
+    plugins = load(folder, failed)
+    assert failed == {"broken": "SDK unavailable"}
+    assert [cls.__name__ for cls in plugins["working"]] == ["Probe"]
+
+
+def test_rejected_plugin_cannot_register_converters(tmp_path, monkeypatch):
+    folder = tmp_path / "converter_test"
+    folder.mkdir()
+    vendor = tmp_path / "sensor_vendor"
+    vendor.mkdir()
+    unit = 'Unit = ld.DataType("Rig unit", convert=lambda n: n / 10)'
+    write_plugins(vendor / "first_rig", __init__=NODE.format(name="Gauge") + unit)
+    write_plugins(
+        vendor / "second_rig",
+        __init__=NODE.format(name="Sensor")
+        + unit.replace("n / 10", "n * 10")
+        + '\nExtra = ld.DataType("Rejected unit", convert=str)',
+    )
+    points = [
+        SimpleNamespace(name=name, value=f"sensor_vendor.{name}")
+        for name in ("first_rig", "second_rig")
+    ]
+    monkeypatch.setattr(loader, "entry_points", lambda group: points)
+    with patch.dict(ld.CONVERTIBLE, clear=True):
+        for _ in range(2):
+            failed = {}
+            assert set(load(folder, failed)) == {"first_rig"}
+            assert failed == {
+                "second_rig": "sensor_vendor.first_rig defines another type named Rig unit."
+            }
+            assert set(ld.CONVERTIBLE) == {"Rig unit"}
+            assert ld.CONVERTIBLE["Rig unit"].convert(5) == 0.5
+
+
+def test_loader_reports_both_classes_that_claim_a_kind(tmp_path):
+    folder = tmp_path / "rig_collision"
+    write_plugins(
+        folder,
+        first=NODE.format(name="Scale"),
+        second=NODE.format(name="Other").replace("rig.Other", "rig.Scale"),
+        third=NODE.format(name="Probe"),
+    )
+    failed = {}
+    plugins = load(folder, failed)
+    assert set(plugins) == {"first", "third"}
+    assert failed == {
+        "second": "rig_collision.first.Scale and rig_collision.second.Other "
+        "both declare KIND 'rig.Scale'."
+    }
+
+
+def test_python_runs_its_code_on_the_arguments_and_reports_a_failure():
+    graph = playing()
+    node = graph.add(NODES["Python"])
+    graph.push(node, "args")
+    first, second = node.args
+    first.value, second.value = np.array([1.0, 2.0]), 3
+    node.code = "total = np.sum(a)\nout = float(total * b)"
+    graph.flush()
+    assert node.sent["out"] == 9.0 and not graph.failing
+    node.code = "out = a +"
+    graph.flush()
+    assert "invalid syntax" in graph.failing[node, "update"]
+
+
+def test_serial_reads_complete_lines_and_writes_utf8(app, monkeypatch):
+    monkeypatch.setattr(QSerialPort, "open", Mock(return_value=True))
+    graph = playing()
+    node = graph.add(NODES["Serial"])
+    sink = graph.add(Sink)
+    graph.connect(node, "out", sink, "value")
+    graph.connect(node, "received", sink, "trigger")
+    node.port = "COM3"
+    node.baud_rate = 19200
+    node.enabled = True
+    graph.flush()
+    link = node.link
+    assert node.sent["connected"] and (link.portName(), link.baudRate()) == ("COM3", 19200)
+    data = QByteArray()
+    incoming = QBuffer(data)
+    assert incoming.open(QIODevice.OpenModeFlag.ReadOnly)
+    link.canReadLine, link.readLine = incoming.canReadLine, incoming.readLine
+    link.close = Mock()
+
+    lines = []
+
+    def record(link):
+        if link[3] == "trigger":
+            lines.append(sink.value)
+
+    graph.carried = record
+    data.append(b"10 \xc2")
+    link.readyRead.emit()
+    graph.flush()
+    assert lines == [] and "out" not in node.sent
+    data.append(b"\xb5A\r\n20 mA\n")
+    link.readyRead.emit()
+    graph.flush()
+    assert lines == ["10 µA", "20 mA"] and sink.fired == 2
+
+    link.write = Mock(return_value=7)
+    node.payload = "10 µA"
+    node.send = True
+    graph.flush()
+    link.write.assert_called_once_with(b"10 \xc2\xb5A\n")
+    data.append(b"late\n")
+    link.readyRead.emit()
+    graph.pause()
+    graph.flush()
+    link.close.assert_called_once_with()
+    assert node.link is None and lines == ["10 µA", "20 mA"]
+
+
+def test_serial_reports_open_errors_and_device_loss(app, monkeypatch):
+    graph = playing()
+    node = graph.add(NODES["Serial"])
+    node.enabled = True
+    graph.flush()
+    assert "Enter a port." in graph.failing[node, "update"]
+    node.port = "LabDAG-missing-serial-port"
+    graph.flush()
+    assert node.port in graph.failing[node, "update"]
+    assert node.link is None and node.sent["connected"] is False
+
+    monkeypatch.setattr(QSerialPort, "open", Mock(return_value=True))
+    node.port = "COM3"
+    graph.flush()
+    link = node.link
+    link.close = Mock()
+    link.errorOccurred.emit(QSerialPort.SerialPortError.NoError)
+    graph.flush()
+    assert node.sent["connected"] and not graph.failing
+    link.setErrorString("Device disconnected")
+    link.errorOccurred.emit(QSerialPort.SerialPortError.ResourceError)
+    graph.flush()
+    link.close.assert_called_once_with()
+    assert node.link is None and node.sent["connected"] is False
+    assert "Device disconnected" in graph.failing[node, "lose"]

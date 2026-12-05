@@ -2,6 +2,7 @@ import pickle
 import smtplib
 import ssl
 import sys
+import time
 from queue import Queue
 from unittest.mock import MagicMock, Mock
 
@@ -13,9 +14,9 @@ from PyQt6.QtGui import QColor, QImage, QPainter
 from labdag.audio import Audio
 from labdag.graph import Graph
 from labdag.images import Image
-from plugins.default.figures import BarPlot, LinePlot, ScatterPlot
-from plugins.default.outputs import Email, SaveAudio, SaveImage, SaveRaw, Speaker, Speakers
-from plugins.default.system import Day, Hour, Moment
+from labdag.plugins.default.figures import BarPlot, LinePlot, ScatterPlot
+from labdag.plugins.default.outputs import Email, SaveAudio, SaveImage, SaveRaw, Speaker, Speakers
+from labdag.plugins.default.system import Day, Hour, Moment
 
 
 @pytest.mark.parametrize("port", [587, 465])
@@ -83,9 +84,10 @@ def test_email_reports_tls_failure_before_login_or_delivery(monkeypatch):
     graph.play()
     try:
         node.to, node.send = "one@example.org", True
-        graph.flush()
-        node.executor.submit(lambda: None).result(timeout=5)
-        graph.flush()
+        deadline = time.monotonic() + 5
+        while not errors and time.monotonic() < deadline:
+            graph.flush()
+            time.sleep(0.005)
         assert errors == ["Email: Server declined STARTTLS"]
         smtp.login.assert_not_called()
         smtp.send_message.assert_not_called()

@@ -1,7 +1,6 @@
 import socket
 import sys
 import time
-from pathlib import Path
 
 import pytest
 
@@ -9,7 +8,7 @@ import labdag as ld
 from labdag.graph import Graph
 from labdag.loader import load
 
-(Ponemah,) = load(Path(__file__).parent.parent / "plugins")["ponemah"]
+(Ponemah,) = load()["ponemah"]
 # The label of each parameter that a node offers, by the name that Ponemah gives it.
 LABELS = {name: label for label, name in sys.modules[Ponemah.__module__].PARAMETERS.items()}
 
@@ -109,7 +108,7 @@ def test_ponemah_offers_each_number_of_a_pressure_line(server):
     client = accept(server)
     numbers = dict(zip(names, range(1, 26), strict=True))
     client.sendall(frame(header(0, 1228044), line(0, **numbers)))
-    run(graph, lambda: "update" in node.sent)
+    run(graph, lambda: "received" in node.sent)
     assert [node.sent[f"parameters.{key}.out"] for key in range(25)] == list(numbers.values())
     assert errors == []
     graph.pause()
@@ -120,7 +119,7 @@ def test_ponemah_sends_the_values_of_each_line_in_both_formats(server):
     errors = []
     graph = Graph(failed=errors.append)
     node, counter = reader(graph, server, "Num", "ET"), graph.add(Counter)
-    graph.connect(node, "update", counter, "trigger")
+    graph.connect(node, "received", counter, "trigger")
     graph.play()
     client = accept(server)
     run(graph, lambda: node.sent.get("connected"))
@@ -149,7 +148,7 @@ def test_ponemah_nodes_share_a_connection_and_each_reads_its_subject(server):
     client = accept(server)
     client.sendall(frame(header(0, 1228044), header(1, 1228045)))
     client.sendall(frame(line(0, Mean=93.5, HR=410), line(1, Mean=101.25, HR=388)))
-    run(graph, lambda: "update" in first.sent and "update" in second.sent)
+    run(graph, lambda: "received" in first.sent and "received" in second.sent)
     assert (first.sent["parameters.0.out"], first.sent["parameters.1.out"]) == (93.5, 410.0)
     assert (second.sent["parameters.0.out"], second.sent["parameters.1.out"]) == (101.25, 388.0)
     late = reader(graph, server, "Sys")
@@ -157,7 +156,7 @@ def test_ponemah_nodes_share_a_connection_and_each_reads_its_subject(server):
     late.subject = "1228045"
     graph.flush()
     client.sendall(frame(line(1, Sys=131)))
-    run(graph, lambda: "update" in late.sent)
+    run(graph, lambda: "received" in late.sent)
     assert late.sent["parameters.0.out"] == 131.0
     server.settimeout(0.2)
     with pytest.raises(TimeoutError):
@@ -182,9 +181,9 @@ def test_ponemah_reports_a_line_that_lacks_a_number_for_a_parameter(server):
     client.sendall(frame(line(1, Mean=93.5) + ";7"))
     run(graph, lambda: len(errors) == 3)
     assert errors[2] == "Ponemah: Pressure sent 29 values for 28 parameters."
-    assert "update" not in node.sent
+    assert "received" not in node.sent
     client.sendall(frame(line(1, Mean=93.5, Sys=120)))
-    run(graph, lambda: "update" in node.sent)
+    run(graph, lambda: "received" in node.sent)
     assert node.sent["parameters.1.out"] == 120.0 and len(errors) == 3
     graph.pause()
 
@@ -217,7 +216,7 @@ def test_queued_line_from_previous_server_cannot_fire_after_address_change(monke
     monkeypatch.setattr(stream, "run", lambda self: None)
     graph = Graph()
     node, counter = graph.add(Ponemah), graph.add(Counter)
-    graph.connect(node, "update", counter, "trigger")
+    graph.connect(node, "received", counter, "trigger")
     graph.play()
     graph.flush()
     old = node.stream

@@ -9,17 +9,16 @@ from PyQt6.QtTest import QSignalSpy, QTest
 from PyQt6.QtWidgets import QFileDialog, QLineEdit, QToolButton
 
 import labdag as ld
-from labdag.__main__ import PLUGINS
 from labdag.graph import Graph
 from labdag.loader import load
+from labdag.plugins.default.data import LoadCSV, LoadJSON, LoadSQLite
+from labdag.plugins.default.functions.arrays import Iterator
+from labdag.plugins.default.geometry import Mesh
+from labdag.plugins.default.objects import Audio, Image, Video
+from labdag.plugins.default.system import Directory
+from labdag.plugins.default.values import Path as PathNode
+from labdag.plugins.matlab import MATLABFunction
 from labdag.ui import Scene, View, Viewer, Window
-from plugins.default.data import LoadCSV, LoadJSON, LoadSQLite
-from plugins.default.functions.arrays import Iterator
-from plugins.default.geometry import Mesh
-from plugins.default.objects import Audio, Image, Video
-from plugins.default.system import Directory
-from plugins.default.values import Path as PathNode
-from plugins.matlab import MATLABFunction
 
 Binary = ld.DataType(
     "Binary", load_file=lambda path: Path(path).read_bytes(), file_filter="Binary (*.bin)"
@@ -27,10 +26,12 @@ Binary = ld.DataType(
 
 
 class BinarySource(ld.Node):
+    KIND = "test.binarysource"
     out = ld.Out(Binary)
 
 
 class BinarySink(ld.Node):
+    KIND = "test.binarysink"
     value = ld.In(Binary)
     rows = ld.Stack(value=ld.In(Binary))
 
@@ -115,7 +116,7 @@ def test_desktop_files_preview_move_cancel_and_drop(app, tmp_path, snap):
 
 
 def test_desktop_file_node_types(app, tmp_path):
-    scene = Scene(load(PLUGINS))
+    scene = Scene(load())
     for suffix, cls, port in (
         ("PNG", Image, "value"),
         ("mp4", Video, "value"),

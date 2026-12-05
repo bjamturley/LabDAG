@@ -8,8 +8,8 @@ import pytest
 
 from labdag.audio import Audio, AudioType
 from labdag.graph import Graph
-from plugins.default import audio
-from plugins.default.system.recording import Microphone
+from labdag.plugins.default import audio
+from labdag.plugins.default.system.recording import Microphone
 
 
 def process(kind, sound, **settings):
@@ -104,8 +104,8 @@ def test_audio_rejects_non_audio_shapes_and_invalid_rates():
 def test_audio_pipeline_keeps_channels_and_rates_until_convert(tmp_path):
     import soundfile as sf
 
-    from plugins.default.functions import Convert
-    from plugins.default.objects import Audio as AudioNode
+    from labdag.plugins.default.functions import Convert
+    from labdag.plugins.default.objects import Audio as AudioNode
 
     path = tmp_path / "source.wav"
     data = np.array([[0.5, -0.5], [1, -1], [0.25, -0.25], [0, 0]], dtype=np.float32)

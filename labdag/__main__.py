@@ -1,15 +1,17 @@
 """Starts the LabDAG editor."""
 
+import gc
 import logging
 import sys
-from pathlib import Path
 
+from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
 from labdag.loader import load
 from labdag.ui import Window, icon
 
-PLUGINS = Path(__file__).parent.parent / "plugins"
+# The time between two collections of unreachable objects, in milliseconds.
+COLLECT = 2000
 
 
 def main():
@@ -19,11 +21,24 @@ def main():
 
         windll.shell32.SetCurrentProcessExplicitAppUserModelID("LabDAG.Editor")
     app = QApplication(sys.argv)
+    app.setOrganizationName("LabDAG")
+    app.setApplicationName("LabDAG")
     app.setWindowIcon(icon("app/node-dog"))
-    window = Window(load(PLUGINS))
+    failed = {}
+    window = Window(load(failed=failed), failed)
+    # Qt ends the process on an error that reaches it from a slot, unless a hook takes the error.
+    sys.excepthook = window.report
+    # Python starts a collection on the thread that allocates next. One that finalizes a canvas
+    # item on a plugin thread never returns, so this thread runs them all.
+    gc.disable()
+    gc.freeze()
+    collector = QTimer(app, interval=COLLECT, timeout=gc.collect)
+    collector.start()
     app.aboutToQuit.connect(lambda: window.scene.graph.pause())
     window.resize(1200, 800)
     window.showMaximized()
+    for path in app.arguments()[1:2]:
+        window.load(path)
     sys.exit(app.exec())
 
 

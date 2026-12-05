@@ -10,46 +10,65 @@ from unittest.mock import Mock, call
 import numpy as np
 import pytest
 from PyQt6 import sip
-from PyQt6.QtCore import QCoreApplication, QDate, QEvent, QLineF, QPointF, QSize, Qt, QTime
-from PyQt6.QtGui import QColor, QImage, QKeyEvent, QKeySequence
+from PyQt6.QtCore import (
+    QCoreApplication,
+    QDate,
+    QEvent,
+    QLineF,
+    QPoint,
+    QPointF,
+    QSize,
+    Qt,
+    QTime,
+)
+from PyQt6.QtGui import QColor, QFocusEvent, QImage, QKeyEvent, QKeySequence, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
+    QApplication,
     QCalendarWidget,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
     QLabel,
     QLineEdit,
+    QListView,
     QMenuBar,
     QMessageBox,
+    QPushButton,
+    QSlider,
     QTimeEdit,
     QToolButton,
+    QToolTip,
 )
 
 import labdag as ld
-from labdag import ui
 from labdag.audio import SAMPLE_RATE, AudioType
 from labdag.images import ImageView
-from labdag.ui import Scene, Viewer, Window
+from labdag.plugins.basler import BaslerCamera
+from labdag.plugins.default import figures
+from labdag.plugins.default.audio import Gain
+from labdag.plugins.default.data import Filter, LoadCSV, LoadSQLite, Sort
+from labdag.plugins.default.events import Button, Delay, Scheduler
+from labdag.plugins.default.figures import Chart
+from labdag.plugins.default.functions import Convert, Operation, Round
+from labdag.plugins.default.functions.arrays import Get, Iterator
+from labdag.plugins.default.functions.geometry import Grow, Shrink
+from labdag.plugins.default.geometry import Box, Ellipse, Line, Point, Shape
+from labdag.plugins.default.graphics import Invert, Overlay, Resize
+from labdag.plugins.default.objects import Array, Bundle, Image, ImageBuffer, List, Table, Video
+from labdag.plugins.default.outputs import Email, Notification, SaveVideo, Speakers
+from labdag.plugins.default.system import Date, Datetime, Time
+from labdag.plugins.default.system.camera import Camera
+from labdag.plugins.default.system.recording import Microphone
+from labdag.plugins.default.values import Bool
+from labdag.plugins.mouselite import MouseLite
+from labdag.ui import Chip, Scene, Viewer, Window
+from labdag.ui import chips as library
+from labdag.ui.scene import DIM
+from labdag.ui.view import ZOOM
+from labdag.ui.widgets import SLIDER
+from labdag.ui.window import SETTLE
 from labdag.wires import SPACING
-from plugins.basler import BaslerCamera
-from plugins.default import figures
-from plugins.default.audio import Gain
-from plugins.default.data import Filter, LoadCSV, LoadSQLite, Sort
-from plugins.default.events import Button, Delay, Scheduler
-from plugins.default.figures import Chart
-from plugins.default.functions import Convert, Operation, Round
-from plugins.default.functions.arrays import Get, Iterator
-from plugins.default.functions.geometry import Grow, Shrink
-from plugins.default.geometry import Box, Ellipse, Line, Point, Shape
-from plugins.default.graphics import Invert, Overlay, Resize
-from plugins.default.objects import Array, Bundle, Image, ImageBuffer, List, Table, Video
-from plugins.default.outputs import Email, Notification, SaveVideo, Speakers
-from plugins.default.system import Date, Datetime, Time
-from plugins.default.system.camera import Camera
-from plugins.default.system.recording import Microphone
-from plugins.default.values import Bool
-from plugins.mouselite import MouseLite
 
 
 def test_viewer_lists_the_items_of_an_array(app):
@@ -70,6 +89,7 @@ def test_viewer_lists_the_items_of_an_array(app):
 @pytest.mark.parametrize("kind", [Array, List])
 def test_collection_viewer_and_get_follow_a_wire_and_reopen(app, kind):
     class Source(ld.Node):
+        KIND = "test.source"
         out = ld.Out(kind.out.type)
 
     plugins = {"objects": [kind, Source], "functions.arrays": [Get]}
@@ -242,6 +262,7 @@ def test_empty_scheduler_picker_on_a_chip(app, monkeypatch):
 
 
 class Number(ld.Node):
+    KIND = "test.number"
     value = ld.In(ld.Number)
 
 
@@ -387,7 +408,7 @@ def test_find_shortcut_adds_a_plugin_at_the_center_of_the_open_chip(app):
     window = Window({"values": [Number], "lab.sensors": [LevelMeter, Time]})
     scene = window.scene
     scene.add(Number, QPointF())
-    node, = scene.graph.nodes
+    (node,) = scene.graph.nodes
     chip = scene.pack([node], None)
     scene.enter(chip)
     window.resize(900, 600)
@@ -441,10 +462,11 @@ def test_find_cancels_an_empty_result_and_accepts_a_click(app):
     result = search.results.item(0)
     assert result.text().startswith("Number")
     QTest.mouseClick(
-        search.results.viewport(), Qt.MouseButton.LeftButton,
+        search.results.viewport(),
+        Qt.MouseButton.LeftButton,
         pos=search.results.visualItemRect(result).center(),
     )
-    added, = scene.graph.nodes
+    (added,) = scene.graph.nodes
     assert not search.isVisible() and isinstance(added, Number)
     window.close()
 
@@ -494,11 +516,11 @@ def test_graph_autosave_preserves_the_active_field(app, tmp_path):
     field.setFocus()
     field.selectAll()
     QTest.keyClicks(field, "42")
-    QTest.qWait(ui.SETTLE + 100)
+    QTest.qWait(SETTLE + 100)
     assert json.loads(path.read_text())["nodes"][0]["position"] == [100, 50]
     assert field.hasFocus() and field.text() == "42"
     QTest.keyClick(field, Qt.Key.Key_Return)
-    QTest.qWait(ui.SETTLE + 100)
+    QTest.qWait(SETTLE + 100)
     assert json.loads(path.read_text())["nodes"][0]["values"] == {"value": 42.0}
     window.close()
 
@@ -698,6 +720,7 @@ def test_transform_output_shares_the_input_row(app, kind, port):
 
 def test_convert_dropdown_tracks_links_before_play_and_values_during_play(app):
     class Source(ld.Node):
+        KIND = "test.source"
         out = ld.Out(ld.Any)
 
     plugins = {"functions": [Convert], "objects": [Array, Bundle, Source]}
@@ -884,8 +907,9 @@ def test_video_file_plays_through_a_wire_to_an_image_input(app, tmp_path, source
     assert node.player is None
 
 
-def test_email_exposes_smtp_settings_and_keeps_the_password_out_of_the_canvas(app):
-    scene = Scene({"outputs": [Email]})
+def test_email_exposes_smtp_settings_and_keeps_the_password_out_of_the_canvas(app, monkeypatch):
+    window = Window({"outputs": [Email]})
+    scene = window.scene
     scene.add(Email, QPointF())
     (node,) = scene.graph.nodes
     item = scene.node_items[node]
@@ -906,6 +930,15 @@ def test_email_exposes_smtp_settings_and_keeps_the_password_out_of_the_canvas(ap
     assert node.password == settings["password"]
     assert password.echoMode() == QLineEdit.EchoMode.Password
     assert password.displayText() != node.password
+    tooltip = Mock()
+    monkeypatch.setattr(QToolTip, "showText", tooltip)
+    handle = scene.handle(node, "password")
+    scene.helpEvent(SimpleNamespace(scenePos=handle.scenePos, screenPos=QPoint))
+    assert tooltip.call_args.args[1] == "Text\nDouble-click to inspect"
+    scene.inspect(node, "password", QPoint())
+    assert scene.inspector.caption.text() == "Text"
+    assert scene.inspector.body is None
+    scene.inspector.hide()
 
     data = scene.dump()
     assert node.password not in json.dumps(data)
@@ -916,6 +949,7 @@ def test_email_exposes_smtp_settings_and_keeps_the_password_out_of_the_canvas(ap
     assert reopened.sender == settings["sender"]
     assert reopened.username == settings["username"]
     assert reopened.password == ""
+    window.close()
 
 
 def test_notification_shows_each_delivery(app, monkeypatch):
@@ -1103,10 +1137,10 @@ def test_autosave_starts_after_the_first_successful_save(app, monkeypatch, tmp_p
     monkeypatch.setattr(QMessageBox, "warning", prompt)
     dialog = Mock(return_value=("", ""))
     monkeypatch.setattr(QFileDialog, "getSaveFileName", dialog)
-    store = Mock(wraps=ui.store)
-    monkeypatch.setattr(ui, "store", store)
+    store = Mock(wraps=library.store)
+    monkeypatch.setattr("labdag.ui.window.store", store)
     window.scene.add(Number, QPointF())
-    QTest.qWait(ui.SETTLE + 100)
+    QTest.qWait(SETTLE + 100)
     store.assert_not_called()
     dialog.assert_not_called()
     window.save()
@@ -1120,7 +1154,7 @@ def test_autosave_starts_after_the_first_successful_save(app, monkeypatch, tmp_p
     assert json.loads(path.read_text()) == window.scene.dump()
     (node,) = window.scene.graph.nodes
     window.scene.send(node, "value", 9.0)
-    QTest.qWait(ui.SETTLE + 100)
+    QTest.qWait(SETTLE + 100)
     assert json.loads(path.read_text())["nodes"][0]["values"] == {"value": 9.0}
 
     window.new_canvas()
@@ -1184,15 +1218,14 @@ def test_open_replaces_the_scene_only_after_the_file_loads(app, monkeypatch, tmp
     window.save()
     saved = json.loads(previous.read_text(encoding="utf-8"))
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(path), ""))
-    for invalid in ({"kind": "missing_plugin.Number"}, {"position": ["invalid", 20]}):
-        broken = json.loads(previous.read_text(encoding="utf-8"))
-        broken["nodes"].append(broken["nodes"][0] | invalid)
-        path.write_text(json.dumps(broken), encoding="utf-8")
-        window.open()
-        assert window.scene is original and original.graph.playing
-        assert window.file == str(previous)
-        assert original.dump() == saved
-        assert window.view.message.text.text()
+    broken = json.loads(previous.read_text(encoding="utf-8"))
+    broken["nodes"].append(broken["nodes"][0] | {"position": ["invalid", 20]})
+    path.write_text(json.dumps(broken), encoding="utf-8")
+    window.open()
+    assert window.scene is original and original.graph.playing
+    assert window.file == str(previous)
+    assert original.dump() == saved
+    assert window.view.message.text.text()
 
     path.write_text(json.dumps(saved), encoding="utf-8")
     buttons = window.findChildren(QToolButton)
@@ -1206,29 +1239,24 @@ def test_open_replaces_the_scene_only_after_the_file_loads(app, monkeypatch, tmp
     assert len(window.scene.graph.nodes) == 2
 
 
-@pytest.mark.parametrize("positions", [[8000], [-8000, 8000], [18000]])
-def test_open_shows_nodes_outside_the_previous_view(app, monkeypatch, tmp_path, positions):
+def test_open_starts_at_normal_zoom(app, tmp_path):
     window = Window({"values": [Number]})
     window.resize(900, 600)
     window.show()
     app.processEvents()
-    for x in positions:
+    for x in (-8000, 8000):
         window.scene.add(Number, QPointF(x, 4000))
     path = str(tmp_path / "distant.dag")
     window.write(path)
     window.view.scale(3, 3)
-    window.view.centerOn(0, 0)
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (path, ""))
-
-    window.open()
-    visible = window.view.mapToScene(window.view.viewport().rect()).boundingRect()
-    for item in window.scene.node_items.values():
-        assert visible.contains(item.sceneBoundingRect())
+    window.load(path)
+    assert window.view.transform().isIdentity()
     window.close()
 
 
 class LevelMeter(ld.Node):
-    trigger = ld.In(ld.Trigger)
+    KIND = "test.levelmeter"
+    trigger = ld.In(ld.Trigger, place="header")
     levels = ld.Stack(value=ld.In(ld.Number))
 
     def start(self):
@@ -1278,7 +1306,7 @@ def test_nested_plugin_menus_create_and_reuse_parents(app):
 
 
 def test_plugin_menu_preserves_brand_names(app):
-    window = Window({"mouselite": [MouseLite], "MyPlugin": []})
+    window = Window({"MouseLite": [MouseLite], "MyPlugin": []})
     _, plugins = window.findChildren(QMenuBar)
     actions = plugins.actions()
     assert [action.text() for action in actions] == ["MouseLite", "MyPlugin"]
@@ -1297,7 +1325,7 @@ def test_figure_draw_error_preserves_the_scene_and_recovers(app):
     plot.y = np.array(["low", "high"])
     scene.graph.flush()
     scene.refresh()
-    assert plot.update in scene.graph.failing and plot.draw in scene.graph.failing
+    assert {(plot, "update"), (plot, "draw")} <= scene.graph.failing.keys()
     scene.place(plot, QPointF())
     assert len(errors) == 2
     plot.y = np.array([1.0, 2.0])
@@ -1386,6 +1414,7 @@ def test_copy_and_paste_add_the_selected_nodes_with_their_links(app):
 
 
 class Relay(ld.Node):
+    KIND = "test.relay"
     value = ld.In(ld.Number)
     out = ld.Out(ld.Number)
 
@@ -1554,7 +1583,7 @@ def test_flip_moves_ports_and_wires_and_survives_collapse_and_reload(app):
 @pytest.mark.parametrize("use_button", [False, True], ids=["z-drag", "button"])
 def test_zip_tie_gesture_move_save_and_delete(app, tmp_path, monkeypatch, use_button):
     touchpad = Mock(return_value=True)
-    monkeypatch.setattr("labdag.ui.set_max_touchpad_sensitivity", touchpad)
+    monkeypatch.setattr("labdag.ui.view.set_max_touchpad_sensitivity", touchpad)
     window = Window({"values": [Relay]})
     window.resize(900, 600)
     window.show()
@@ -1748,22 +1777,28 @@ def test_ties_follow_wires_through_chips_rewire_and_undo(app):
     assert restored.dump() == scene.dump()
 
 
-def test_undo_puts_back_deleted_nodes_and_removed_stack_entries_latest_first(app):
+def test_undo_takes_back_each_edit_latest_first_and_redo_makes_it_again(app):
     window = Window({"values": [Relay], "figures": [LevelMeter]})
     window.show()
     scene = window.scene
-    scene.add(Relay, QPointF(0, 0))
-    scene.add(LevelMeter, QPointF(300, 0))
-    relay, meter = scene.graph.nodes
+    relay = scene.add(Relay, QPointF(0, 0))
+    meter = scene.add(LevelMeter, QPointF(300, 0))
     scene.push(meter, "levels")
+    QTest.qWait(20)
     link = (relay, "out", meter, "levels.1.value")
-    scene.graph.connect(*link)
-    scene.graph.send(meter, "levels.0.value", 4.0)
-    scene.looks[relay]["title"] = "Feed"
+    scene.link(scene.handle(relay, "out"), scene.handle(meter, "levels.1.value"))
+    scene.send(meter, "levels.0.value", 4.0)
+    scene.rename(relay, "Feed")
+    scene.graph.flush()
     QTest.qWait(20)
 
     def undo():
         QTest.keyClick(window.view, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        scene.graph.flush()
+
+    def redo():
+        held = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+        QTest.keyClick(window.view, Qt.Key.Key_Z, held)
         scene.graph.flush()
 
     def remove(place):
@@ -1771,40 +1806,127 @@ def test_undo_puts_back_deleted_nodes_and_removed_stack_entries_latest_first(app
         [button for button in buttons if button.accessibleName() == "Remove entry"][place].click()
         QTest.qWait(20)
 
-    undo()
-    assert scene.graph.nodes == [relay, meter] and meter.stacks == {"levels": [0, 1]}
     remove(0)
     remove(0)
     assert meter.stacks == {"levels": []} and not scene.graph.links and not scene.wires
-    scene.push(meter, "levels")
     scene.node_items[relay].setPos(QPointF(50, 75))
     scene.node_items[relay].setSelected(True)
-    QTest.keyClick(window.view, Qt.Key.Key_Delete)
+    QTest.keyClick(window.view, Qt.Key.Key_Backspace)
     assert scene.graph.nodes == [meter]
-    scene.node_items[meter].setSelected(True)
     undo()
     item = scene.node_items[relay]
     assert scene.graph.nodes == [meter, relay] and scene.selectedItems() == [item]
     assert item.pos() == QPointF(50, 75) and item.title.text() == "Feed"
     assert not scene.graph.links
     undo()
-    assert meter.stacks == {"levels": [1, 2]}
+    assert meter.stacks == {"levels": [1]}
     assert list(scene.wires) == scene.graph.links == [link]
     undo()
-    assert meter.stacks == {"levels": [0, 1, 2]} and meter.levels[0].value == 4.0
+    assert meter.stacks == {"levels": [0, 1]} and meter.levels[0].value == 4.0
     assert (meter, "levels.0.value") in scene.node_items[meter].ports
     undo()
-    assert scene.graph.nodes == [meter, relay] and meter.stacks == {"levels": [0, 1, 2]}
-    scene.clearSelection()
-    scene.node_items[relay].setSelected(True)
-    scene.delete()
-    assert not scene.graph.links
+    assert scene.node_items[relay].title.text() == "Relay"
     undo()
-    assert list(scene.wires) == scene.graph.links == [link]
+    assert meter.levels[0].value == 0.0
+    undo()
+    assert not scene.graph.links and not scene.wires
+    undo()
+    assert meter.stacks == {"levels": [0]}
+    undo()
+    undo()
+    assert not scene.graph.nodes and not scene.node_items and not scene.undos
+    for _ in range(9):
+        redo()
+    assert scene.graph.nodes == [meter] and meter.stacks == {"levels": []} and not scene.redos
+    undo()
+    assert scene.graph.nodes == [meter, relay] and scene.node_items[relay].title.text() == "Feed"
+    scene.send(meter, "trigger", True)
+    redo()
+    assert scene.graph.nodes == [meter, relay]
     window.close()
 
 
-def test_undo_puts_back_the_nodes_alone_when_their_links_close_a_loop(app):
+def test_undo_and_redo_restore_a_mouse_edit_to_a_bool(app):
+    window = Window({"values": [Bool]})
+    window.resize(900, 600)
+    window.show()
+    scene = window.scene
+    node = scene.add(Bool, QPointF())
+    item = scene.node_items[node]
+    button = next(b for b in item.panel.findChildren(QPushButton) if b.text() == "TRUE")
+    point = button.mapTo(item.panel, button.rect().center())
+    spot = window.view.mapFromScene(item.proxy.mapToScene(QPointF(point)))
+    QTest.mouseClick(window.view.viewport(), Qt.MouseButton.LeftButton, pos=spot)
+    scene.graph.flush()
+    assert node.value
+    scene.undo()
+    scene.graph.flush()
+    assert scene.graph.nodes == [node] and not node.value
+    scene.redo()
+    scene.graph.flush()
+    assert node.value
+    window.close()
+
+
+def test_undo_takes_back_a_move_a_look_and_a_chip(app):
+    window = Window({"values": [Relay]})
+    window.show()
+    scene = window.scene
+    first = scene.add(Relay, QPointF(0, 0))
+    second = scene.add(Relay, QPointF(300, 0))
+    scene.link(scene.handle(first, "out"), scene.handle(second, "value"))
+    scene.rewire()
+    item = scene.node_items[first]
+    spot = window.view.mapFromScene(item.mapToScene(item.header.center()))
+    QTest.mousePress(window.view.viewport(), Qt.MouseButton.LeftButton, pos=spot)
+    item.setPos(QPointF(-100, 50))
+    QTest.mouseRelease(window.view.viewport(), Qt.MouseButton.LeftButton, pos=spot)
+    assert not scene.dragging and len(scene.undos) == 4
+    item.flipper.click()
+    for node in (first, second):
+        scene.node_items[node].setSelected(True)
+    scene.chip()
+    (chip,) = (thing for thing in scene.looks if isinstance(thing, Chip))
+    assert scene.chips == {first: chip, second: chip}
+    scene.undo()
+    assert not scene.chips and chip not in scene.node_items
+    assert all(scene.node_items[node].isVisible() for node in (first, second))
+    assert len(scene.wires) == 1
+    scene.undo()
+    assert scene.looks[first] == {} and not scene.node_items[first].flipper.isChecked()
+    scene.undo()
+    assert scene.node_items[first].pos() == QPointF(0, 0)
+    for _ in range(3):
+        scene.redo()
+    assert scene.chips == {first: chip, second: chip} and scene.node_items[chip].isVisible()
+    assert scene.looks[first] == {"flipped": True}
+    assert scene.position(first) == QPointF(-100, 50)
+    window.close()
+
+
+def test_cut_duplicate_and_select_all_use_the_clipboard_and_the_selection(app):
+    scene = Scene({"values": [Relay]})
+    first = scene.add(Relay, QPointF(0, 0))
+    second = scene.add(Relay, QPointF(300, 0))
+    scene.link(scene.handle(first, "out"), scene.handle(second, "value"))
+    scene.select_all()
+    assert set(scene.selected_nodes()) == {first, second}
+    scene.duplicate()
+    assert len(scene.graph.nodes) == 4 and len(scene.graph.links) == 2
+    assert not {first, second} & set(scene.selected_nodes())
+    scene.cut()
+    assert scene.graph.nodes == [first, second]
+    assert "nodes" in json.loads(QApplication.clipboard().text())
+    scene.paste()
+    assert len(scene.graph.nodes) == 4 and len(scene.graph.links) == 2
+    QApplication.clipboard().setText("plain text")
+    scene.paste()
+    assert len(scene.graph.nodes) == 4
+    scene.undo()
+    assert scene.graph.nodes == [first, second]
+
+
+def test_undo_keeps_the_links_it_has_when_those_of_the_edit_close_a_loop_by_now(app):
     window = Window({"values": [Relay]})
     scene = window.scene
     for column in range(3):
@@ -1847,3 +1969,391 @@ def test_minimized_node_shows_its_header_and_one_point_for_its_wires(app):
     assert expanded.boundingRect().height() == height and expanded.figure.text() == "1"
     assert expanded.fields[meter, "levels.0.value"][0].text() == "42"
     scene.graph.pause()
+
+
+def test_failing_editor_hooks_of_a_plugin_show_a_message(app):
+    class Hidden(ld.Node):
+        KIND = "test.hidden"
+        value = ld.In(ld.Number)
+
+        def hidden_ports(self):
+            raise RuntimeError("bad hidden_ports")
+
+    class Figure(ld.Node):
+        KIND = "test.figure"
+
+        def figure(self):
+            raise RuntimeError("bad figure")
+
+    scene = Scene({"probe": [Hidden, Figure]})
+    messages = []
+    scene.failed.connect(messages.append)
+    scene.add(Hidden, QPointF())
+    scene.add(Figure, QPointF())
+    hidden, figure = scene.graph.nodes
+    assert messages == ["Hidden: bad hidden_ports", "Figure: bad figure"]
+    assert (hidden, "value") in scene.node_items[hidden].ports
+    assert scene.node_items[figure].figure is None
+
+
+def test_window_shows_an_error_that_no_code_handled(app):
+    window = Window({})
+    error = RuntimeError("slot failed")
+    window.report(RuntimeError, error, None)
+    assert window.view.message.text.text() == "RuntimeError: slot failed"
+
+
+def test_file_with_a_node_of_an_absent_plugin_opens_with_a_placeholder(app):
+    plugins = {"values": [Bool]}
+    scene = Scene(plugins)
+    scene.add(Bool, QPointF(10, 20))
+    scene.add(Bool, QPointF(300, 20))
+    first, second = scene.graph.nodes
+    scene.link(scene.handle(first, "out"), scene.handle(second, "value"))
+    saved = scene.dump()
+    saved["nodes"][0]["kind"] = "absent_plugin.Sensor"
+    restored = Scene.from_data(plugins, json.loads(json.dumps(saved)))
+    messages = []
+    restored.failed.connect(messages.append)
+    restored.graph.flush()
+    stand_in, _ = restored.graph.nodes
+    assert messages == ["No plugin provides absent_plugin.Sensor."]
+    assert restored.node_items[stand_in].title.text() == "Sensor (missing)"
+    assert restored.handle(stand_in, "out") is not None and len(restored.wires) == 1
+    assert restored.dump() == saved
+
+
+class Ratio(ld.Node):
+    KIND = "test.ratio"
+    value = ld.In(ld.Number, 1.0)
+    out = ld.Out(ld.Number)
+
+    def update(self, ports):
+        self.out = 1 / self.value
+
+
+def test_failing_node_shows_its_title_in_the_message_and_the_box_keeps_a_history(app):
+    window = Window({"probe": [Ratio]})
+    scene = window.scene
+    node = scene.add(Ratio, QPointF())
+    scene.rename(node, "Dose per mouse")
+    window.player.setChecked(True)
+    scene.graph.flush()
+    scene.send(node, "value", 0.0)
+    scene.graph.flush()
+    scene.refresh()
+    message = window.view.message
+    assert message.text.text().startswith("Dose per mouse: ") and node in scene.troubled
+    scene.report("The link closes a loop.")
+    scene.send(node, "value", 2.0)
+    scene.graph.flush()
+    scene.refresh()
+    assert node not in scene.troubled and node.sent["out"] == 0.5
+    message.list_history()
+    earlier = [action.text().partition("  ")[2] for action in message.earlier.actions()]
+    assert earlier[0] == "The link closes a loop." and earlier[1].startswith("Dose per mouse: ")
+    window.player.setChecked(False)
+    window.close()
+
+
+@pytest.mark.parametrize("target", ["output", "input", "wire"])
+def test_canvas_click_dismisses_inspector_without_opening_find(app, target):
+    window = Window({"values": [Relay]})
+    window.resize(900, 500)
+    window.show()
+    scene, view = window.scene, window.view
+    source = scene.add(Relay, QPointF())
+    sink = scene.add(Relay, QPointF(400, 0))
+    scene.graph.connect(source, "out", sink, "value")
+    scene.rewire()
+    view.centerOn(300, 0)
+    app.processEvents()
+    (wire,) = scene.wires.values()
+    positions = {
+        "output": scene.handle(source, "out").scenePos(),
+        "input": scene.handle(sink, "value").scenePos(),
+        "wire": wire.path().pointAtPercent(0.5),
+    }
+    viewport = view.viewport()
+    spot = viewport.mapTo(window, view.mapFromScene(positions[target]))
+    canvas = viewport.mapTo(window, view.mapFromScene(QPointF(200, -100)))
+    left = Qt.MouseButton.LeftButton
+    QTest.mouseDClick(window.windowHandle(), left, pos=spot)
+    inspector = scene.inspector
+    assert inspector is not None and inspector.isVisible()
+    QTest.mouseClick(window.windowHandle(), left, pos=canvas)
+    app.processEvents()
+    assert not inspector.isVisible()
+    assert scene.mouseGrabberItem() is None
+    assert not window.search.isVisible()
+    assert scene.graph.links == [(source, "out", sink, "value")]
+    window.close()
+
+
+def test_inspector_shows_the_latest_value_of_a_port_and_follows_it(app):
+    window = Window({"objects": [Array], "values": [Bool]})
+    window.show()
+    scene = window.scene
+    array, flag = scene.add(Array, QPointF()), scene.add(Bool, QPointF(400, 0))
+    window.player.setChecked(True)
+    scene.send(array, "append", 4.0)
+    scene.graph.flush()
+    scene.refresh()
+    scene.inspect(array, "out", window.mapToGlobal(window.rect().center()))
+    inspector = scene.inspector
+    assert inspector.isVisible() and inspector.caption.text() == "Array: [4]"
+    assert isinstance(inspector.body, Chart) and list(inspector.body.y) == [4.0]
+    inspector.display = Mock(wraps=inspector.display)
+    scene.refresh()
+    scene.refresh()
+    inspector.display.assert_not_called()
+    scene.send(array, "append", 6.0)
+    scene.graph.flush()
+    scene.refresh()
+    inspector.display.assert_called_once()
+    assert inspector.caption.text() == "Array: [4, 6]" and list(inspector.body.y) == [4.0, 6.0]
+    scene.inspect(flag, "out", window.mapToGlobal(window.rect().center()))
+    assert inspector.caption.text() == "Bool: FALSE" and inspector.body is None
+    inspector.hide()
+    window.player.setChecked(False)
+    window.close()
+
+
+def test_inspector_follows_the_type_of_an_any_output_and_the_dtype_of_arrays(app):
+    class Source(ld.Node):
+        KIND = "test.source"
+        out = ld.Out(ld.Any)
+
+    window = Window({"test": [Source]})
+    scene = window.scene
+    source = scene.add(Source, QPointF())
+    scene.graph.play()
+    scene.inspect(source, "out", QPoint())
+    inspector = scene.inspector
+    assert inspector.caption.text() == "Any" and inspector.body is None
+    for value, widget in (
+        (np.array([1, 2]), Chart),
+        (np.array(["low", "high"]), QListView),
+        (np.array([1j]), QListView),
+        (np.array([{"label": "sample"}]), QListView),
+        (np.array([True, False]), Chart),
+        ("finished", type(None)),
+    ):
+        source.out = value
+        scene.graph.flush()
+        scene.refresh()
+        assert isinstance(inspector.body, widget) and not scene.graph.failing
+        if widget is QListView:
+            model = inspector.body.model()
+            assert model.data(model.index(0), Qt.ItemDataRole.DisplayRole) == str(value[0])
+    assert inspector.caption.text() == "Text: finished"
+    scene.graph.pause()
+    inspector.hide()
+    window.close()
+
+
+def test_wire_let_go_on_the_background_offers_the_nodes_that_take_it(app):
+    window = Window({"values": [Relay, Bool]})
+    window.show()
+    scene, search = window.scene, window.search
+    relay = scene.add(Relay, QPointF())
+    scene.released.emit(scene.handle(relay, "out"), QPointF(300, 100))
+    assert search.isVisible()
+    assert [search.results.item(row).text() for row in range(search.results.count())] == ["Relay"]
+    QTest.keyClick(search.query, Qt.Key.Key_Return)
+    added = scene.graph.nodes[1]
+    assert scene.graph.links == [(relay, "out", added, "value")] and len(scene.wires) == 1
+    assert scene.node_items[added].pos() == QPointF(300, 100)
+    scene.undo()
+    assert scene.graph.nodes == [relay] and not scene.graph.links
+    scene.released.emit(scene.handle(relay, "value"), QPointF(-300, 0))
+    QTest.keyClick(search.query, Qt.Key.Key_Return)
+    assert scene.graph.links == [(scene.graph.nodes[1], "out", relay, "value")]
+    window.close()
+
+
+def test_wire_search_uses_a_visible_port_or_leaves_the_canvas_unchanged(app):
+    class Sink(ld.Node):
+        KIND = "test.sink"
+        hidden = ld.In(ld.Trigger)
+        pulse = ld.In(ld.Trigger)
+
+        def hidden_ports(self):
+            return {"hidden"}
+
+    window = Window({"test": [Sink, Button, BaslerCamera]})
+    window.show()
+    scene, search = window.scene, window.search
+    button = scene.add(Button, QPointF())
+    wire = scene.handle(button, "out")
+    for query in ("Basler", "Sink"):
+        scene.released.emit(wire, QPointF(300, 100))
+        QTest.keyClicks(search.query, query)
+        QTest.keyClick(search.query, Qt.Key.Key_Return)
+        if query == "Basler":
+            assert scene.graph.nodes == [button] and not scene.graph.links
+            assert "no visible port" in window.view.message.text.text()
+    sink = scene.graph.nodes[1]
+    assert scene.graph.links == [(button, "out", sink, "pulse")]
+    scene.undo()
+    assert scene.graph.nodes == [button] and not scene.graph.links
+    window.close()
+
+
+def test_search_shows_a_node_on_the_canvas(app):
+    window = Window({"values": [Relay]})
+    window.show()
+    scene, search = window.scene, window.search
+    scene.add(Relay, QPointF())
+    second = scene.add(Relay, QPointF(2000, 1500))
+    scene.rename(second, "Baseline")
+    search.open()
+    QTest.keyClicks(search.query, "basel")
+    row = search.results.item(0)
+    assert (row.text(), row.data(Qt.ItemDataRole.AccessibleDescriptionRole)) == (
+        "Baseline",
+        "On the canvas",
+    )
+    QTest.keyClick(search.query, Qt.Key.Key_Return)
+    assert scene.selected_nodes() == [second] and len(scene.graph.nodes) == 2
+    window.close()
+
+
+def test_handles_that_take_no_link_dim_while_the_user_drags_a_wire(app):
+    scene = Scene({"values": [Relay, Bool]})
+    relay, other, flag = (scene.add(cls, QPointF()) for cls in (Relay, Relay, Bool))
+    origin = scene.handle(relay, "out")
+    scene.highlight(origin)
+    assert origin.opacity() == 1 and scene.handle(other, "value").opacity() == 1
+    dimmed = [(relay, "value"), (other, "out"), (flag, "value"), (flag, "out")]
+    assert all(scene.handle(*port).opacity() == DIM for port in dimmed)
+    scene.highlight(None)
+    assert all(scene.handle(*port).opacity() == 1 for port in dimmed)
+
+
+def test_wheel_zoom_stays_within_its_limits(app):
+    window = Window({"values": [Relay]})
+    window.resize(900, 600)
+    window.show()
+    view = window.view
+
+    def wheel(steps):
+        spot = QPointF(view.viewport().rect().center())
+        for _ in range(abs(steps)):
+            view.wheelEvent(
+                QWheelEvent(
+                    spot,
+                    view.viewport().mapToGlobal(spot),
+                    QPoint(),
+                    QPoint(0, 120 if steps > 0 else -120),
+                    Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                    Qt.ScrollPhase.NoScrollPhase,
+                    False,
+                )
+            )
+        return view.transform().m11()
+
+    assert wheel(60) == pytest.approx(ZOOM[1]) and wheel(-90) == pytest.approx(ZOOM[0])
+    window.close()
+
+
+def test_window_asks_before_it_drops_a_canvas_without_a_file(app, monkeypatch, tmp_path):
+    window = Window({"values": [Relay]})
+    original = window.scene
+    window.new_canvas()
+    assert window.scene is not original
+    original = window.scene
+    original.add(Relay, QPointF())
+    answers = [QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Discard]
+    asked = []
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *args: asked.append(args[2]) or answers[len(asked) - 1]
+    )
+    window.new_canvas()
+    assert window.scene is original and asked == ["Save this canvas?"]
+    window.new_canvas()
+    assert window.scene is not original and len(asked) == 2
+    path = tmp_path / "kept.dag"
+    window.scene.add(Relay, QPointF())
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Save)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **options: (str(path), ""))
+    window.close()
+    assert len(json.loads(path.read_text(encoding="utf-8"))["nodes"]) == 1
+
+
+def test_recent_files_list_the_latest_first_and_open(app, tmp_path):
+    window = Window({"values": [Relay]})
+    window.scene.add(Relay, QPointF())
+    paths = [str(tmp_path / f"{name}.dag") for name in ("first", "second")]
+    for path in paths:
+        window.write(path)
+    window.list_recent()
+    listed = [action.text() for action in window.recents.actions()]
+    assert listed[:2] == paths[::-1]
+    window.scene.add(Relay, QPointF(300, 0))
+    window.recents.actions()[1].trigger()
+    assert window.file == paths[0] and len(window.scene.graph.nodes) == 1
+    second = (tmp_path / "second.dag").read_text(encoding="utf-8")
+    assert len(json.loads(second)["nodes"]) == 2
+    window.close()
+
+
+def test_inputs_show_the_editor_of_their_options(app):
+    class Knobs(ld.Node):
+        level = ld.In(ld.Number, 0.25, low=0, high=1, slider=True)
+        notes = ld.In(ld.Text, multiline=True)
+        ink = ld.In(ld.Color, "#336699")
+
+    scene = Scene({"probe": [Knobs]})
+    knobs = scene.add(Knobs, QPointF())
+    scene.graph.flush()
+    fields = scene.node_items[knobs].fields
+    slider = fields[knobs, "level"][0].findChild(QSlider)
+    assert slider.value() == SLIDER // 4
+    slider.setValue(SLIDER // 2)
+    box = fields[knobs, "notes"][0]
+    box.setPlainText("two\nlines")
+    box.document().setModified(True)
+    box.clearFocus()
+    box.focusOutEvent(QFocusEvent(QEvent.Type.FocusOut))
+    scene.graph.flush()
+    assert knobs.level == 0.5 and knobs.notes == "two\nlines"
+    ink = fields[knobs, "ink"][0].findChild(QLineEdit)
+    for text, color in (("not a color", "#336699"), ("#FF8800", "#ff8800")):
+        ink.setText(text)
+        ink.returnPressed.emit()
+        scene.graph.flush()
+        scene.refresh()
+        assert knobs.ink == ink.text() == color
+    scene.send(knobs, "level", 3.0)
+    scene.graph.flush()
+    assert knobs.level == 0.5
+    with pytest.raises(ValueError, match="slider"):
+        ld.In(ld.Number, slider=True)
+
+
+def test_dropped_file_goes_to_the_node_whose_test_takes_it(app, tmp_path):
+    class Notebook(ld.Node):
+        path = ld.In(ld.Path, drop_files=(lambda path: path.name.startswith("lab-"),))
+
+    class Anything(ld.Node):
+        path = ld.In(ld.Path, drop_files=("*",))
+
+    scene = Scene({"probe": [Anything, Notebook]})
+    for name in ("lab-notes.txt", "other.txt"):
+        (tmp_path / name).write_text("")
+    assert scene.file_node(tmp_path / "lab-notes.txt") == (Notebook, "path")
+    assert scene.file_node(tmp_path / "other.txt") == (Anything, "path")
+
+
+def test_window_lists_a_plugin_that_failed_to_load(app):
+    window = Window({"values": [Relay]}, {"scope": "No module named 'vendor_sdk'"})
+    _, others = window.findChildren(QMenuBar)
+    (menu,) = (action.menu() for action in others.actions() if action.text() == "Scope")
+    (reason,) = menu.actions()
+    assert reason.text() == "No module named 'vendor_sdk'" and not reason.isEnabled()
+    window.search.open()
+    QTest.keyClicks(window.search.query, "vendor")
+    assert window.search.results.item(0).text() == "No matching nodes"
+    window.close()

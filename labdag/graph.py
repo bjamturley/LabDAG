@@ -3,13 +3,19 @@
 import copy
 import json
 import logging
+import os
+import pathlib
+import re
 import threading
 import time
 from collections import Counter, deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Generator, Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import partial
 from graphlib import CycleError, TopologicalSorter
+from math import inf
+from numbers import Real
 from queue import SimpleQueue
 from typing import ClassVar
 
@@ -19,6 +25,10 @@ log = logging.getLogger(__name__)
 
 # The number of queued values at which a thread that sends one waits for the graph to catch up.
 BACKLOG = 1000
+# The format of a saved graph. A graph of a later format does not load.
+VERSION = 2
+# The types that the Convert node makes through their `convert`, by name.
+CONVERTIBLE = {}
 
 
 @dataclass(frozen=True)
@@ -44,11 +54,28 @@ class DataType:
     load_file: Callable[[str], object] | None = field(default=None, compare=False)
     file_filter: str = field(default="", compare=False)
     is_union: bool = field(default=False, compare=False)
-    # A field that a wire can deliver to an input that takes only that part of the value.
-    component: tuple["DataType", str] | None = field(default=None, compare=False)
+    # The types that a wire turns a value of this type into, each with the function that turns
+    # it. An input that takes one of them, and not this type, receives the result.
+    casts: dict["DataType", Callable[[object], object]] = field(default_factory=dict, compare=False)
+    # Makes a value of the type from a value of another type. The Convert node offers a type
+    # that has one. Raises ValueError or TypeError for a value that does not fit.
+    convert: Callable[[object], object] | None = field(default=None, compare=False)
+    # Builds the editor of an unwired input of the type. It takes the port and a function that
+    # sends a value to the port. It returns a widget and a function that shows a value in it.
+    editor: Callable | None = field(default=None, compare=False)
+    # Builds the widget that shows a value of the type in the inspector of a port or a wire.
+    # It returns the widget and a function that shows a value in it.
+    preview: Callable | None = field(default=None, compare=False)
+
+    def __post_init__(self):
+        if self.convert is not None:
+            CONVERTIBLE[self.name] = self
 
     def __or__(self, other: "DataType") -> "DataType":
-        """A type for inputs that take either type. It reads text as the first that fits."""
+        """A type for inputs that take either type. It reads text as the first that fits.
+
+        It keeps the default and the color of the first type.
+        """
         readers = [kind.parse for kind in (self, other) if kind.parse]
 
         def parse(text):
@@ -62,28 +89,41 @@ class DataType:
         return DataType(
             f"{self.name} or {other.name}",
             self.default,
+            self.color,
             takes=(self, *self.takes, other, *other.takes),
             parse=parse if readers else None,
             is_union=True,
         )
 
     def received_type(self, source: "DataType") -> "DataType | None":
+        """Names the type that an input of this type holds for a source type, if it takes one."""
         if Any in (self, source, *self.takes) or source == self or source in self.takes:
             return source
-        if source.component:
-            kind, _ = source.component
-            if kind == self or kind in self.takes:
-                return kind
-        return None
+        return next((kind for kind in source.casts if kind == self or kind in self.takes), None)
 
     def accepts(self, other: "DataType") -> bool:
         return self.received_type(other) is not None
 
 
+def number_text(value) -> str:
+    """Writes a number as text. A whole number has no fraction."""
+    return str(value).removesuffix(".0")
+
+
+def color_text(text: str) -> str:
+    """Reads a color as #rrggbb in lower case."""
+    digits = text.strip().removeprefix("#").lower()
+    if len(digits) != 6 or set(digits) - set("0123456789abcdef"):
+        raise ValueError(f"{text!r} is no color of the form #rrggbb.")
+    return "#" + digits
+
+
 # Agrees with every type.
 Any = DataType("Any")
-Number = DataType("Number", 0.0, "#4c9be8", parse=float)
-Text = DataType("Text", "", "#e8a23c", parse=str)
+# Takes Path. A type of that name stands for the one defined below.
+Text = DataType("Text", "", "#e8a23c", takes=(DataType("Path"),), parse=str)
+# A wire into a Text input writes the number as text.
+Number = DataType("Number", 0.0, "#4c9be8", parse=float, casts={Text: number_text})
 # Takes Trigger. A type of that name stands for the one defined below.
 Bool = DataType("Bool", False, "#5fb760", takes=(DataType("Trigger"),))
 # The location of a file or folder, as text. An input of this type also takes Text.
@@ -92,6 +132,8 @@ Path = DataType("Path", "", "#a1887f", parse=str, takes=(Text,))
 Array = DataType("Array", color="#b07ce8")
 # A Python list of values of any type.
 List = DataType("List", color="#c9b037", takes=(Array,))
+# A color as text of the form #rrggbb.
+Color = DataType("Color", "#000000", "#d98cb3", parse=color_text)
 # An input of this type updates its node when a value it receives turns true. Each value from an
 # output of this type counts as such a turn. The input takes any number of links. A Bool input
 # linked to such an output turns true at each value, and false once the nodes it feeds updated.
@@ -122,9 +164,16 @@ class In:
     default. An explicit None starts the input empty. An input with choices takes one of those
     values. An input `beside` another shares that input's row in the editor and takes values by
     hand only. Set persist=False for a selection that belongs to the current run.
-    Set masked=True to hide the characters in a text field.
+    Set masked=True to hide the characters in a text field, or multiline=True for a field of
+    several lines.
     Set sort_choices=False to display choices in their declared order.
     Set python_types to accept additional Python classes without a wire type from Any outputs.
+    Set low or high to bound a number, and slider=True to edit a number with both bounds on a
+    slider.
+    Set place="header" to put a Trigger input beside the title, or place="bottom" to put the
+    row below the stacks.
+
+    Each node has its own copy of its inputs.
     """
 
     def __init__(
@@ -136,9 +185,14 @@ class In:
         *,
         persist: bool = True,
         masked: bool = False,
+        multiline: bool = False,
         sort_choices: bool = True,
-        drop_files: tuple[str, ...] = (),
+        drop_files: tuple = (),
         python_types: tuple[type, ...] = (),
+        low: float = -inf,
+        high: float = inf,
+        slider: bool = False,
+        place: str | None = None,
     ):
         self.type = type
         self.default = type.default if default is ... else default
@@ -147,9 +201,17 @@ class In:
         self.beside = beside
         self.persist = persist
         self.masked = masked
-        # File suffixes, media categories, or "*" that create this node on a desktop drop.
+        self.multiline = multiline
+        # File suffixes, media categories, "*", or tests of a path that create this node on a
+        # desktop drop.
         self.drop_files = drop_files
         self.python_types = python_types
+        if slider and inf in (-low, high):
+            raise ValueError("A slider needs a low and a high bound.")
+        self.low, self.high = low, high
+        self.bounded = low > -inf or high < inf
+        self.slider = slider
+        self.place = place
 
     def __set_name__(self, owner, name):
         self.name = name
@@ -163,9 +225,14 @@ class In:
     def check(self, value):
         if self.choices and value not in self.choices:
             raise ValueError(f"{self.name} expects one of {self.choices}, received {value!r}.")
+        if self.bounded and isinstance(value, Real) and not self.low <= value <= self.high:
+            raise ValueError(
+                f"{self.name} expects a number from {self.low:g} to {self.high:g}, "
+                f"received {value:g}."
+            )
 
     def receive(self, value):
-        """Returns the value to store for this input."""
+        """Returns the value to store for this input. Raises ValueError to refuse the value."""
         self.check(value)
         return value
 
@@ -189,10 +256,15 @@ class FileInput(In):
 class Out:
     """An output port. Assigning to it on a node sends the value to every linked input.
 
-    Any thread may assign. An output that is `like` an input passes that input on: it shares the
-    input's row in the editor, and an output of type Any sends the type that the input receives.
+    Any thread may assign. Each value that a node assigns in one update reaches the nodes
+    downstream on a turn of its own: a second value waits until they updated on the first.
+
+    An output that is `like` an input passes that input on: it shares the input's row in the
+    editor, and an output of type Any sends the type that the input receives.
     Use `beside` to share a row while keeping the declared output type. For a wire-only input,
     set `show_value` to use the output as the shared row's display.
+    Set latest=True on a stream whose newest value replaces one that still waits for the graph.
+    Set place="top" to put the row first.
     """
 
     def __init__(
@@ -202,11 +274,15 @@ class Out:
         *,
         beside: str | None = None,
         show_value: bool = False,
+        latest: bool = False,
+        place: str | None = None,
     ):
         self.type = type
         self.like = like
         self.beside = beside or like
         self.show_value = show_value
+        self.latest = latest
+        self.place = place
 
     def __set_name__(self, owner, name):
         self.name = name
@@ -257,29 +333,51 @@ class Entry:
         descriptor.__set__(self.node, value)
 
 
+def finish(done, result, failed):
+    """Hands the result of background work to the node, or raises the failure of the work."""
+    if failed:
+        raise result
+    if done is not None:
+        done(result)
+
+
 class Node:
     """A component on the graph. A subclass declares its ports and stacks as class attributes."""
 
+    KIND: ClassVar[str]
     ports: ClassVar[dict[str, In | Out | Stack]] = {}
-    # The names that a node uses itself. A port takes another name.
+    # The names that a node sets on itself. A port takes another name, and not that of a method.
     USED: ClassVar[set[str]] = {
         *("graph", "inputs", "outputs", "stacks", "fresh", "values", "sent", "sent_types"),
-        *("ports", "files", "locked"),
-        *("start", "update", "stop", "figure", "draw", "relinked", "hidden_ports"),
+        *("files", "locked"),
     }
+    # The run of the node, from its start to its stop.
+    _run = None
+    # The thread that runs the background work of the node, and the jobs it has yet to finish.
+    _worker = None
+    _jobs = ()
 
     def __init_subclass__(cls):
         declared = {
             name: port for name, port in vars(cls).items() if isinstance(port, In | Out | Stack)
         }
-        for name in cls.USED & declared.keys():
-            raise TypeError(f"{cls.__name__} has a port named {name}, which a node uses itself.")
-        cls.ports = cls.ports | declared
+        for name in declared:
+            if name in cls.USED or name in vars(Node):
+                raise TypeError(
+                    f"{cls.__name__} has a port named {name}, which a node uses itself."
+                )
+        ports = cls.ports | declared
+        last = {
+            name: port for name, port in ports.items() if getattr(port, "place", "") == "bottom"
+        }
+        cls.ports = {name: port for name, port in ports.items() if name not in last} | last
 
     def __init__(self, graph: "Graph"):
         self.graph = graph
         self.locked: set[str] = set()
-        self.inputs = {name: port for name, port in self.ports.items() if isinstance(port, In)}
+        self.inputs = {
+            name: copy.copy(port) for name, port in self.ports.items() if isinstance(port, In)
+        }
         self.outputs = {name: port for name, port in self.ports.items() if isinstance(port, Out)}
         # The keys of the entries of each stack, in order. The ports of an entry carry the names
         # "<stack>.<key>.<port>".
@@ -304,7 +402,9 @@ class Node:
     def update(self, ports: set[str]):
         """Runs when inputs receive values or a stack changes. `ports` names them.
 
-        Also runs once for a new node.
+        Also runs once for a new node. An update that yields continues after the graph handled
+        what it sent, and after the work that waited in the queue. It ends at the yield if the
+        node stops or its inputs change first, and those inputs start a new update.
         """
 
     def stop(self):
@@ -327,6 +427,76 @@ class Node:
     def draw(self, figure):
         """Shows the state of the node in its figure. The editor calls it after `update`."""
 
+    def touch(self, name: str | None = None):
+        """Asks for an update of the node, which receives the name."""
+        self.graph.touch(self, name)
+
+    def wired(self, port: str) -> bool:
+        """Tells whether an input has a link."""
+        return bool(self.graph.sources(self, port))
+
+    def emit(self, port: str, value: object, kind: DataType | None = None):
+        """Sends a value from the output of a name. `kind` names its type on an Any output."""
+        self.graph.emit(self, port, value, kind)
+
+    def set_choices(self, port: str, choices: tuple, value: object = ...):
+        """Gives a dropdown its choices. Given a value, the input takes it without an update."""
+        changed = self.inputs[port].choices != choices
+        self.inputs[port].choices = choices
+        if value is not ... and value != self.values[port]:
+            self.values[port] = value
+            changed = True
+        if changed:
+            self.graph.changed(self, port)
+
+    def report(self, message: object):
+        """Shows a message about the node in the editor. Any thread may call it."""
+        failure = Failure(f"{type(self).__name__}: {message}", self)
+        if threading.get_ident() == self.graph.owner:
+            self.graph.failed(failure)
+        else:
+            self.graph.queue(partial(self.graph.failed, failure))
+
+    def post(self, action: Callable, *args, active: Callable[[], bool] | None = None, block=True):
+        """Runs `action(*args)` on the thread of the graph. Any thread may call it.
+
+        Drops the work if the node stops first, or if `active` returns false by then. Waits
+        while the graph has a backlog. With block=False, returns False at once in that case.
+        A failure of the work reports as a failure of the node.
+        """
+        run = self._run
+
+        def current():
+            return run is not None and self._run is run and (active is None or active())
+
+        return self.graph.queue(partial(action, *args), self, active=current, block=block)
+
+    def background(self, work: Callable, done: Callable | None = None, *, latest: bool = False):
+        """Runs `work()` on a worker thread of the node, one job after another.
+
+        `done` then takes the result on the thread of the graph. A failure of the work reports
+        as a failure of the node. With `latest`, the job replaces the jobs that wait. A node
+        that stops drops the jobs that wait and the results on their way.
+        """
+        if self._worker is None:
+            self._worker = ThreadPoolExecutor(1, thread_name_prefix=type(self).__name__)
+        self._jobs = [job for job in self._jobs if not job.done()]
+        if latest:
+            for job in self._jobs:
+                job.cancel()
+        elif len(self._jobs) >= BACKLOG:
+            raise ValueError("The job queue is full.")
+        run = self._run
+
+        def job():
+            try:
+                result, failed = work(), False
+            except Exception as error:
+                result, failed = error, True
+            self.post(finish, done, result, failed, active=lambda: self._run is run)
+
+        self._jobs.append(self._worker.submit(job))
+
 
 class ObjectNode(Node):
     """Uses a whole value while its input has a wire or holds a local value."""
@@ -334,18 +504,83 @@ class ObjectNode(Node):
     value_wired = False
 
     def relinked(self):
-        wired = bool(self.graph.sources(self, "value"))
+        wired = self.wired("value")
         if wired != self.value_wired:
             self.value_wired = wired
-            self.graph.touch(self, "value")
+            self.touch("value")
 
     @property
     def uses_value(self):
         return self.value_wired or self.value is not None
 
 
+class Missing(Node):
+    """Stands in for a node whose plugin did not load, and keeps what a saved graph says of it.
+
+    It has the ports that the links of the graph name.
+    """
+
+    def __init__(self, graph: "Graph", saved: dict, inputs: Iterable[str], outputs: Iterable[str]):
+        self.saved = {key: saved[key] for key in SAVED if key in saved}
+        self.TITLE = f"{saved['kind'].rpartition('.')[2]} (missing)"
+        self.ports = {
+            name: In(Trigger if count > 1 else Any, None) for name, count in Counter(inputs).items()
+        }
+        self.ports |= {name: Out(Any) for name in outputs}
+        for name, port in self.ports.items():
+            port.name = name
+        super().__init__(graph)
+
+
 # An output of a node and an input of a node that receives its values.
 Link = tuple[Node, str, Node, str]
+# The parts of a saved node that belong to the graph.
+SAVED = ("kind", "stacks", "values", "locked", "files")
+
+
+def node_kinds(classes: Iterable[type[Node]], known: dict[str, type[Node]] | None = None):
+    """Index concrete classes by the plugin-qualified names they declare for saved graphs."""
+    kinds = {} if known is None else known.copy()
+    for cls in classes:
+        kind = vars(cls).get("KIND")
+        if not isinstance(kind, str) or not re.fullmatch(r"[\w-]+(?:\.[\w-]+)+", kind):
+            raise ValueError(
+                f"{cls.__module__}.{cls.__name__} must declare a plugin-qualified KIND."
+            )
+        owner = kinds.setdefault(kind, cls)
+        if owner is not cls:
+            raise ValueError(
+                f"{owner.__module__}.{owner.__name__} and {cls.__module__}.{cls.__name__} "
+                f"both declare KIND {kind!r}."
+            )
+    return kinds
+
+
+def below(path: str, folder) -> str:
+    """Names a file below a folder from that folder, with forward slashes."""
+    if not path:
+        return path
+    absolute = pathlib.PurePath(os.path.abspath(path))
+    try:
+        return absolute.relative_to(os.path.abspath(folder)).as_posix()
+    except ValueError:
+        return str(absolute)
+
+
+def located(path: str, folder) -> str:
+    """Finds a file that a saved graph names from its folder."""
+    if not path or pathlib.PurePath(path).is_absolute():
+        return path
+    return str(pathlib.PurePath(folder, path))
+
+
+class Failure(str):
+    """The message of a failure, with the node that failed."""
+
+    def __new__(cls, text: str, node: Node):
+        message = super().__new__(cls, text)
+        message.node = node
+        return message
 
 
 class Graph:
@@ -358,6 +593,9 @@ class Graph:
     One thread owns the graph and calls its methods. Other threads may call `send`, `emit`, and
     `queue`, which queue their work and call `wake`. The owner answers `wake` with a call to
     `flush`.
+
+    `failed` takes the message of each failure. The message of a failure of a node is a
+    `Failure`, which names the node.
     """
 
     def __init__(
@@ -390,10 +628,16 @@ class Graph:
         self.owner = threading.get_ident()
         self.pending = SimpleQueue()
         self.deferred = SimpleQueue()
-        # Traversals within the current delivery share a stack of continuations.
-        self._iterations = None
-        # Remaining values from a Merge update, each due on its own downstream turn.
-        self.forwarded = deque()
+        # The update of each node that waits at a yield.
+        self.turns: dict[Node, Generator] = {}
+        # Within one delivery, downstream updates and emissions finish before upstream ones.
+        self.stack: list[tuple[Node, Generator] | Callable] = []
+        # The outputs that already sent a value this turn, and their later emissions in order.
+        self.sent_now: set[tuple[Node, str]] = set()
+        self.forwarded = []
+        # The newest value of each output that sends only its latest, until the graph takes it.
+        self.newest = {}
+        self.lock = threading.Lock()
         # The Bool inputs that a Trigger output turned true and that turn false next.
         self.falls: deque[tuple[Node, str]] = deque()
         # Additional pulses that reached a Trigger input before its node updated.
@@ -403,8 +647,8 @@ class Graph:
         self.dirty: dict[Node, set[str]] = {}
         # The thread inside `flush`.
         self.flushing = None
-        # The message of each plugin method whose latest call failed.
-        self.failing = {}
+        # The message of each failure that lasts, by its node and the name of the work.
+        self.failing: dict[tuple[Node, str], str] = {}
 
     def play(self):
         """Starts every node, then runs the updates that waited."""
@@ -413,7 +657,7 @@ class Graph:
         self.flush()
         self.playing = True
         for node in self.nodes:
-            self.call(node.start)
+            self.begin(node)
         self.wake()
 
     def pause(self):
@@ -422,10 +666,28 @@ class Graph:
             return
         self.playing = False
         self.generation += 1
+        self.stack.clear()
         self.forwarded.clear()
         self.triggers.clear()
+        with self.lock:
+            self.newest.clear()
         for node in self.nodes:
-            self.call(node.stop)
+            self.end(node)
+
+    def begin(self, node: Node):
+        """Starts a run of a node."""
+        node._run = object()
+        self.call(node.start)
+
+    def end(self, node: Node):
+        """Ends the run of a node, with the work that it posted and the jobs that wait."""
+        node._run = None
+        if node._worker is not None:
+            node._worker.shutdown(wait=False, cancel_futures=True)
+            node._worker = None
+        if node in self.turns:
+            self.call(self.turns.pop(node).close, node=node)
+        self.call(node.stop)
 
     def add(self, cls: type[Node], stacks: dict[str, list[int]] | None = None) -> Node:
         """Creates a node with the given stack entries. New stacks start with at least one."""
@@ -455,7 +717,7 @@ class Graph:
                     self.restore_file(node, port)
         if self.playing:
             for node in nodes:
-                self.call(node.start)
+                self.begin(node)
         self.wake()
 
     def remove(self, *nodes: Node) -> list[Link]:
@@ -478,7 +740,7 @@ class Graph:
         for node in removed:
             self.dirty.pop(node, None)
             if self.playing:
-                self.call(node.stop)
+                self.end(node)
         return incident
 
     def readmit(self, nodes: list[Node], links: list[Link]):
@@ -566,6 +828,24 @@ class Graph:
             self._unwire(*replace[2:], restore_file=True)
         self.settle(link)
 
+    def adopt(self, links: list[Link]):
+        """Takes a list of links in place of the links of the graph.
+
+        Each new link delivers as `connect` describes, and each input that loses a link
+        forgets as `disconnect` describes. Raises ValueError, and keeps the links it has, if
+        the links close a loop or join ports whose types disagree.
+        """
+        old = self.links
+        self.relink(links)
+        kept = set(self.links)
+        for target, port in dict.fromkeys(link[2:] for link in old if link not in kept):
+            if port in target.inputs:
+                self._unwire(target, port, restore_file=True)
+        old = set(old)
+        for link in self.links:
+            if link not in old:
+                self.settle(link)
+
     def settle(self, link: Link):
         """Gives the input of a new link the value that `connect` describes."""
         source, out, target, port = link
@@ -588,6 +868,8 @@ class Graph:
         self._unwire(target, port, restore_file=restore_file)
 
     def _unwire(self, target, port, *, restore_file):
+        if self.sources(target, port):
+            return
         self.replays.pop((target, port), None)
         if restore_file and port in target.files:
             self.restore_file(target, port)
@@ -684,25 +966,36 @@ class Graph:
             return Any
         return kind
 
-    def forward(self, node: Node, out: str, inputs: Iterable[str]):
-        """Forwards the inputs in order, with a downstream update for each value."""
-        events = [
-            (node, out, node.values[port], self.generation, self.input_type(node, port))
-            for port in inputs
-        ]
-        if events:
-            self.forwarded.extendleft(reversed(events[1:]))
-            self.spread(*events[0])
+    def emit(self, node: Node, port: str, value: object, kind: DataType | None = None):
+        """Sends a value from an output to every input linked to it.
 
-    def emit(self, node: Node, port: str, value: object):
-        """Sends a value from an output to every input linked to it."""
+        A second value from the output in one turn of its node waits until the nodes downstream
+        updated on the first. `kind` names the type that an output of type Any carries.
+        """
         generation = self.generation
         if not self.playing:
             return
         if threading.get_ident() == self.flushing:
-            self.spread(node, port, value, generation)
+            if (node, port) in self.sent_now:
+                self.forwarded.append(partial(self.spread, node, port, value, generation, kind))
+            else:
+                self.sent_now.add((node, port))
+                self.spread(node, port, value, generation, kind)
+        elif port in node.outputs and node.outputs[port].latest:
+            with self.lock:
+                waits = (node, port) in self.newest
+                self.newest[node, port] = value, generation, kind
+            if not waits:
+                self.queue(partial(self.spread_newest, node, port), node)
         else:
-            self.queue(partial(self.spread, node, port, value, generation), node)
+            self.queue(partial(self.spread, node, port, value, generation, kind), node)
+
+    def spread_newest(self, node: Node, port: str):
+        """Sends the newest value of an output that sends only its latest."""
+        with self.lock:
+            value = self.newest.pop((node, port), None)
+        if value is not None:
+            self.spread(node, port, *value)
 
     def queue(
         self,
@@ -711,13 +1004,11 @@ class Graph:
         *,
         active: Callable[[], bool] | None = None,
         next_flush: bool = False,
-        depth_first: bool = False,
         block: bool = True,
     ) -> bool:
         """Queues work for the graph. With block=False, a full backlog returns False.
 
-        Use depth_first to finish a nested traversal before its enclosing traversal advances.
-        Use next_flush to yield between passes.
+        Work of a node runs as `call` runs plugin code. Use next_flush to let a flush end first.
         """
         if not block or threading.get_ident() != self.owner:
             while (
@@ -728,25 +1019,42 @@ class Graph:
                 if not block or (active is not None and not active()):
                     return False
                 time.sleep(0.001)
+        if node is not None:
+            action = partial(self.call, action, node=node)
         work = action if active is None else lambda: active() and action()
-        if depth_first and threading.get_ident() == self.flushing:
-            if self._iterations is None:
-                self._iterations = []
-            if next_flush:
-                # Finish the last item's nested loops before scheduling another pass.
-                work = partial(self.queue, work, next_flush=True)
-            self._iterations.append(work)
-            self.pending.put(partial(self._advance_iteration, self._iterations))
-        else:
-            queue = self.deferred if next_flush else self.pending
-            queue.put(work)
+        queue = self.deferred if next_flush else self.pending
+        queue.put(work)
         self.wake()
         return True
 
-    def _advance_iteration(self, iterations):
-        self._iterations = iterations
-        advance = iterations.pop()
-        advance()
+    def advance(self, node: Node, turn: Generator):
+        """Runs the update of a node up to its next yield, and queues the turn after that.
+
+        The turn comes after the work that waits in the queue. Updates that yield within one
+        delivery continue from the latest back, so one inside another finishes first.
+        """
+        self.sent_now.clear()
+        self.call(next, turn, None, node=node)
+        self.updated(node)
+        if turn.gi_frame is None:
+            del self.turns[node]
+        else:
+            self.stack.append((node, turn))
+
+    def resume(self, stack: list):
+        """Continues the latest update that waits in a stack, unless it ended since.
+
+        An update whose node received inputs since ends here, and those inputs start a new one.
+        """
+        self.stack = stack
+        node, turn = stack.pop()
+        if self.turns.get(node) is not turn:
+            return
+        if node in self.dirty:
+            del self.turns[node]
+            self.call(turn.close, node=node)
+        else:
+            self.advance(node, turn)
 
     def flush(self, seconds: float | None = None, *, through_current: bool = False):
         """Runs queued values through the graph, for at most a number of seconds if given.
@@ -760,58 +1068,78 @@ class Graph:
             self.pending.put(self.deferred.get())
         remaining = self.pending.qsize() if through_current else None
         self.flushing = threading.get_ident()
-        while deadline is None or time.monotonic() < deadline:
-            if self.playing and self.dirty:
-                node = min(self.dirty, key=self.rank.__getitem__)
-                self.call(node.update, self.dirty.pop(node))
-                self.updated(node)
-            elif self.falls:
-                while self.falls:
-                    self.deliver(*self.falls.popleft(), False)
-            elif self.playing and self.triggers:
-                for key, count in list(self.triggers.items()):
-                    self.touch(*key)
-                    if count == 1:
-                        del self.triggers[key]
+        try:
+            while deadline is None or time.monotonic() < deadline:
+                # A node whose update waits at a yield takes its next inputs at its next turn.
+                ready = self.dirty.keys() - self.turns.keys() if self.turns else self.dirty
+                if self.playing and ready:
+                    node = min(ready, key=self.rank.__getitem__)
+                    self.sent_now.clear()
+                    turn = self.call(node.update, self.dirty.pop(node))
+                    if isinstance(turn, Generator):
+                        self.turns[node] = turn
+                        self.advance(node, turn)
                     else:
-                        self.triggers[key] -= 1
-            elif self.forwarded:
-                self.spread(*self.forwarded.popleft())
-            elif remaining != 0 and not self.pending.empty():
-                self._iterations = None
-                self.pending.get()()
-                if remaining is not None:
-                    remaining -= 1
-            else:
-                break
-        self.flushing = None
-        if (
-            self.falls
-            or self.forwarded
-            or not self.pending.empty()
-            or not self.deferred.empty()
-            or (self.playing and (self.dirty or self.triggers))
-        ):
-            self.wake()
+                        self.updated(node)
+                elif self.falls:
+                    while self.falls:
+                        self.deliver(*self.falls.popleft(), False)
+                elif self.playing and self.triggers and not self.dirty:
+                    for key, count in list(self.triggers.items()):
+                        self.touch(*key)
+                        if count == 1:
+                            del self.triggers[key]
+                        else:
+                            self.triggers[key] -= 1
+                elif self.stack:
+                    if callable(self.stack[-1]):
+                        self.stack.pop()()
+                    else:
+                        self.pending.put(partial(self.resume, self.stack))
+                        self.stack = []
+                elif remaining != 0 and not self.pending.empty():
+                    self.sent_now.clear()
+                    self.pending.get()()
+                    if remaining is not None:
+                        remaining -= 1
+                else:
+                    break
+                if self.forwarded:
+                    self.stack.extend(reversed(self.forwarded))
+                    self.forwarded.clear()
+        finally:
+            self.flushing = None
+            if (
+                self.falls
+                or self.stack
+                or not self.pending.empty()
+                or not self.deferred.empty()
+                or (self.playing and (self.dirty or self.triggers))
+            ):
+                self.wake()
 
-    def dump(self, nodes: list[Node] | None = None) -> dict:
+    def dump(self, nodes: list[Node] | None = None, folder=None) -> dict:
         """Describes the nodes, their stacks, the own value of each input, and the links.
 
         Given nodes, describes those and the links between them. The description holds JSON
         data. It keeps a value that its type encodes as a number, a truth value, text, or a
-        mapping.
+        mapping. It leaves out the value of an input that a described link feeds. Given the
+        folder of its file, it names each file below that folder from there.
         """
         nodes = self.nodes if nodes is None else nodes
+        node_kinds(dict.fromkeys(type(node) for node in nodes if not isinstance(node, Missing)))
         index = {node: number for number, node in enumerate(nodes)}
+
+        def place(path):
+            return path if folder is None else below(path, folder)
 
         def encoded(node):
             for name, port in node.inputs.items():
                 if not port.persist or node.values[name] is None or name in node.files:
                     continue
-                if port.type.default is None and (
-                    port.type.encode is None
-                    or any(source in index for source, _ in self.sources(node, name))
-                ):
+                if any(source in index for source, _ in self.sources(node, name)):
+                    continue
+                if port.type.default is None and port.type.encode is None:
                     continue
                 value = node.values[name]
                 if port.type.encode is not None:
@@ -821,20 +1149,26 @@ class Graph:
                         json.dumps(value)
                     except (TypeError, ValueError):
                         continue
+                if port.type == Path and isinstance(value, str):
+                    value = place(value)
                 if isinstance(value, bool | int | float | str | dict):
                     yield name, value
 
+        def described(node):
+            if isinstance(node, Missing):
+                return copy.deepcopy(node.saved)
+            files = {port: place(path) for port, path in node.files.items()}
+            return {
+                "kind": type(node).KIND,
+                "stacks": {name: keys.copy() for name, keys in node.stacks.items()},
+                "values": dict(encoded(node)),
+                **({"locked": sorted(node.locked)} if node.locked else {}),
+                **({"files": files} if files else {}),
+            }
+
         return {
-            "nodes": [
-                {
-                    "kind": f"{type(node).__module__}.{type(node).__name__}",
-                    "stacks": {name: keys.copy() for name, keys in node.stacks.items()},
-                    "values": dict(encoded(node)),
-                    **({"locked": sorted(node.locked)} if node.locked else {}),
-                    **({"files": dict(node.files)} if node.files else {}),
-                }
-                for node in nodes
-            ],
+            "version": VERSION,
+            "nodes": [described(node) for node in nodes],
             "links": [
                 [index[source], out, index[target], port]
                 for source, out, target, port in self.links
@@ -842,19 +1176,35 @@ class Graph:
             ],
         }
 
-    def load(self, data: dict, classes: Iterable[type[Node]]) -> list[Node]:
+    def load(self, data: dict, classes: Iterable[type[Node]], folder=None) -> list[Node]:
         """Adds the nodes and the links of a description, and returns the nodes.
 
-        Builds the nodes from the classes that the caller makes available.
+        Builds the nodes from the classes that the caller makes available. A `Missing` node
+        stands in for each node of another class. Given the folder of the file, finds the
+        files that the description names from there.
         """
-        kinds = {f"{cls.__module__}.{cls.__name__}": cls for cls in classes}
+        version = data.get("version")
+        if type(version) is not int or version != VERSION:
+            raise ValueError(f"Expected graph format {VERSION}, received {version!r}.")
+        kinds = node_kinds(classes)
+        ends = {}
+        for source, out, target, port in data["links"]:
+            ends.setdefault((target, In), []).append(port)
+            ends.setdefault((source, Out), []).append(out)
+
+        def place(path):
+            return path if folder is None else located(path, folder)
+
         nodes = []
-        for saved in data["nodes"]:
+        absent = {}
+        for number, saved in enumerate(data["nodes"]):
             kind = saved["kind"]
             if kind not in kinds:
-                raise ValueError(f"Unknown node kind: {kind}")
-            cls = kinds[kind]
-            node = self.create(cls, saved["stacks"])
+                absent[kind] = None
+                inputs, outputs = ends.get((number, In), ()), ends.get((number, Out), ())
+                nodes.append(Missing(self, saved, inputs, outputs))
+                continue
+            node = self.create(kinds[kind], saved["stacks"])
             nodes.append(node)
             node.locked.update(saved.get("locked", ()))
             for port, path in saved.get("files", {}).items():
@@ -864,14 +1214,20 @@ class Graph:
                     or not path
                 ):
                     raise ValueError(f"Invalid file selection for {kind}.{port}.")
-                node.files[port] = path
+                node.files[port] = place(path)
             for port, value in saved["values"].items():
+                if node.inputs[port].type == Path and isinstance(value, str):
+                    value = place(value)
                 node.values[port] = node.inputs[port].restore(value)
         links = [(nodes[s], out, nodes[t], port) for s, out, t, port in data["links"]]
         self.attach(nodes, links)
         for node, saved in zip(nodes, data["nodes"], strict=True):
-            for port in saved["values"]:
-                self.changed(node, port)
+            if not isinstance(node, Missing):
+                for port in saved["values"]:
+                    self.changed(node, port)
+        if absent:
+            # A new scene attaches its message display after the graph loads.
+            self.queue(partial(self.failed, f"No plugin provides {', '.join(absent)}."))
         return nodes
 
     def replay(self, link: Link, value: object):
@@ -904,7 +1260,8 @@ class Graph:
             if takes.accepts(kind):
                 return True
             name = kind.name
-        self.failed(f"{type(target).__name__}.{port}: {name} -> {takes.name} input mismatch")
+        message = f"{type(target).__name__}.{port}: {name} -> {takes.name} input mismatch"
+        self.failed(Failure(message, target))
         return False
 
     def touch(self, node: Node, name: str | None = None):
@@ -922,16 +1279,22 @@ class Graph:
         """Gives an input a value. A Trigger input fires if the value turns true."""
         if node not in self.rank or port not in node.inputs:
             return False
-        if kind.component and value is not None:
-            part, name = kind.component
-            if node.inputs[port].type.received_type(kind) == part:
-                value = getattr(value, name)
+        if value is not None:
+            source = value_type(value) if kind == Any else kind
+            if source.casts and (takes := node.inputs[port].type) != source:
+                received = takes.received_type(source)
+                if received != source and received in source.casts:
+                    value = source.casts[received](value)
         try:
             value = node.inputs[port].receive(value)
         except ValueError as error:
             message = f"{type(node).__name__}.{error}"
             log.warning("%s", message)
-            self.failed(message)
+            self.failed(Failure(message, node))
+            return False
+        except Exception as error:
+            log.exception("%s.%s failed to take a value", type(node).__name__, port)
+            self.failed(Failure(f"{type(node).__name__}.{port}: {error}", node))
             return False
         previous, node.values[port] = node.values[port], value
         self.changed(node, port)
@@ -1026,18 +1389,23 @@ class Graph:
             if type(node).relinked is not Node.relinked:
                 self.call(node.relinked)
 
-    def call(self, method: Callable, *args):
-        """Runs plugin code and lets the graph carry on if it fails.
+    def call(self, method: Callable, *args, node: Node | None = None):
+        """Runs plugin code, returns its result, and lets the graph carry on if it fails.
 
-        Reports a failure, unless the previous call of the same method failed the same way.
+        Blames the node of the method, or the given node for other work. Reports a failure,
+        unless the previous call of the same work failed the same way.
         """
+        owner = method.__self__ if node is None else node
+        key = owner, getattr(getattr(method, "func", method), "__name__", "work")
         try:
-            method(*args)
+            result = method(*args)
         except Exception as error:
-            message = f"{type(method.__self__).__name__}: {error}"
-            if self.failing.get(method) != message:
-                log.exception("%s.%s failed", type(method.__self__).__name__, method.__name__)
-                self.failed(message)
-            self.failing[method] = message
-        else:
-            self.failing.pop(method, None)
+            message = f"{type(owner).__name__}: {error}"
+            if self.failing.get(key) != message:
+                log.exception("%s.%s failed", type(owner).__name__, key[1])
+                self.failed(Failure(message, owner))
+            self.failing[key] = message
+            return None
+        if self.failing:
+            self.failing.pop(key, None)
+        return result

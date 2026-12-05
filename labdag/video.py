@@ -4,6 +4,7 @@ import threading
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import chain
+from operator import attrgetter
 from pathlib import Path
 from queue import Full, Queue
 
@@ -34,7 +35,9 @@ class ImageBuffer:
         return f"{len(self.frames)} frames at {self.fps:g} fps"
 
 
-ImageBufferType = ImageBuffer.wire_type = DataType("ImageBuffer", color="#ad7497")
+ImageBufferType = ImageBuffer.wire_type = DataType(
+    "ImageBuffer", color="#ad7497", preview=lambda: frame_preview()
+)
 
 
 def check_frame_rate(fps):
@@ -163,20 +166,38 @@ class Video:
         return f"{name} at {self.position:g} s"
 
 
+def frame_preview():
+    """Builds a view of the current frame of a video or the newest frame of an image buffer."""
+    view, show = ImageType.preview()
+
+    def display(clip):
+        if isinstance(clip, ImageBuffer):
+            clip = clip.frames[-1] if clip.frames else None
+        show(clip.image if isinstance(clip, Video) else clip)
+
+    return view, display
+
+
 VIDEO_PATTERNS = "*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.mpeg *.mpg *.gif"
 
 VideoType = Video.wire_type = DataType(
     "Video",
     color="#9767a8",
     takes=(ImageBufferType,),
-    component=(ImageType, "image"),
+    casts={ImageType: attrgetter("image")},
     load_file=Video.read,
     file_filter=f"Video files ({VIDEO_PATTERNS});;All files (*)",
+    preview=frame_preview,
 )
 
 
 def animated_image(reader):
     return reader.supportsAnimation() and reader.imageCount() != 1
+
+
+def animated_file(path) -> bool:
+    """Tells whether a file holds an image of several frames."""
+    return animated_image(QImageReader(str(path)))
 
 
 def read_graphics(path):
@@ -222,15 +243,12 @@ class GraphicsNode(ImagePreview, Node):
             if isinstance(clip, QImage) or (isinstance(clip, Video) and clip.image is not None):
                 return {"loop"}
             return set()
-        if self.graph.sources(self, "value") and self.graph.input_type(self, "value") in (
-            ImageType,
-            VideoType,
-        ):
+        if self.wired("value") and self.graph.input_type(self, "value") in (ImageType, VideoType):
             return {"loop"}
         return set()
 
     def start(self):
-        self.graph.touch(self)
+        self.touch()
 
     def update(self, ports):
         previous = self.current_frame
@@ -289,8 +307,9 @@ class GraphicsNode(ImagePreview, Node):
                 if not image.isNull():
                     timestamp = frame.startTime()
                     position = timestamp / 1e6 if timestamp >= 0 else player.position() / 1000
-                    value = Video(clip.path, Image(image), position)
-                    self.graph.queue(partial(self.receive_frame, value), self, active=current)
+                    # A frame that arrives before the node updated replaces the one that waits.
+                    self.current_frame = Video(clip.path, Image(image), position)
+                    self.touch("frame")
 
         self.capture = capture
         sink.videoFrameChanged.connect(capture)
@@ -299,15 +318,11 @@ class GraphicsNode(ImagePreview, Node):
         player.setSource(QUrl.fromLocalFile(str(clip.path)))
         player.play()
 
-    def receive_frame(self, clip):
-        self.current_frame = clip
-        self.graph.touch(self, "frame")
-
     def play_buffer(self, clip, ports):
         if self.timer is None:
             self.stop()
             self.timer = QTimer(timerType=Qt.TimerType.PreciseTimer)
-            self.timer.timeout.connect(partial(self.graph.touch, self, "tick"))
+            self.timer.timeout.connect(partial(self.touch, "tick"))
             self.index = -1
         elif self.source is not clip:
             # Overlapping snapshots share frame objects. Continue from the frame on screen.
@@ -335,7 +350,7 @@ class GraphicsNode(ImagePreview, Node):
             self.timer.stop()
 
     def media_error(self, error, message):
-        self.graph.failed(f"{type(self).__name__}: {message}")
+        self.report(message)
 
     def stop(self):
         if self.timer is not None:

@@ -5,6 +5,7 @@ from functools import cached_property
 from math import cos, hypot, isfinite, pi, sin
 from numbers import Real
 
+import numpy as np
 import shapely
 from PyQt6.QtCore import QPointF
 from PyQt6.QtGui import QPainterPath, QPolygonF
@@ -88,16 +89,15 @@ class GeometryInput(In):
 
 
 class VertexInput(GeometryInput):
-    """Accepts geometry directly or constructs it from a List wire."""
+    """Accepts geometry directly or constructs it from a List or Array wire."""
 
     def __init__(self, geometry):
-        kind = geometry.wire_type
-        super().__init__(
-            DataType(f"{kind.name} or List", color=kind.color, takes=(kind, *kind.takes, List))
-        )
+        super().__init__(geometry.wire_type | List)
         self.from_list = geometry.from_list
 
     def receive(self, value):
+        if isinstance(value, np.ndarray):
+            value = value.tolist()
         if isinstance(value, list):
             try:
                 value = self.from_list(value)
@@ -128,11 +128,7 @@ class GeometryObject(ObjectNode):
 class GeometryNode(GeometryObject):
     """Edits planar geometry over an optional image or video."""
 
-    reference = In(ImageType | VideoType)
-
-    def __init_subclass__(cls):
-        super().__init_subclass__()
-        cls.ports["reference"] = cls.ports.pop("reference")
+    reference = In(ImageType | VideoType, place="bottom")
 
     def hidden_ports(self):
         return super().hidden_ports() - {"reference"}

@@ -1,12 +1,14 @@
 import datetime
 import json
 import threading
+import time
+from functools import partial
 
 import numpy as np
 import pytest
 
 import labdag as ld
-from labdag.graph import Graph
+from labdag.graph import Graph, Missing
 
 
 def playing(**hooks):
@@ -16,10 +18,12 @@ def playing(**hooks):
 
 
 class Source(ld.Node):
+    KIND = "test.source"
     out = ld.Out(ld.Number)
 
 
 class Above(ld.Node):
+    KIND = "test.above"
     value = ld.In(ld.Number)
     limit = ld.In(ld.Number)
     out = ld.Out(ld.Bool)
@@ -29,6 +33,7 @@ class Above(ld.Node):
 
 
 class Both(ld.Node):
+    KIND = "test.both"
     a = ld.In(ld.Bool)
     b = ld.In(ld.Bool)
     out = ld.Out(ld.Bool)
@@ -228,10 +233,12 @@ def test_remove_unlinks_node():
 
 def test_remove_nodes_keeps_graph_intact_on_type_mismatch():
     class Forward(ld.Node):
+        KIND = "test.forward"
         pulse = ld.In(ld.Trigger)
         out = ld.Out(ld.Any, like="pulse")
 
     class Sink(ld.Node):
+        KIND = "test.sink"
         value = ld.In(ld.DataType("Pulse only", takes=(ld.Trigger,)))
 
     graph = Graph()
@@ -282,6 +289,29 @@ def test_remove_nodes_cancels_replays_and_restores_surviving_file_inputs():
     graph.readmit([source, removed], links)
     graph.flush()
     assert kept.value == removed.value == "live"
+
+
+def test_adopting_a_replacement_wire_restores_the_file_only_after_disconnection():
+    kind = ld.DataType("File contents", load_file=str)
+
+    class Feed(ld.Node):
+        out = ld.Out(kind)
+
+    class File(ld.Node):
+        value = ld.In(kind)
+
+    graph = playing(failed=pytest.fail)
+    first, second, sink = graph.add(Feed), graph.add(Feed), graph.add(File)
+    graph.set_file(sink, "value", "local")
+    graph.connect(first, "out", sink, "value")
+    first.out, second.out = "first", "second"
+    graph.flush()
+    graph.adopt([(second, "out", sink, "value")])
+    graph.flush()
+    assert sink.value == "second"
+    graph.adopt([])
+    graph.flush()
+    assert sink.value == "local"
 
 
 def test_other_thread_emits_through_wake():
@@ -427,11 +457,13 @@ def test_input_without_a_value_of_its_own_holds_what_its_link_delivers():
 
 
 class Pulse(ld.Node):
+    KIND = "test.pulse"
     out = ld.Out(ld.Trigger)
 
 
 def test_trigger_wire_starts_low_on_connect_and_load():
     class Enabled(ld.Node):
+        KIND = "test.enabled"
         enabled = ld.In(ld.Bool, True)
 
         def start(self):
@@ -554,6 +586,29 @@ def test_trigger_input_takes_many_links_and_each_fires_on_its_own_turn():
     assert graph.links == [(high, "out", counter, "trigger"), (pulse, "out", counter, "trigger")]
 
 
+def test_yielding_node_consumes_each_converging_pulse():
+    class Burst(ld.Node):
+        a = ld.Out(ld.Trigger)
+        b = ld.Out(ld.Trigger)
+        c = ld.Out(ld.Trigger)
+        d = ld.Out(ld.Trigger)
+
+        def update(self, ports):
+            self.a = self.b = self.c = self.d = True
+
+    class Receiver(Counter):
+        def update(self, ports):
+            super().update(ports)
+            yield
+
+    graph = playing(failed=pytest.fail)
+    burst, receiver = graph.add(Burst), graph.add(Receiver)
+    for port in burst.outputs:
+        graph.connect(burst, port, receiver, "trigger")
+    graph.flush(seconds=1)
+    assert receiver.count == 4 and not graph.triggers and not graph.turns
+
+
 def test_link_carries_only_the_values_that_its_output_sends():
     carried = []
     graph = playing(carried=carried.append)
@@ -609,6 +664,7 @@ def test_node_that_assigns_its_input_sends_within_the_same_flush_step():
 
 
 class Table(ld.Node):
+    KIND = "test.table"
     rows = ld.Stack(value=ld.In(ld.Number, 2.0), out=ld.Out(ld.Number))
 
     def start(self):
@@ -659,11 +715,13 @@ DATE = ld.DataType("Date", datetime.date(1970, 1, 1), parse=datetime.date.fromis
 
 
 class Day(ld.Node):
+    KIND = "test.day"
     value = ld.In(DATE)
 
 
 def test_invalid_data_from_a_custom_encoder_fails_to_save():
     class Invalid(ld.Node):
+        KIND = "test.invalid"
         value = ld.In(ld.DataType("Invalid", 0, encode=lambda value: {"x": np.int64(value)}))
 
     graph = Graph()
@@ -761,11 +819,69 @@ def test_pause_keeps_values_and_play_runs_only_the_updates_that_waited():
     graph.remove(source)
 
 
-def test_load_rejects_a_node_outside_the_plugin_catalog():
+def test_node_of_an_absent_plugin_loads_as_a_placeholder_and_saves_unchanged():
+    original = Graph()
+    source, above = original.add(Source), original.add(Above)
+    original.connect(source, "out", above, "value")
+    above.limit = 3.0
+    original.flush()
+    saved = original.dump()
+    errors = []
+    graph = Graph(failed=errors.append)
+    stand_in, kept = graph.load(saved, [Above])
+    graph.flush()
+    assert isinstance(stand_in, Missing) and list(stand_in.outputs) == ["out"]
+    assert graph.links == [(stand_in, "out", kept, "value")] and kept.limit == 3.0
+    assert errors == [f"No plugin provides {Source.KIND}."]
+    assert graph.dump() == saved
+
+
+def test_missing_node_keeps_every_wire_into_a_trigger():
+    class Gate(Counter):
+        KIND = "test.gate"
+
+    graph = Graph()
+    gate = graph.add(Gate)
+    for _ in range(2):
+        graph.connect(graph.add(Pulse), "out", gate, "trigger")
+    saved = graph.dump()
+    missing = Graph()
+    missing.load(saved, [Pulse])
+    assert missing.dump() == saved
+
+
+def test_saved_kind_survives_a_class_and_module_rename():
     original = Graph()
     original.add(Source)
-    with pytest.raises(ValueError, match="Unknown node kind"):
-        Graph().load(original.dump(), [Counter])
+    saved = original.dump()
+    assert saved["version"] == 2 and saved["nodes"][0]["kind"] == "test.source"
+
+    class Renamed(Source):
+        __module__ = "different_module"
+        KIND = "test.source"
+
+    restored = Graph()
+    (node,) = restored.load(saved, [Renamed])
+    assert type(node) is Renamed and restored.dump() == saved
+    with pytest.raises(ValueError, match=r"\.Source and different_module.Renamed.*test\.source"):
+        restored.load(saved, [Source, Renamed])
+    assert restored.nodes == [node]
+
+
+def test_concrete_node_must_declare_its_own_kind():
+    class Undeclared(Source):
+        pass
+
+    graph = Graph()
+    graph.add(Undeclared)
+    with pytest.raises(ValueError, match="Undeclared must declare"):
+        graph.dump()
+
+
+@pytest.mark.parametrize("version", [{}, {"version": 1}, {"version": 2.0}, {"version": 99}])
+def test_load_requires_the_current_graph_format(version):
+    with pytest.raises(ValueError, match="Expected graph format 2"):
+        Graph().load({"nodes": [], "links": []} | version, [])
 
 
 def test_play_updates_nodes_in_order():
@@ -827,3 +943,262 @@ def test_repeated_failure_logs_once(caplog):
         graph.send(broken, "value", float(value))
     graph.flush()
     assert len(caplog.records) == 1
+
+
+def test_failing_queued_work_reports_its_node_and_the_graph_carries_on():
+    class Device(ld.Node):
+        out = ld.Out(ld.Number)
+
+        def publish(self, value):
+            if value < 0:
+                raise RuntimeError("device hiccup")
+            self.out = value
+
+    errors = []
+    graph = playing(failed=errors.append)
+    device = graph.add(Device)
+    graph.flush()
+    graph.queue(partial(device.publish, -1.0), device)
+    graph.queue(partial(device.publish, 2.0), device)
+    graph.flush()
+    assert errors == ["Device: device hiccup"] and errors[0].node is device
+    assert device.sent["out"] == 2.0 and graph.flushing is None
+
+
+def test_custom_input_that_raises_rejects_the_value():
+    class Strict(ld.In):
+        def receive(self, value):
+            raise TypeError("bad receive")
+
+    class Sink(ld.Node):
+        KIND = "test.sink"
+        value = Strict(ld.Number)
+
+    errors = []
+    graph = playing(failed=errors.append)
+    sink = graph.add(Sink)
+    sink.value = 1.0
+    graph.flush()
+    assert errors == ["Sink.value: bad receive"] and sink.value == 0.0
+
+
+class Log(ld.Node):
+    value = ld.In(ld.Any)
+
+    def __init__(self, graph):
+        super().__init__(graph)
+        self.seen = []
+
+    def update(self, ports):
+        if "value" in ports:
+            self.seen.append(self.value)
+
+
+def test_each_value_from_one_update_gets_a_downstream_turn_in_order():
+    class Twice(ld.Node):
+        trigger = ld.In(ld.Trigger)
+        out = ld.Out(ld.Number)
+
+        def update(self, ports):
+            if "trigger" in ports:
+                self.out = 1.0
+                self.out = 2.0
+
+    class Pair(ld.Node):
+        value = ld.In(ld.Number)
+        out = ld.Out(ld.Number)
+
+        def update(self, ports):
+            if "value" in ports:
+                self.out = self.value * 10 + 1
+                self.out = self.value * 10 + 2
+
+    graph = playing()
+    twice, pair, log = graph.add(Twice), graph.add(Pair), graph.add(Log)
+    graph.connect(twice, "out", pair, "value")
+    graph.connect(pair, "out", log, "value")
+    twice.trigger = True
+    graph.flush()
+    assert log.seen == [11, 12, 21, 22]
+
+
+def test_update_that_yields_continues_after_downstream_and_gives_way_to_new_inputs():
+    class Walk(ld.Node):
+        items = ld.In(ld.List)
+        out = ld.Out(ld.Any)
+        closed = 0
+
+        def update(self, ports):
+            try:
+                for item in self.items or []:
+                    self.out = item
+                    yield
+            except GeneratorExit:
+                self.closed += 1
+                raise
+
+    graph = playing(failed=pytest.fail)
+    walk, log = graph.add(Walk), graph.add(Log)
+    graph.connect(walk, "out", log, "value")
+    walk.items = [1, 2, 3]
+    graph.flush()
+    assert log.seen == [1, 2, 3] and not graph.turns
+    walk.items = [4, 5, 6]
+    graph.flush(through_current=True)
+    assert log.seen[-1] == 4 and walk in graph.turns
+    walk.items = [7]
+    graph.flush()
+    assert log.seen == [1, 2, 3, 4, 5, 7] and walk.closed == 1
+    walk.items = [8, 9]
+    graph.flush(through_current=True)
+    graph.pause()
+    assert not graph.turns and walk.closed == 2
+    graph.play()
+    graph.flush()
+    assert log.seen[-1] == 8
+
+
+def test_latest_output_sends_only_its_newest_waiting_value():
+    class Camera(ld.Node):
+        out = ld.Out(ld.Number, latest=True)
+
+    graph = playing()
+    camera, log = graph.add(Camera), graph.add(Log)
+    graph.connect(camera, "out", log, "value")
+    graph.flush()
+    for frame in range(5):
+        camera.out = float(frame)
+    assert graph.pending.qsize() == 1
+    graph.flush()
+    assert log.seen == [4.0]
+
+
+def settle(graph, done):
+    deadline = time.monotonic() + 5
+    while not done() and time.monotonic() < deadline:
+        graph.flush()
+        time.sleep(0.005)
+    assert done()
+
+
+def test_posted_work_runs_on_the_graph_thread_and_stops_with_its_node():
+    class Device(ld.Node):
+        out = ld.Out(ld.Number)
+
+        def publish(self, value):
+            self.threads.append(threading.get_ident())
+            self.out = value
+
+    graph = playing()
+    device = graph.add(Device)
+    device.threads = []
+    worker = threading.Thread(target=device.post, args=(device.publish, 1.0))
+    worker.start()
+    worker.join()
+    graph.flush()
+    assert device.sent["out"] == 1.0 and device.threads == [threading.get_ident()]
+    device.post(device.publish, 2.0)
+    graph.pause()
+    graph.play()
+    graph.flush()
+    assert device.sent["out"] == 1.0
+
+
+def test_background_work_hands_its_result_to_the_graph_thread_and_reports_a_failure():
+    class Inverse(ld.Node):
+        value = ld.In(ld.Number)
+        out = ld.Out(ld.Number)
+
+        def update(self, ports):
+            value = self.value
+            self.background(lambda: 1 / value, self.done)
+
+        def done(self, result):
+            self.out = result
+
+    errors = []
+    graph = playing(failed=errors.append)
+    inverse = graph.add(Inverse)
+    settle(graph, lambda: errors)
+    assert errors == ["Inverse: division by zero"] and errors[0].node is inverse
+    inverse.value = 4.0
+    settle(graph, lambda: inverse.sent.get("out") == 0.25)
+    assert not graph.failing
+    graph.pause()
+    assert inverse._worker is None
+
+
+def test_node_sets_the_choices_of_its_own_dropdown():
+    class Pick(ld.Node):
+        choice = ld.In(ld.Text, "a", choices=("a",))
+
+    changed = []
+    graph = Graph(changed=lambda node, port: changed.append((node, port)))
+    first, second = graph.add(Pick), graph.add(Pick)
+    first.set_choices("choice", ("x", "y"), "x")
+    first.set_choices("choice", ("x", "y"))
+    assert first.inputs["choice"].choices == ("x", "y") and first.choice == "x"
+    assert second.inputs["choice"].choices == ("a",) and Pick.choice.choices == ("a",)
+    assert changed == [(first, "choice")]
+
+
+def test_text_input_takes_a_number_as_text_and_a_path_as_it_is():
+    class Label(ld.Node):
+        text = ld.In(ld.Text)
+
+    class File(ld.Node):
+        out = ld.Out(ld.Path)
+
+    graph = playing(failed=pytest.fail)
+    count, file, counted, named = (graph.add(cls) for cls in (Source, File, Label, Label))
+    graph.connect(count, "out", counted, "text")
+    graph.connect(file, "out", named, "text")
+    count.out, file.out = 3.0, "data/run.csv"
+    graph.flush()
+    assert (counted.text, named.text) == ("3", "data/run.csv")
+    count.out = 2.5
+    graph.flush()
+    assert counted.text == "2.5" and graph.resolve(counted, "text") == ld.Text
+
+
+def test_bounded_input_refuses_a_number_outside_its_bounds():
+    class Level(ld.Node):
+        value = ld.In(ld.Number, 0.5, low=0, high=1)
+
+    errors = []
+    graph = playing(failed=errors.append)
+    level = graph.add(Level)
+    level.value = 2.0
+    graph.flush()
+    assert level.value == 0.5
+    assert errors == ["Level.value expects a number from 0 to 1, received 2."]
+
+
+def test_union_keeps_the_color_of_its_first_type():
+    assert (ld.Number | ld.Text).color == ld.Number.color
+
+
+def test_dump_leaves_out_wire_values_and_names_files_below_its_folder(tmp_path, monkeypatch):
+    class Reader(ld.Node):
+        KIND = "test.reader"
+        path = ld.FileInput(".csv")
+
+    monkeypatch.chdir(tmp_path)
+    graph = playing()
+    source, above, reader = graph.add(Source), graph.add(Above), graph.add(Reader)
+    graph.connect(source, "out", above, "value")
+    source.out = 9.0
+    reader.path = "data/run.csv"
+    graph.flush()
+    graph.pause()
+    assert above.value == 9.0
+    saved = graph.dump(folder=tmp_path)
+    assert saved["nodes"][1]["values"] == {"limit": 0.0}
+    assert saved["nodes"][2]["values"] == {"path": "data/run.csv"}
+    assert graph.dump()["nodes"][2]["values"] == {"path": reader.path}
+    restored = Graph().load(saved, [Source, Above, Reader], folder=tmp_path / "moved")
+    assert restored[2].path == str(tmp_path / "moved" / "data" / "run.csv")
+    elsewhere = tmp_path / "graphs"
+    saved = graph.dump(folder=elsewhere)
+    restored = Graph().load(saved, [Source, Above, Reader], folder=elsewhere)
+    assert restored[2].path == str(tmp_path / "data" / "run.csv")

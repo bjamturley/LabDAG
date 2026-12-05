@@ -7,7 +7,7 @@ import soundfile as sf
 
 from labdag.audio import Audio, AudioType
 from labdag.graph import Graph
-from plugins.default.objects import Audio as AudioNode
+from labdag.plugins.default.objects import Audio as AudioNode
 
 
 @pytest.mark.parametrize("channels", [1, 2])

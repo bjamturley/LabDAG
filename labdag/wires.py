@@ -3,11 +3,13 @@
 from itertools import pairwise
 
 from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt, QVariantAnimation
-from PyQt6.QtGui import QColor, QPainterPath, QPen
+from PyQt6.QtGui import QColor, QPainterPath, QPainterPathStroker, QPen
 from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPathItem
 
 DASHES = [4, 3]
 SPACING = 5
+# The width of the band along a wire that takes the pointer.
+REACH = 8
 
 
 class Wire(QGraphicsPathItem):
@@ -27,6 +29,11 @@ class Wire(QGraphicsPathItem):
             self.flow.stop()
             self.finish_pulse()
         return super().itemChange(change, value)
+
+    def shape(self):
+        band = QPainterPathStroker()
+        band.setWidth(REACH)
+        return band.createStroke(self.path())
 
     def draw(self, loose_end=None, guides=(), fan=None):
         start = self.source.scenePos()

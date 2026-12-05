@@ -7,9 +7,9 @@ from PyQt6.QtTest import QTest
 
 from labdag.graph import Graph
 from labdag.images import Image
-from plugins.default.objects import ImageBuffer, Video
-from plugins.default.outputs import SaveVideo
-from plugins.default.system.camera import Camera
+from labdag.plugins.default.objects import ImageBuffer, Video
+from labdag.plugins.default.outputs import SaveVideo
+from labdag.plugins.default.system.camera import Camera
 
 
 def frame(level, width=32):

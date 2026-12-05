@@ -3,14 +3,19 @@
 import numpy as np
 from PyQt6.QtCore import QSize
 
-from labdag.geometry import Point
-
 FIGURE = QSize(320, 220)
 SMALLEST = QSize(160, 100)
+# The preview of each type that names none itself: a function that builds a widget and returns
+# it with a function that shows a value in it.
+PREVIEWS = {}
 
 
 def form(value) -> str:
-    """Format a value for display in a field, table, or chart."""
+    """Format a value for display in a field, table, or chart.
+
+    A value of a class reads as its `str`. In a list, such a value with a wire type takes
+    parentheses if its text has a comma.
+    """
     if value is None:
         return ""
     if isinstance(value, bool):
@@ -28,10 +33,10 @@ def form(value) -> str:
         items = (*items[:3], "…", *items[-3:])
     parts = []
     for item in items:
-        if isinstance(item, Point):
-            parts.append(f"({item})")
-        elif isinstance(item, float | np.floating):
+        if isinstance(item, float | np.floating):
             parts.append(f"{item:.3g}")
         else:
-            parts.append(form(item))
+            text = form(item)
+            typed = hasattr(type(item), "wire_type")
+            parts.append(f"({text})" if typed and "," in text else text)
     return "[" + ", ".join(parts) + "]"

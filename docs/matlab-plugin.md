@@ -12,7 +12,7 @@ function [peak, sample] = peak_sample(x)
 end
 ```
 
-Drop the file, connect `Array.out` to the first argument, and add a second result row. Wire the results to two columns on Save CSV. Label them `peak` and `sample`. For the block `[-2, 5, -7, 4]`, one trigger produces one CSV row with peak `7` and sample `3`. MATLAB counts samples from one. [Save CSV](../plugins/default/outputs.py)
+Drop the file, connect `Array.out` to the first argument, and add a second result row. Wire the results to two columns on Save CSV. Label them `peak` and `sample`. For the block `[-2, 5, -7, 4]`, one trigger produces one CSV row with peak `7` and sample `3`. MATLAB counts samples from one. [Save CSV](../labdag/plugins/default/outputs.py)
 
 ## Local setup
 
@@ -36,7 +36,7 @@ You can edit, save, and open the graph on any LabDAG workstation. The first acce
 | `busy` | Bool output | True from acceptance through completion. Another trigger during this period reports a busy error. |
 | `done` | Trigger output | Fire once after all results reach the graph and `busy` clears. |
 
-Rows follow their display order at the instant of the trigger. A result follows its original wire if you move the row during a call. If you remove a result row during a call, the node discards the entire result set and reports the edit. A failed call leaves the last successful results on the other rows. The graph keeps the file path, row order, and wires when you save it. [Node implementation](../plugins/matlab/__init__.py)
+Rows follow their display order at the instant of the trigger. A result follows its original wire if you move the row during a call. If you remove a result row during a call, the node discards the entire result set and reports the edit. A failed call leaves the last successful results on the other rows. The graph keeps the file path, row order, and wires when you save it. [Node implementation](../labdag/plugins/matlab/__init__.py)
 
 Pause or removal invalidates pending results. The worker requests cancellation and closes its private engine off the graph thread. If MATLAB declines cancellation, the call can continue to execute MATLAB code until it returns. The next run uses a fresh session. [MathWorks cancellation behavior](https://www.mathworks.com/help/matlab/apiref/matlab.engine.futureresult.cancel.html)
 

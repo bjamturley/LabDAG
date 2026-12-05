@@ -5,15 +5,25 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from math import dist, isfinite
 from numbers import Real
+from operator import attrgetter
 from pathlib import Path
 
 import numpy as np
 import shapely
 
-from labdag.geometry import GeometryInput, Shape
+from labdag.geometry import Shape
 from labdag.graph import DataType, In, List, Text
 
 MESH_SUFFIXES = (".obj", ".stl", ".ply", ".off", ".glb", ".gltf")
+
+
+def mesh_preview():
+    """Builds an orbitable view of a mesh, a cube, or a sphere."""
+    # That module builds its nodes on this one.
+    from labdag.mesh_preview import MeshPreview
+
+    view = MeshPreview()
+    return view, lambda value: view.set_mesh(getattr(value, "mesh", value))
 
 
 def read_mesh(path):
@@ -73,6 +83,7 @@ Point3DType = Point3D.wire_type = DataType(
 MeshType = DataType(
     "Mesh",
     color="#7976ad",
+    preview=mesh_preview,
     encode=lambda m: {"vertices": m.vertices.tolist(), "faces": m.faces.tolist()},
     decode=lambda data: Mesh(**data),
     load_file=read_mesh,
@@ -81,14 +92,16 @@ MeshType = DataType(
 CubeType = DataType(
     "Cube",
     color="#718ac4",
-    component=(MeshType, "mesh"),
+    preview=mesh_preview,
+    casts={MeshType: attrgetter("mesh")},
     encode=lambda c: {"center": Point3DType.encode(c.center()), "side": float(c.side)},
     decode=lambda data: Cube(Point3DType.decode(data["center"]), data["side"]),
 )
 SphereType = DataType(
     "Sphere",
     color="#857bc0",
-    component=(MeshType, "mesh"),
+    preview=mesh_preview,
+    casts={MeshType: attrgetter("mesh")},
     encode=lambda s: {
         "center": Point3DType.encode(s.center()),
         "radius": float(s.radius),
@@ -280,12 +293,3 @@ class Sphere:
         lower = np.stack((index[:-1], neighbor[1:], neighbor[:-1]), axis=-1).reshape(-1, 3)
         faces = np.vstack((caps, upper, lower, base))
         return Mesh(self.origin.xyz + self.radius * vertices, faces)
-
-
-class MeshInput(GeometryInput):
-    """Tessellates primitives when a mesh input receives them."""
-
-    def receive(self, value):
-        if isinstance(value, (Cube, Sphere)):
-            value = value.mesh
-        return super().receive(value)

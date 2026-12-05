@@ -8,7 +8,6 @@ from PyQt6.QtGui import QColor, QPainter, QPen
 from PyQt6.QtWidgets import QWidget
 
 from labdag.geometry import GeometryObject
-from labdag.mesh import Cube, Sphere
 
 
 class MeshObject(GeometryObject):
@@ -17,7 +16,7 @@ class MeshObject(GeometryObject):
 
     def draw(self, figure):
         value = self.sent.get("out") if self.graph.playing else self.current_value()
-        figure.set_mesh(value.mesh if isinstance(value, (Cube, Sphere)) else value)
+        figure.set_mesh(getattr(value, "mesh", value))
 
 
 class MeshPreview(QWidget):

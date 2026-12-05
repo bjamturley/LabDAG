@@ -1,6 +1,5 @@
 import sys
 import time
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -11,7 +10,7 @@ from labdag.graph import Graph
 from labdag.images import pixels
 from labdag.loader import load
 
-(BaslerCamera,) = load(Path(__file__).parent.parent / "plugins")["basler"]
+(BaslerCamera,) = load()["basler"]
 
 
 @pytest.fixture

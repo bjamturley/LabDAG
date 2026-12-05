@@ -6,8 +6,8 @@ import labdag as ld
 from labdag.geometry import Box, Ellipse, Line, Point, Shape
 from labdag.graph import Graph
 from labdag.images import Image, ImageType, pixels
+from labdag.plugins.default import graphics, objects
 from labdag.video import ImageBuffer, Video, VideoType
-from plugins.default import graphics, objects
 
 
 def test_dimensions_follow_the_current_frame(app):

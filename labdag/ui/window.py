@@ -1,0 +1,286 @@
+"""The main window: the menus, the files, and the autosave."""
+
+import json
+import logging
+from functools import partial
+from pathlib import Path as FilePath
+
+from PyQt6.QtCore import (
+    QEvent,
+    QSettings,
+    Qt,
+    QTimer,
+)
+from PyQt6.QtGui import (
+    QKeySequence,
+)
+from PyQt6.QtWidgets import (
+    QFileDialog,
+    QFrame,
+    QGridLayout,
+    QMenu,
+    QMenuBar,
+    QMessageBox,
+    QStyle,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from labdag.loader import ORDER
+from labdag.ui.chips import BUNDLED, in_library, store
+from labdag.ui.scene import Scene
+from labdag.ui.view import NodeSearch, View
+from labdag.ui.widgets import BUTTON, beside, icon, icon_button
+
+log = logging.getLogger(__name__)
+
+FILES = "LabDAG (*.dag)"
+# The delay after a graph edit before autosave, in milliseconds.
+SETTLE = 300
+# The number of files that the window lists as recent.
+RECENT = 8
+
+
+class Window(QWidget):
+    """The editor window: a bar above a view of the scene.
+
+    From left to right, the bar holds the button that plays and pauses the graph, the menu of
+    components, which adds a component at the center of the view, the file menu, Open, and
+    New Canvas. The component menu shows the default categories on one line and the other plugins
+    below a rule. A plugin that failed to load has a menu that holds the reason.
+    The graph starts paused, and pauses when a file opens.
+    """
+
+    def __init__(self, plugins, failed=None):
+        super().__init__()
+        self.scene = Scene(plugins)
+        self.saver = QTimer(self, interval=SETTLE, singleShot=True, timeout=self.autosave)
+        self.scene.edited.connect(self.schedule_save)
+        self.modified = False
+        self.adopt(None)
+        self.view = View(self.scene)
+
+        self.player = QToolButton(checkable=True)
+        self.player.toggled.connect(self.play)
+        self.play(False)
+        defaults, others = QMenuBar(), QMenuBar()
+        self.scene.fill(defaults, True)
+        self.scene.fill(others, False)
+        for place, reason in (failed or {}).items():
+            names = [name.capitalize() if name.islower() else name for name in place.split(".")]
+            line = defaults if place.partition(".")[0] in ORDER else others
+            line.addMenu(" / ".join(names)).addAction(reason).setEnabled(False)
+        components = QVBoxLayout()
+        components.setSpacing(2)
+        components.addWidget(defaults, 0, Qt.AlignmentFlag.AlignHCenter)
+        if others.actions():
+            rule = QFrame()
+            rule.setFixedHeight(1)
+            rule.setStyleSheet("background: #d0d0d0;")
+            components.addWidget(rule)
+            components.addWidget(others, 0, Qt.AlignmentFlag.AlignHCenter)
+        for line in (defaults, others):
+            line.triggered.connect(
+                lambda action: self.scene.add(
+                    action.data(),
+                    self.view.mapToScene(self.view.viewport().rect().center()),
+                    centered=True,
+                )
+            )
+        self.search = self.view.search = NodeSearch(self.view, (defaults, others))
+        self.addAction("Find a node…", self.search.open).setShortcut(QKeySequence.StandardKey.Find)
+        files = QMenu(self)
+        open_action = files.addAction(icon("open"), "Open…", self.open)
+        open_action.setShortcut(QKeySequence.StandardKey.Open)
+        open_action.setToolTip("Open")
+        self.addAction(open_action)
+        self.recents = files.addMenu("Open Recent")
+        self.recents.aboutToShow.connect(self.list_recent)
+        opener = QToolButton(accessibleName="Open")
+        opener.setDefaultAction(open_action)
+        for text, keys, act in (
+            ("Save", QKeySequence.StandardKey.Save, self.save),
+            ("Save As…", QKeySequence.StandardKey.SaveAs, self.save_as),
+        ):
+            action = files.addAction(text, act)
+            action.setShortcut(keys)
+            self.addAction(action)
+        disk = icon_button("save", "Save", popupMode=QToolButton.ToolButtonPopupMode.InstantPopup)
+        disk.setMenu(files)
+        new = icon_button("plus", "New canvas")
+        new.clicked.connect(self.new_canvas)
+        for button in (self.player, disk, opener, new):
+            button.setStyleSheet(BUTTON)
+
+        bar = QGridLayout()
+        bar.setContentsMargins(16, 14, 16, 6)
+        bar.addWidget(self.player, 0, 0, Qt.AlignmentFlag.AlignLeft)
+        bar.addLayout(components, 0, 0, Qt.AlignmentFlag.AlignHCenter)
+        bar.addWidget(beside(disk, opener, new), 0, 0, Qt.AlignmentFlag.AlignRight)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addLayout(bar)
+        layout.addWidget(self.view)
+
+    def report(self, kind, error, trace):
+        """Logs and shows an error that no other code handled."""
+        log.error("Unhandled %s", kind.__name__, exc_info=(kind, error, trace))
+        self.view.message.post(f"{kind.__name__}: {error}")
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.windowHandle().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        if watched is self.windowHandle():
+            kind = event.type()
+            if (
+                kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
+                and event.key() == Qt.Key.Key_Z
+            ):
+                return self.view.tie_key(event)
+            if kind == QEvent.Type.FocusOut:
+                self.view.cancel_stroke()
+        return super().eventFilter(watched, event)
+
+    def play(self, on):
+        """Plays or pauses the graph. The button shows what a click does next."""
+        icon = QStyle.StandardPixmap.SP_MediaPause if on else QStyle.StandardPixmap.SP_MediaPlay
+        self.player.setIcon(self.style().standardIcon(icon))
+        self.player.setToolTip("Pause" if on else "Play")
+        if on:
+            self.scene.graph.play()
+        else:
+            self.scene.graph.pause()
+
+    def adopt(self, path):
+        """Takes a path as the file of the canvas, and lists it first among the recent files."""
+        self.file = path
+        self.library_chip = bool(path) and in_library(path)
+        self.setWindowTitle(f"{FilePath(path).name} - LabDAG" if path else "LabDAG")
+        if path:
+            settings = QSettings()
+            others = [old for old in settings.value("recent", [], list) if old != path]
+            settings.setValue("recent", [path, *others][:RECENT])
+
+    def list_recent(self):
+        self.recents.clear()
+        for path in QSettings().value("recent", [], list):
+            self.recents.addAction(path, partial(self.load, path))
+
+    def replace_scene(self, scene, path):
+        self.scene.edited.disconnect(self.schedule_save)
+        self.player.setChecked(False)
+        self.view.resetTransform()
+        self.view.display(scene)
+        self.scene.deleteLater()
+        self.scene = scene
+        self.scene.edited.connect(self.schedule_save)
+        self.view.message.hide()
+        self.saver.stop()
+        self.modified = False
+        self.adopt(path)
+
+    def leave(self) -> bool:
+        """Saves the edits before the canvas goes, and asks about a canvas that has no file.
+
+        Returns False if the canvas stays: a save failed, or the user chose to cancel.
+        """
+        if not self.modified:
+            return True
+        if self.file:
+            return self.write(self.file)
+        if not self.scene.graph.nodes:
+            return True
+        buttons = QMessageBox.StandardButton
+        answer = QMessageBox.question(
+            self, "LabDAG", "Save this canvas?", buttons.Save | buttons.Discard | buttons.Cancel
+        )
+        if answer == buttons.Save:
+            self.save_as()
+            return not self.modified
+        return answer == buttons.Discard
+
+    def new_canvas(self):
+        self.commit_fields()
+        if self.leave():
+            self.replace_scene(Scene(self.scene.plugins), None)
+
+    def open(self):
+        folder = str(FilePath(self.file).parent) if self.file else ""
+        path, _ = QFileDialog.getOpenFileName(self, "Open", folder, FILES)
+        if path:
+            self.load(path)
+
+    def load(self, path):
+        """Opens a file in place of the canvas."""
+        self.commit_fields()
+        if not self.leave():
+            return
+        try:
+            data = json.loads(FilePath(path).read_text(encoding="utf-8"))
+            replacement = Scene.from_data(self.scene.plugins, data, FilePath(path).parent)
+        except Exception as error:
+            log.exception("%s failed to open", path)
+            self.scene.failed.emit(f"{FilePath(path).name} did not open: {error}")
+        else:
+            bundled = FilePath(path).resolve().is_relative_to(BUNDLED.resolve())
+            self.replace_scene(replacement, None if bundled else path)
+
+    def save(self):
+        if self.scene.level is not None:
+            self.view.keep(self.scene.level)
+        elif self.file:
+            self.commit_fields()
+            self.write(self.file)
+        else:
+            self.save_as()
+
+    def save_as(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Save As", self.file or "", FILES)
+        if path:
+            self.commit_fields()
+            self.write(path)
+
+    def commit_fields(self):
+        self.view.pill.finish()
+        self.scene.setFocusItem(None)
+
+    def schedule_save(self):
+        """Notes an edit. The file of the canvas takes it once the edits pause."""
+        if not self.library_chip:
+            self.modified = True
+            if self.file:
+                self.saver.start()
+
+    def autosave(self):
+        self.write(self.file)
+
+    def write(self, path):
+        self.scene.graph.flush(through_current=True)
+        try:
+            data = self.scene.dump(folder=FilePath(path).parent)
+            if (
+                self.library_chip
+                and path == self.file
+                and (style := self.scene.chip_styles.get(FilePath(path).stem))
+            ):
+                data["appearance"] = style
+            store(path, data)
+        except Exception as error:
+            name = FilePath(path).name
+            log.exception("%s failed to save", name)
+            self.scene.failed.emit(f"{name} did not save: {error}")
+            return False
+        self.adopt(path)
+        self.saver.stop()
+        self.modified = False
+        return True
+
+    def closeEvent(self, event):
+        self.commit_fields()
+        if not self.leave():
+            event.ignore()
+            return
+        super().closeEvent(event)

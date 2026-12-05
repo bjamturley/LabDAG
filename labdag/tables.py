@@ -1,7 +1,5 @@
 """Table values, named columns, and their preview in the editor."""
 
-import copy
-
 import numpy as np
 from PyQt6.QtCore import QAbstractTableModel, Qt
 from PyQt6.QtWidgets import QTableView
@@ -96,9 +94,6 @@ class Table:
         return f"{len(self)} rows, {len(self.columns)} columns"
 
 
-TableType = Table.wire_type = DataType("Table", color="#4db6ac")
-
-
 class Cells(QAbstractTableModel):
     """Read the cells that the view requests from the latest table."""
 
@@ -132,15 +127,23 @@ class Cells(QAbstractTableModel):
         return None
 
 
+def table_view():
+    """Builds a view of a table, and returns it with the function that shows a table in it."""
+    view = QTableView()
+    view.setModel(Cells(view))
+    view.setAlternatingRowColors(True)
+    view.horizontalHeader().setStretchLastSection(True)
+    return view, view.model().show
+
+
+TableType = Table.wire_type = DataType("Table", color="#4db6ac", preview=table_view)
+
+
 class TablePreview:
     """Show the table from a node's out port."""
 
     def figure(self):
-        view = QTableView()
-        view.setModel(Cells(view))
-        view.setAlternatingRowColors(True)
-        view.horizontalHeader().setStretchLastSection(True)
-        return view
+        return table_view()[0]
 
     def draw(self, figure):
         figure.model().show(self.sent.get("out"))
@@ -178,10 +181,6 @@ class TableSelection(TablePreview, Node):
     row = In(Number, 1)
     out = Out(TableType)
 
-    def __init__(self, graph):
-        super().__init__(graph)
-        self.inputs["column"] = copy.copy(type(self).column)
-
     def hidden_ports(self):
         return {"column"} if self.scope == "Row" else {"row"}
 
@@ -192,13 +191,8 @@ class TableSelection(TablePreview, Node):
     def update(self, ports):
         table = self.table
         names = tuple(table.columns) if table is not None else ()
-        port = self.inputs["column"]
-        choices = names or ("",)
-        if port.choices != choices or (names and self.column is None):
-            port.choices = choices
-            if names and self.column is None:
-                self.values["column"] = names[0]
-            self.graph.changed(self, "column")
+        chosen = names[0] if names and self.column is None else self.column
+        self.set_choices("column", names or ("",), chosen)
         if table is None or not names or not len(table):
             if table is not None or self.sent:
                 self.out = table

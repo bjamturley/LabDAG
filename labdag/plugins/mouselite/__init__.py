@@ -1,0 +1,316 @@
+"""Live multi-mouse tracking with the optional MouseLite models."""
+
+import pickle
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from functools import partial
+from numbers import Real
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QPainter
+
+import labdag as ld
+from labdag.geometry import BoxType, PointType, ShapeType
+from labdag.images import Image, ImagePreview, ImageType, draw_label, drawing_application
+
+MENU = "MouseLite"
+UNBOUND = "Unbound"
+
+
+@dataclass(frozen=True)
+class Frame:
+    image: Image
+    index: int
+    time_s: float
+    skipped: int
+    session: int
+    model: tuple[str, str, str]
+    tracker: str
+    threshold: float
+    nms: float
+    limit: int | None
+
+
+class InferenceWorker:
+    def __init__(self):
+        self.process = subprocess.Popen(
+            # The plugins directory can be the working directory and contains a mouselite package.
+            [sys.executable, "-P", "-m", "labdag.plugins.mouselite._worker"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=None if sys.stderr is not None else subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+
+    def track(self, frame):
+        try:
+            pickle.dump(frame, self.process.stdin, protocol=pickle.HIGHEST_PROTOCOL)
+            self.process.stdin.flush()
+            result = pickle.load(self.process.stdout)
+        except (OSError, EOFError) as error:
+            code = self.process.poll()
+            detail = f" (exit code {code})" if code is not None else ""
+            raise RuntimeError(
+                f"MouseLite worker disconnected{detail}. Pause and play the graph to retry."
+            ) from error
+        if isinstance(result, str):
+            raise RuntimeError(result)
+        return result
+
+    def stop(self):
+        self.process.kill()
+
+    def close(self):
+        self.process.wait()
+        self.process.stdin.close()
+        self.process.stdout.close()
+
+
+class MouseLite(ImagePreview, ld.Node):
+    """Tracks mice across live images. Choose a model and one tracker per camera.
+
+    Leave max_mice blank to track every mouse. A limit of 1 assigns ID 0 to the
+    highest-scoring detection. Bind each Mouse row to a confirmed ID. With a blank limit, a single
+    bound row follows a new confirmed ID until a frame contains more than one detection.
+    Detection score measures the detector's confidence. Crossings can cause identity swaps.
+    In Segmentation mode, each mouse's mask output supplies its shape in frame pixels.
+
+    Each new image starts tracking. If the worker is busy, it keeps the newest waiting
+    image. For each processed frame, out sends the original image and annotated shows
+    the tracks. Install with 'uv sync --extra mouselite'.
+    """
+
+    KIND = "labdag.mouselite.tracker"
+    TITLE = "MouseLite"
+    image = ld.In(ImageType)
+    out = ld.Out(ImageType, like="image")
+    model = ld.In(ld.Text, "Detection", choices=("Detection", "Segmentation", "Keypoints"))
+    size = ld.In(ld.Text, "Nano", choices=("Nano", "Small", "Medium", "Large"))
+    tracker = ld.In(
+        ld.Text,
+        "ByteTrack",
+        choices=("ByteTrack", "SORT", "OC-SORT", "BoT-SORT", "C-BIoU", "McByte"),
+    )
+    custom_weights = ld.FileInput()
+    max_mice = ld.In(ld.Number, None)
+    threshold = ld.In(ld.Number, 0.5, low=0, high=1, slider=True)
+    nms_threshold = ld.In(ld.Number, 0.5, low=0, high=1, slider=True)
+    status = ld.Out(ld.Text, place="top")
+    mice = ld.Stack(
+        label=ld.In(ld.Text),
+        track=ld.In(
+            ld.Text, UNBOUND, choices=(UNBOUND,), beside="label", persist=False, sort_choices=False
+        ),
+        present=ld.Out(ld.Bool),
+        center=ld.Out(PointType),
+        box=ld.Out(BoxType),
+        score=ld.Out(ld.Number),
+        mask=ld.Out(ShapeType),
+        keypoints_xy=ld.Out(ld.Array),
+        keypoints_visible=ld.Out(ld.Array),
+    )
+    annotated = ld.Out(ImageType)
+    session = ld.Out(ld.Number)
+    frame_index = ld.Out(ld.Number)
+    time_s = ld.Out(ld.Number)
+    skipped = ld.Out(ld.Number)
+
+    def __init__(self, graph):
+        super().__init__(graph)
+        self.worker = None
+        self.pending = None
+        self.busy = False
+        self.epoch = 0
+        self.visible_ids = ()
+        self.failed_session = False
+
+    def draw(self, figure):
+        figure.set_image(
+            self.sent.get("annotated") if self.sent.get("session") == self.epoch else None
+        )
+
+    def hidden_ports(self):
+        hidden = {"size"} if self.model == "Keypoints" else set()
+        for row in self.mice:
+            if self.model != "Segmentation":
+                hidden.add(f"{row.prefix}.mask")
+            if self.model != "Keypoints":
+                hidden.update((f"{row.prefix}.keypoints_xy", f"{row.prefix}.keypoints_visible"))
+        return hidden
+
+    def start(self):
+        self.started = time.monotonic()
+        self.settings = None
+        self.touch()
+        if self.image is not None and (
+            self.failed_session
+            or self.sent.get("status") == "Starting tracker"
+            or not self.wired("image")
+        ):
+            # A new frame queued before the first flush takes precedence over the retained image.
+            self.graph.queue(
+                partial(self.touch, "image"),
+                self,
+                active=lambda: (
+                    self.graph.playing and self.settings is not None and self.next_index == 0
+                ),
+                next_flush=True,
+            )
+
+    def stop(self):
+        self.stop_worker()
+        self.clear_bindings()
+
+    def stop_worker(self):
+        self.pending = None
+        self.busy = False
+        if self.worker is not None:
+            worker, self.worker = self.worker, None
+            worker.stop()
+            # Reap the child and close its pipes after the in-flight read exits.
+            self.executor.submit(worker.close)
+            self.executor.shutdown(wait=False)
+
+    def clear_bindings(self):
+        self.visible_ids = ()
+        for row in self.mice:
+            self.set_choices(f"{row.prefix}.track", (UNBOUND,), UNBOUND)
+
+    def track_choices(self):
+        selected = {row.track for row in self.mice}
+        for row in self.mice:
+            choices = [key for key in self.visible_ids if key == row.track or key not in selected]
+            if row.track != UNBOUND and row.track not in choices:
+                choices.append(row.track)
+            self.set_choices(f"{row.prefix}.track", (UNBOUND, *choices))
+
+    def update(self, ports):
+        size = "Nano" if self.model == "Keypoints" else self.size
+        model = self.model, size, self.custom_weights
+        tracker = self.tracker.lower().replace("-", "")
+        limit = self.max_mice
+        settings = model, tracker, limit, self.graph.sources(self, "image")
+        if self.settings != settings:
+            if self.busy and self.sent.get("status") == "Starting tracker":
+                self.stop_worker()
+            self.epoch += 1
+            self.pending = None
+            self.settings = settings
+            self.clear_bindings()
+            self.next_index = self.dropped = 0
+            self.failed_session = False
+            self.saw_multiple_mice = False
+            self.status = "Waiting for image"
+            for row in self.mice:
+                self.send_mouse(row, {})
+        if "mice" in ports or any(port.endswith(".track") for port in ports):
+            self.track_choices()
+
+        if "image" not in ports or self.failed_session or self.image is None or self.image.isNull():
+            return
+        if limit is not None:
+            if not isinstance(limit, Real) or not (float(limit).is_integer() and limit >= 1):
+                raise ValueError("Max mice must be blank or a positive whole number.")
+            limit = int(limit)
+        if self.pending is not None:
+            self.dropped += 1
+        frame = Frame(
+            image=Image(self.image),
+            index=self.next_index,
+            time_s=time.monotonic() - self.started,
+            skipped=self.dropped,
+            session=self.epoch,
+            model=model,
+            tracker=tracker,
+            threshold=self.threshold,
+            nms=self.nms_threshold,
+            limit=limit,
+        )
+        self.next_index += 1
+        if self.sent.get("status") == "Waiting for image":
+            self.status = "Starting tracker"
+        if self.busy:
+            self.pending = frame
+        else:
+            self.submit(frame)
+
+    def submit(self, frame):
+        if self.worker is None:
+            try:
+                self.worker = InferenceWorker()
+            except OSError as error:
+                self.fail(error)
+            self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="MouseLite")
+        self.busy = True
+        future = self.executor.submit(self.worker.track, frame)
+        future.add_done_callback(partial(self.completed, self.worker, frame))
+
+    def completed(self, worker, frame, future):
+        self.post(self.receive, frame, future, active=lambda: self.worker is worker)
+
+    def receive(self, frame, future):
+        self.busy = False
+        pending, self.pending = self.pending, None
+        try:
+            annotated, records = future.result()
+        except Exception as error:
+            self.stop_worker()
+            if frame.session == self.epoch:
+                self.fail(error)
+        else:
+            if frame.session == self.epoch:
+                self.publish(frame, annotated, records)
+        if pending is not None:
+            self.submit(pending)
+
+    def fail(self, error):
+        self.failed_session = True
+        self.status = f"Error: {error}"
+        self.clear_bindings()
+        for row in self.mice:
+            self.send_mouse(row, {})
+        raise error
+
+    @staticmethod
+    def send_mouse(row, record):
+        row.present = bool(record)
+        for key in ("center", "box", "score", "mask", "keypoints_xy", "keypoints_visible"):
+            setattr(row, key, record.get(key))
+
+    def publish(self, frame, annotated, records):
+        confirmed = {
+            f"#{r['track_id']}": r
+            for r in sorted(records, key=lambda record: record["track_id"])
+            if r["track_id"] >= 0
+        }
+        self.visible_ids = tuple(confirmed)
+        self.track_choices()
+        self.saw_multiple_mice |= len(records) > 1
+        rows = self.mice
+        if frame.limit is None and len(rows) == 1 and not self.saw_multiple_mice and confirmed:
+            (track,) = confirmed
+            (row,) = rows
+            if row.track not in (UNBOUND, track):
+                row.track = track
+        matches = [(row, confirmed.get(row.track, {})) for row in rows]
+        labels = [
+            (row.label, record["box"].bounds) for row, record in matches if record and row.label
+        ]
+        if labels:
+            self.app = drawing_application()
+            with QPainter(annotated) as painter:
+                for label, box in labels:
+                    draw_label(
+                        painter, annotated, box.left(), box.bottom(), label, Qt.GlobalColor.white
+                    )
+        for row, record in matches:
+            self.send_mouse(row, record)
+        self.session = frame.session
+        self.frame_index, self.time_s, self.skipped = frame.index, frame.time_s, frame.skipped
+        self.out = frame.image
+        self.annotated = annotated
+        if self.sent.get("status") != "Tracking":
+            self.status = "Tracking"

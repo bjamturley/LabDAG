@@ -1,0 +1,176 @@
+"""Spatial transforms, color adjustments, and shape annotations for images and videos."""
+
+from math import isfinite
+
+import numpy as np
+from PyQt6.QtCore import QRectF, Qt
+from PyQt6.QtGui import (
+    QColor,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPainterPathStroker,
+    QPen,
+    QTransform,
+)
+
+import labdag as ld
+from labdag import images
+from labdag.geometry import Line, Point, Shape, ShapeType
+from labdag.images import Image
+from labdag.video import GraphicsNode, Video
+
+MENU = "functions.graphics"
+SMOOTH = Qt.TransformationMode.SmoothTransformation
+
+
+class Dimensions(GraphicsNode):
+    """Passes each frame through and reports its width and height in pixels."""
+
+    KIND = "labdag.dimensions"
+    width = ld.Out(ld.Number)
+    height = ld.Out(ld.Number)
+
+    def update(self, ports):
+        super().update(ports)
+        frame = self.current_frame
+        image = frame.image if isinstance(frame, Video) else frame
+        self.width = image.width() if image is not None else None
+        self.height = image.height() if image is not None else None
+
+
+class Resize(GraphicsNode):
+    """Scales each frame to the exact width and height in pixels."""
+
+    KIND = "labdag.resize"
+    width = ld.In(ld.Number, 640)
+    height = ld.In(ld.Number, 480)
+
+    def transform(self, image):
+        if not all(float(n).is_integer() and n > 0 for n in (self.width, self.height)):
+            raise ValueError("Width and height must be positive whole numbers.")
+        resized = image.scaled(int(self.width), int(self.height), transformMode=SMOOTH)
+        if resized.isNull():
+            raise ValueError("Could not resize the image to the requested dimensions.")
+        return Image(resized)
+
+
+class Rotate(GraphicsNode):
+    """Rotates each frame clockwise by degrees and expands it to fit."""
+
+    KIND = "labdag.rotate"
+    degrees = ld.In(ld.Number, 90)
+
+    def transform(self, image):
+        if not isfinite(self.degrees):
+            raise ValueError("Rotation must be finite.")
+        return Image(image.transformed(QTransform().rotate(self.degrees), SMOOTH))
+
+
+class Flip(GraphicsNode):
+    """Flips each frame horizontally, vertically, or both."""
+
+    KIND = "labdag.flip"
+    axis = ld.In(ld.Text, "Horizontal", choices=("Horizontal", "Vertical", "Both"))
+
+    def transform(self, image):
+        return Image(image.mirrored(self.axis != "Vertical", self.axis != "Horizontal"))
+
+
+class Grayscale(GraphicsNode):
+    """Converts each frame to Rec. 601 grayscale and preserves alpha."""
+
+    KIND = "labdag.grayscale"
+
+    def transform(self, image):
+        rgba = images.pixels(image)
+        luma = np.rint(rgba[..., :3] @ np.array([0.299, 0.587, 0.114], np.float32))
+        rgba[..., :3] = luma[..., None]
+        return Image.from_array(rgba)
+
+
+class Invert(GraphicsNode):
+    """Inverts the RGB channels and preserves alpha."""
+
+    KIND = "labdag.invert"
+
+    def transform(self, image):
+        inverted = Image(image.convertToFormat(QImage.Format.Format_RGBA8888))
+        inverted.invertPixels()
+        return inverted
+
+
+def pixel_path(shape):
+    """Returns the filled region in frame pixels, with one-pixel points and lines."""
+    if isinstance(shape, Point):
+        shape = Shape((shape,))
+    if not shape.points:
+        return QPainterPath()
+    bounds = shape.bounds
+    if bounds.isNull():
+        path = QPainterPath()
+        path.addRect(bounds.x(), bounds.y(), 1, 1)
+        return path
+    segment = isinstance(shape, Line) or (type(shape) is Shape and len(shape.points) == 2)
+    if bounds.isEmpty() or segment:
+        path = QPainterPath()
+        path.addPolygon(shape.vertices())
+        return QPainterPathStroker().createStroke(path)
+    return shape.path()
+
+
+class Mask(GraphicsNode):
+    """Keeps pixels inside the shape. Invert keeps the outside. A missing shape passes the frame."""
+
+    KIND = "labdag.mask"
+    shape = ld.In(ShapeType)
+    invert = ld.In(ld.Bool)
+
+    def transform(self, image):
+        if self.shape is None:
+            return image
+        region = pixel_path(self.shape)
+        if not self.invert:
+            frame = QPainterPath()
+            frame.addRect(QRectF(image.rect()))
+            region = frame.subtracted(region)
+        result = Image(image.convertToFormat(QImage.Format.Format_ARGB32))
+        with QPainter(result) as painter:
+            painter.scale(1 / result.devicePixelRatio(), 1 / result.devicePixelRatio())
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
+            painter.fillPath(region, Qt.GlobalColor.black)
+        return result
+
+
+class Overlay(GraphicsNode):
+    """Draws shape outlines in row order. Each row has a distinct color and an optional label."""
+
+    KIND = "labdag.overlay"
+    shapes = ld.Stack(shape=ld.In(ShapeType), label=ld.In(ld.Text))
+
+    def transform(self, image):
+        layers = [
+            (key, row.shape, row.label)
+            for key, row in zip(self.stacks["shapes"], self.shapes, strict=True)
+            if row.shape is not None
+        ]
+        if not layers:
+            return image
+        if any(label for _, _, label in layers):
+            self.app = images.drawing_application()
+        result = Image(image.convertToFormat(QImage.Format.Format_ARGB32))
+        frame = QRectF(result.rect())
+        with QPainter(result) as painter:
+            painter.scale(1 / result.devicePixelRatio(), 1 / result.devicePixelRatio())
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            for key, shape, label in layers:
+                path = pixel_path(shape)
+                # A golden-angle step separates the hues of consecutive rows.
+                color = QColor.fromHsvF((0.1 + key * 0.61803398875) % 1, 0.75, 1)
+                painter.strokePath(path, QPen(color, 2))
+                visible = path.boundingRect().intersected(frame)
+                if label and not visible.isEmpty():
+                    images.draw_label(
+                        painter, result, visible.left(), visible.top(), label, color, above=True
+                    )
+        return result

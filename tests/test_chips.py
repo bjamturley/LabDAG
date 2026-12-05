@@ -1,32 +1,32 @@
 import json
-from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QColor, QContextMenuEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QColorDialog, QInputDialog, QLabel, QMessageBox, QToolButton
+from PyQt6.QtWidgets import (
+    QColorDialog,
+    QFileDialog,
+    QInputDialog,
+    QLabel,
+    QMessageBox,
+    QToolButton,
+)
 
 import labdag as ld
-from labdag import ui
 from labdag.loader import load
+from labdag.plugins.default.audio import Gain
+from labdag.plugins.default.functions import Convert
+from labdag.plugins.default.functions.arrays import Length
+from labdag.plugins.default.objects import Array
 from labdag.ui import Chip, Scene, Window
-from plugins.default.audio import Gain
-from plugins.default.functions import Convert
-from plugins.default.functions.arrays import Length
-from plugins.default.objects import Array
-
-REPO = Path(__file__).parent.parent
-
-
-@pytest.fixture(autouse=True)
-def chip_folder(monkeypatch, tmp_path):
-    folder = tmp_path / "chips"
-    folder.mkdir()
-    monkeypatch.setattr(ui, "CHIPS", folder)
+from labdag.ui import chips as library
+from labdag.ui.scene import LEAD
+from labdag.ui.window import SETTLE
 
 
 class Feed(ld.Node):
+    KIND = "test.feed"
     value = ld.In(ld.Number)
     out = ld.Out(ld.Number, like="value")
 
@@ -35,6 +35,7 @@ class Feed(ld.Node):
 
 
 class Sum(ld.Node):
+    KIND = "test.sum"
     a = ld.In(ld.Number)
     b = ld.In(ld.Number)
     out = ld.Out(ld.Number)
@@ -277,10 +278,10 @@ def test_chip_and_inner_node_flip_independently(app):
     leads = {wire.source.name: wire.path() for wire in scene.leads}
     inlet = item.ports[total, "b"].scenePos()
     outlet = item.ports[total, "out"].scenePos()
-    assert leads["b"].pointAtPercent(0) == inlet + QPointF(ui.LEAD, 0)
+    assert leads["b"].pointAtPercent(0) == inlet + QPointF(LEAD, 0)
     assert leads["b"].currentPosition() == inlet
     assert leads["out"].pointAtPercent(0) == outlet
-    assert leads["out"].currentPosition() == outlet - QPointF(ui.LEAD, 0)
+    assert leads["out"].currentPosition() == outlet - QPointF(LEAD, 0)
 
 
 def test_pill_edits_only_the_current_chip_title(app):
@@ -318,7 +319,7 @@ def test_pill_edits_only_the_current_chip_title(app):
     window.close()
 
 
-def test_failed_figure_keeps_the_current_level_and_allows_retry(app, monkeypatch):
+def test_failed_figure_blames_its_node_and_the_chip_still_opens(app, monkeypatch):
     scene = Scene(PLUGINS)
     adder(scene)
     restored = Scene.from_data(PLUGINS, scene.dump())
@@ -333,11 +334,9 @@ def test_failed_figure_keeps_the_current_level_and_allows_retry(app, monkeypatch
     with monkeypatch.context() as patch:
         patch.setattr(Feed, "figure", fail)
         restored.enter(chip)
-    assert restored.level is None and restored.node_items[chip].isVisible()
-    assert errors == ["Could not show chip contents: figure failed"]
-    assert restored.dump() == before
-    restored.enter(chip)
     assert restored.level is chip and len(restored.wires) == 1
+    assert errors == ["Feed: figure failed"]
+    assert restored.dump() == before
 
 
 def test_chip_in_a_chip_returns_from_a_file_a_delete_and_a_copy(app):
@@ -404,11 +403,11 @@ def test_save_shortcut_updates_the_open_chip(app, tmp_path, monkeypatch, saved_c
     field.setFocus()
     field.selectAll()
     QTest.keyClicks(field, "42")
-    monkeypatch.setattr(ui.QFileDialog, "getSaveFileName", lambda *args: ("", ""))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: ("", ""))
     monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("", False))
     QTest.keyClick(field, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
 
-    saved = json.loads((ui.CHIPS / "Adder.dag").read_text(encoding="utf-8"))
+    saved = json.loads((library.CHIPS / "Adder.dag").read_text(encoding="utf-8"))
     assert len(saved["nodes"]) == 2 and saved["nodes"][0]["values"]["value"] == 42
     window.close()
     if saved_canvas:
@@ -425,22 +424,60 @@ def test_save_names_the_open_chip_even_with_a_child_selected(app, monkeypatch):
     scene.enter(parent)
     scene.node_items[child].setSelected(True)
     monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Outer", True))
-    monkeypatch.setattr(ui.QFileDialog, "getSaveFileName", lambda *args: ("", ""))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: ("", ""))
     window.save()
-    saved = json.loads((ui.CHIPS / "Outer.dag").read_text(encoding="utf-8"))
+    saved = json.loads((library.CHIPS / "Outer.dag").read_text(encoding="utf-8"))
     assert parent.name == "Outer" and child.name is None and len(saved["chips"]) == 1
     window.close()
 
 
+def test_open_packaged_example_saves_a_new_canvas(app, tmp_path, monkeypatch):
+    examples = tmp_path / "bundled"
+    examples.mkdir()
+    monkeypatch.setattr("labdag.ui.window.BUNDLED", examples)
+    window = Window(PLUGINS)
+    template = examples / "Example.dag"
+    data = window.scene.dump()
+    library.store(template, data)
+    window.load(str(template))
+    window.scene.add(Feed, QPointF())
+    assert window.file is None and not window.saver.isActive()
+    copy = tmp_path / "My example.dag"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(copy), ""))
+    window.save()
+    assert json.loads(template.read_text()) == data
+    assert json.loads(copy.read_text())["nodes"][0]["kind"] == Feed.KIND
+    window.close()
+
+
+def test_chip_shelf_saves_and_loads_paths_relative_to_the_chip_file(app):
+    class Record(ld.Node):
+        KIND = "test.record"
+        path = ld.In(ld.Path)
+
+    plugins = {"test": [Record]}
+    scene = Scene(plugins)
+    record = scene.add(Record, QPointF())
+    path = library.CHIPS / "samples.csv"
+    scene.send(record, "path", str(path))
+    chip = scene.pack([record], None)
+    scene.save(chip, "Reader")
+    data = json.loads(library.chip_file("Reader").read_text())
+    assert data["nodes"][0]["values"]["path"] == path.name
+    reopened = Scene(plugins)
+    reopened.fetch("Reader", QPointF())
+    assert reopened.graph.nodes[0].path == str(path)
+
+
 def test_open_library_chip_requires_an_explicit_save(app, monkeypatch):
     window = Window(PLUGINS)
-    path = ui.CHIPS / "Adder.dag"
+    path = library.CHIPS / "Adder.dag"
     data = window.scene.dump() | {"appearance": {"color": "#235789"}}
-    ui.store(path, data)
-    monkeypatch.setattr(ui.QFileDialog, "getOpenFileName", lambda *args: (str(path), ""))
+    library.store(path, data)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(path), ""))
     window.open()
     window.scene.add(Feed, QPointF())
-    QTest.qWait(ui.SETTLE + 100)
+    QTest.qWait(SETTLE + 100)
     assert json.loads(path.read_text()) == data
     window.save()
     saved = json.loads(path.read_text())
@@ -459,7 +496,7 @@ def test_saving_a_nested_chip_leaves_its_library_parent_intact(app, tmp_path):
     scene.save(outer, "Outer")
     canvas = tmp_path / "canvas.dag"
     window.write(str(canvas))
-    path = ui.CHIPS / "Outer.dag"
+    path = library.CHIPS / "Outer.dag"
     original = path.read_bytes()
     scene.enter(inner)
     scene.rename(inner, "Local name")
@@ -467,7 +504,9 @@ def test_saving_a_nested_chip_leaves_its_library_parent_intact(app, tmp_path):
     window.save()
     assert window.close()
     assert path.read_bytes() == original
-    assert json.loads((ui.CHIPS / "Inner.dag").read_text())["nodes"][0]["values"]["value"] == 12.0
+    assert (
+        json.loads((library.CHIPS / "Inner.dag").read_text())["nodes"][0]["values"]["value"] == 12.0
+    )
     assert json.loads(canvas.read_text()) == scene.dump()
 
 
@@ -480,7 +519,7 @@ def test_graph_autosave_keeps_chip_edits_local_to_the_canvas(app, monkeypatch, t
     window.write(str(canvas))
     monkeypatch.setattr(QInputDialog, "getText", lambda *args, **options: ("Adder", True))
     view.saver.click()
-    file = ui.CHIPS / "Adder.dag"
+    file = library.CHIPS / "Adder.dag"
     saved = json.loads(file.read_text(encoding="utf-8"))
     assert chip.name == "Adder" and scene.node_items[chip].title.text() == "Adder"
     assert saved["chips"] == [] and saved["links"] == [[0, "out", 1, "a"]]
@@ -510,7 +549,7 @@ def test_graph_autosave_keeps_chip_edits_local_to_the_canvas(app, monkeypatch, t
     scene.enter(copy)
     assert view.pill.text() == "Adder"
     scene.add(Feed, QPointF(0, 300))
-    QTest.qWait(ui.SETTLE + 200)
+    QTest.qWait(SETTLE + 200)
     assert json.loads(canvas.read_text()) == scene.dump()
     scene.enter(None)
     assert json.loads(file.read_text(encoding="utf-8")) == saved
@@ -541,7 +580,7 @@ def test_chip_menu_edits_saved_appearance(app, monkeypatch):
     monkeypatch.setattr(QColorDialog, "getColor", lambda *args: QColor())
     click("Rename Adder")
     click("Change color of Adder")
-    path = ui.CHIPS / "Adder.dag"
+    path = library.CHIPS / "Adder.dag"
     assert "appearance" not in json.loads(path.read_text())
 
     monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Sum", True))
@@ -566,9 +605,25 @@ def test_chip_menu_edits_saved_appearance(app, monkeypatch):
     window.close()
 
 
-def test_range_chip_tells_whether_a_number_is_in_range(app, monkeypatch):
-    monkeypatch.setattr(ui, "CHIPS", REPO / "chips")
-    scene = Scene(load(REPO / "plugins"))
+def test_new_chip_library_keeps_edits_and_deletions_in_user_copies(tmp_path, monkeypatch):
+    monkeypatch.setattr(library, "CHIPS", tmp_path / "new_user" / "chips")
+    files = library.configurations()
+    assert set(files) == {"Counter Gate", "Input Switch", "Range"}
+    for path in files.values():
+        assert library.in_library(path)
+        assert path.read_bytes() == (library.BUNDLED / path.name).read_bytes()
+    original = (library.BUNDLED / "Range.dag").read_bytes()
+    library.store(library.chip_file("Range"), {"title": "User edit"})
+    library.chip_file("Input Switch").unlink()
+    assert set(library.configurations()) == {"Counter Gate", "Range"}
+    assert json.loads(library.chip_file("Range").read_text()) == {"title": "User edit"}
+    assert (library.BUNDLED / "Range.dag").read_bytes() == original
+    assert (library.BUNDLED / "Input Switch.dag").is_file()
+
+
+def test_range_chip_tells_whether_a_number_is_in_range(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(library, "CHIPS", tmp_path / "new_user" / "chips")
+    scene = Scene(load())
     scene.fetch("Range", QPointF())
     (chip,) = chips(scene)
     item = scene.node_items[chip]
@@ -599,29 +654,30 @@ def test_chip_save_requires_a_local_filename(app, tmp_path, monkeypatch):
     errors = []
     scene.failed.connect(errors.append)
     writes = []
-    monkeypatch.setattr(ui, "store", lambda path, data: writes.append(path))
+    monkeypatch.setattr("labdag.ui.scene.store", lambda path, data: writes.append(path))
     for name in ("group/child", r"group\child", str(tmp_path / "absolute")):
         scene.save(chip, name)
     assert len(errors) == 3 and not writes and chip.name is None
     scene.save(chip, "Local name")
-    assert writes == [ui.CHIPS / "Local name.dag"]
+    assert writes == [library.CHIPS / "Local name.dag"]
 
 
-def test_failed_chip_import_restores_the_running_canvas(app):
+def test_failed_chip_import_restores_the_running_canvas(app, monkeypatch):
     calls = []
 
     class Stream(Feed):
+        KIND = "test.stream"
+
         def start(self):
             calls.append("start")
 
         def stop(self):
             calls.append("stop")
 
-    class Broken(Feed):
-        def figure(self):
-            raise ValueError("Unavailable figure")
+    def fail(*args):
+        raise ValueError("Unavailable chip")
 
-    scene = Scene({"values": [Feed, Stream, Broken]})
+    scene = Scene({"values": [Feed, Stream]})
     scene.add(Feed, QPointF())
     original = scene.graph.nodes[0]
     scene.node_items[original].setSelected(True)
@@ -629,26 +685,25 @@ def test_failed_chip_import_restores_the_running_canvas(app):
     before = scene.dump()
     failures = []
     scene.failed.connect(failures.append)
-    records = [
-        before["nodes"][0] | {"kind": f"{cls.__module__}.{cls.__name__}"}
-        for cls in (Stream, Broken)
-    ]
+    records = [before["nodes"][0] | {"kind": cls.KIND} for cls in (Stream, Feed)]
     data = before | {"nodes": records}
-    path = ui.CHIPS / "Broken.dag"
-    ui.store(path, data)
-    scene.fetch("Broken", QPointF())
-    assert "Unavailable figure" in failures[-1]
+    path = library.CHIPS / "Broken.dag"
+    library.store(path, data)
+    with monkeypatch.context() as patch:
+        patch.setattr(Scene, "pack", fail)
+        scene.fetch("Broken", QPointF())
+    assert "Unavailable chip" in failures[-1]
     assert calls == ["start", "stop"]
     for change, message in (
         ({"ties": [{"position": [0, 0], "links": [[2, 0]]}]}, "wire index"),
         ({"ties": [{"position": [None, 5], "links": []}]}, "coordinates"),
         ({"chips": [{"name": None, "position": [0, 0], "chip": -1}]}, "chip index"),
     ):
-        ui.store(path, data | change)
+        library.store(path, data | change)
         scene.fetch("Broken", QPointF())
         assert message in failures[-1] and calls == ["start", "stop"]
     records[1]["position"] = [None, 10]
-    ui.store(path, data)
+    library.store(path, data)
     scene.fetch("Broken", QPointF())
     assert "coordinates" in failures[-1] and calls == ["start", "stop"]
     assert scene.graph.playing and scene.graph.nodes == [original]

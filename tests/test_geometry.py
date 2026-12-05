@@ -8,15 +8,22 @@ from PyQt6.QtTest import QTest
 from labdag import geometry as geo
 from labdag.graph import Graph
 from labdag.images import Image
+from labdag.plugins.default import geometry
+from labdag.plugins.default.functions import Convert
+from labdag.plugins.default.functions.geometry import (
+    Center,
+    Contains,
+    Distance,
+    Grow,
+    Intersects,
+    Shrink,
+)
+from labdag.plugins.default.objects import Image as ImageNode
+from labdag.plugins.default.objects import List, Video
+from labdag.plugins.default.values import Number
+from labdag.plugins.mouselite import MouseLite
 from labdag.ui import Scene, Window
 from labdag.video import ImageBuffer
-from plugins.default import geometry
-from plugins.default.functions import Convert
-from plugins.default.functions.geometry import Center, Contains, Distance, Grow, Intersects, Shrink
-from plugins.default.objects import Image as ImageNode
-from plugins.default.objects import List, Video
-from plugins.default.values import Number
-from plugins.mouselite import MouseLite
 
 
 def shape(kind, *coordinates):

@@ -12,10 +12,10 @@ from labdag import geometry as planar
 from labdag import mesh as spatial
 from labdag.graph import Graph
 from labdag.images import Image
+from labdag.plugins.default import geometry as nodes
+from labdag.plugins.default.functions.geometry import Center, Distance, Project
+from labdag.plugins.default.graphics import Mask
 from labdag.ui import Scene, Window
-from plugins.default import geometry as nodes
-from plugins.default.functions.geometry import Center, Distance, Project
-from plugins.default.graphics import Mask
 
 
 def test_mesh_file_picker_reloads_the_file_and_keeps_it_after_a_failed_import(
@@ -143,6 +143,7 @@ def test_cube_to_mesh_to_mask_and_graph_reload():
 
 def test_mesh_component_and_local_geometry_values_survive_copy_and_reload():
     class Consumer(ld.Node):
+        KIND = "test.consumer"
         mesh = ld.In(spatial.MeshType)
 
     graph = Graph(failed=pytest.fail)

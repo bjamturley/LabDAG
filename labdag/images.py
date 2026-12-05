@@ -104,6 +104,37 @@ class Image(QImage):
         return image
 
 
+class ImageView(QWidget):
+    image = None
+    image_key = None
+
+    def set_image(self, image):
+        self.image = image
+        key = image.cacheKey() if image is not None else None
+        if key != self.image_key:
+            self.image_key = key
+            self.update()
+
+    def image_rect(self):
+        size = self.image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        target = QRect(self.rect().topLeft(), size)
+        target.moveCenter(self.rect().center())
+        return target
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), Qt.GlobalColor.black)
+        if self.image is not None:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawImage(self.image_rect(), self.image)
+
+
+def image_preview():
+    """Builds a view of an image, and returns it with the function that shows an image in it."""
+    view = ImageView()
+    return view, view.set_image
+
+
 IMAGE_PATTERNS = "*.png *.jpeg *.jpg *.bmp *.gif *.webp *.tif *.tiff"
 
 ImageType = DataType(
@@ -111,6 +142,7 @@ ImageType = DataType(
     color="#db799e",
     load_file=Image.read,
     file_filter=f"Images ({IMAGE_PATTERNS});;All files (*)",
+    preview=image_preview,
 )
 VALUE_TYPES[QImage] = ImageType
 
@@ -137,31 +169,6 @@ def draw_label(painter, image, x, y, label, color, *, above=False):
     painter.fillRect(tag, QColor(0, 0, 0, 205))
     painter.setPen(color)
     painter.drawText(tag, Qt.AlignmentFlag.AlignCenter, label)
-
-
-class ImageView(QWidget):
-    image = None
-    image_key = None
-
-    def set_image(self, image):
-        self.image = image
-        key = image.cacheKey() if image is not None else None
-        if key != self.image_key:
-            self.image_key = key
-            self.update()
-
-    def image_rect(self):
-        size = self.image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
-        target = QRect(self.rect().topLeft(), size)
-        target.moveCenter(self.rect().center())
-        return target
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.fillRect(self.rect(), Qt.GlobalColor.black)
-        if self.image is not None:
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.drawImage(self.image_rect(), self.image)
 
 
 class ImagePreview:
