@@ -29,7 +29,6 @@ ORDER = (
     "events",
     "system",
     "networking",
-    "table",
     "figures",
     "outputs",
 )

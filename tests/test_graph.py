@@ -407,8 +407,10 @@ def test_any_output_checks_live_and_replayed_values_and_recovers_on_a_bool():
     assert len(errors) == 4 and errors[-1] == "Arrays.value: Bool -> Array input mismatch"
 
 
-@pytest.mark.parametrize("value", [{"ready": True}, type("Bool", (), {})()])
-def test_unregistered_values_only_reach_compatible_inputs(value):
+@pytest.mark.parametrize(
+    ("value", "name"), [({"ready": True}, "Record"), (type("Bool", (), {})(), "Bool")]
+)
+def test_dynamic_values_only_reach_compatible_inputs(value, name):
     class Dynamic(ld.Node):
         out = ld.Out(ld.Any)
 
@@ -422,7 +424,6 @@ def test_unregistered_values_only_reach_compatible_inputs(value):
     graph.connect(source, "out", both, "a")
     graph.flush()
     assert passes.value is value and counter.count == 0 and both.a is False
-    name = type(value).__name__
     assert errors == [
         f"Counter.trigger: {name} -> Trigger input mismatch",
         f"Both.a: {name} -> Bool input mismatch",

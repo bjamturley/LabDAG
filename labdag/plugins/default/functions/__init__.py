@@ -2,15 +2,18 @@
 
 import functools
 import operator
+from dataclasses import replace
 from string import ascii_lowercase
 
 import numpy as np
 from PyQt6.QtGui import QImage
 
 import labdag as ld
-from labdag.audio import Audio, AudioType
-from labdag.geometry import Point, Shape
+from labdag.geometry import BoxType, EllipseType, LineType, Point, PointType, Shape, ShapeType
+from labdag.graph import number_text
 from labdag.images import Image, ImageType, pixels
+from labdag.signals import Signal, SignalType
+from labdag.tables import Table, TableType
 from labdag.video import ImageBuffer, ImageBufferType, Video, VideoType
 
 OPERATIONS = {
@@ -22,6 +25,31 @@ OPERATIONS = {
     "mod": operator.mod,
     "min": np.minimum,
     "max": np.maximum,
+}
+
+
+def absolute(value):
+    """Return an exact unsigned magnitude for signed integer samples."""
+    if type(value) is int:
+        return abs(value)
+    data = np.asarray(value)
+    if data.dtype.kind == "i":
+        # The unsigned representation also holds the magnitude of the most negative value.
+        return np.abs(data).view(f"u{data.itemsize}")
+    return np.abs(value)
+
+
+UNARY_OPERATIONS = {
+    "Abs": absolute,
+    "√": np.sqrt,
+    "exp": np.exp,
+    "log": np.log,
+    "log10": np.log10,
+    "sin": np.sin,
+    "cos": np.cos,
+    "tan": np.tan,
+    "floor": np.floor,
+    "ceil": np.ceil,
 }
 # A number, or an array, which takes part item by item.
 VALUE = ld.Number | ld.Array
@@ -36,22 +64,41 @@ def truth(value):
     return value.lower() == "true"
 
 
+def text(value):
+    """Writes a value as text. A whole number has no fraction, as on a wire into a Text input."""
+    return number_text(value) if isinstance(value, float) else str(value)
+
+
 def listed(value):
-    """Lists shape vertices, frames, or collection items. A scalar becomes a list of one item."""
+    """Lists shape vertices, frames, samples, table rows, or collection items.
+
+    A table row is a record. A scalar becomes a list of one item.
+    """
     if isinstance(value, (Point, Shape)):
         return value.to_list()
     if isinstance(value, ImageBuffer):
         return list(value.frames)
+    if isinstance(value, Signal):
+        return value.samples.tolist()
     if isinstance(value, np.ndarray):
         return value.tolist()
-    return [*value] if isinstance(value, list) else [value]
+    return [*value] if isinstance(value, (list, Table)) else [value]
 
 
 def array(value):
-    if isinstance(value, Audio):
+    """Reads samples, pixels, x and y of each vertex, the cells of numeric columns, or numbers."""
+    if isinstance(value, Signal):
         return value.samples
     if isinstance(value, QImage):
         return pixels(value)
+    if isinstance(value, Point):
+        return np.array([value.x, value.y])
+    if isinstance(value, Shape):
+        if value.other_rings:
+            raise ValueError("A compound shape has several lists of points.")
+        return np.array([(p.x, p.y) for p in value.to_list()]).reshape(-1, 2)
+    if isinstance(value, Table):
+        return np.asarray(list(value.columns.values()), float).T
     return np.atleast_1d(np.asarray(value, float))
 
 
@@ -63,16 +110,52 @@ def image(value):
     return Image.from_array(value)
 
 
+def shape(value):
+    """Reads the vertices of a shape from a list of points or the rows of an array."""
+    if isinstance(value, np.ndarray):
+        if value.ndim != 2 or value.shape[1] != 2:
+            raise ValueError("Shape conversion requires an array with a row of x, y per point.")
+        value = value.tolist()
+    return Shape.from_list(value)
+
+
+def point(value):
+    """Reads a point from text of the form x, y, or from two numbers."""
+    try:
+        if isinstance(value, str):
+            return Point.parse(value)
+        if np.size(value) == 2:
+            return Point(*np.asarray(value, float).tolist())
+    except (TypeError, ValueError):
+        pass
+    raise ValueError("Point conversion requires two finite numbers.")
+
+
+def table(value):
+    """Reads rows from a list of records or one record, or columns from an array."""
+    if isinstance(value, np.ndarray):
+        columns = np.atleast_2d(value.T)
+        return Table({f"Column {number}": cells for number, cells in enumerate(columns, 1)})
+    return Table.from_records([value] if isinstance(value, dict) else value)
+
+
 # The types that Convert sends, and the function that makes a value of each.
 CONVERSIONS = {
     "Number": float,
-    "Text": str,
+    "Text": text,
     "Bool": truth,
     "Array": array,
     "List": listed,
     "Image": image,
-    "Shape": Shape.from_list,
+    "Shape": shape,
+    "Point": point,
+    "Table": table,
 }
+SCALAR = ("Number", "Text", "Bool", "Array", "List")
+# The targets that fit only some values of a type that offers them. A selected one stays
+# listed, so a value that fails reports the reason.
+STRICT = ("Shape", "Point", "Table")
+GEOMETRY = (PointType, ShapeType, BoxType, EllipseType, LineType)
 
 
 def convert(value, target):
@@ -99,7 +182,7 @@ def conversion_choices(kind, value, selected=None):
 
 
 def built_in_choices(kind, value, selected):
-    if kind == AudioType or isinstance(value, Audio):
+    if kind == SignalType or isinstance(value, Signal):
         return ("Text", "Array", "List")
     if kind == ImageType or isinstance(value, QImage):
         return ("Text", "Bool", "Array", "List")
@@ -107,25 +190,35 @@ def built_in_choices(kind, value, selected):
         return ("Text", "List", "Image")
     if kind == ImageBufferType or isinstance(value, ImageBuffer):
         return ("Text", "List")
+    if kind == TableType or kind in GEOMETRY or isinstance(value, (Table, Point, Shape)):
+        return ("Text", "Array", "List")
+    checked = ("Number", "Bool", "Array")
     if kind == ld.Array or isinstance(value, np.ndarray):
-        targets = ("Text", "Array", "List", "Image")
+        targets = ("Text", "Array", "List", "Image", "Shape", "Point", "Table")
         if isinstance(value, np.ndarray) and value.dtype.kind in "biuf":
-            return targets
+            checked = ()
     elif kind == ld.List or isinstance(value, list):
-        targets = ("Text", "Bool", "Array", "List", "Shape")
+        targets = ("Text", "Bool", "Array", "List", "Shape", "Point", "Table")
     elif kind == ld.Any and value is None:
         return tuple(CONVERSIONS)
-    elif value is not None or kind in (ld.Number, ld.Text, ld.Bool, ld.Trigger):
-        targets = ("Number", "Text", "Bool", "Array", "List")
+    elif isinstance(value, (bool, float, np.integer, np.floating, np.bool_)):
+        return SCALAR
+    elif value is not None:
+        targets = (*SCALAR, "Point", "Table")
+    elif kind in (ld.Number, ld.Bool, ld.Trigger):
+        return SCALAR
+    elif kind == ld.Text:
+        return (*SCALAR, "Point")
+    elif kind == ld.Record:
+        return ("Text", "Bool", "List", "Table")
     else:
-        targets = ("Text", "List") if kind == ld.Path else ("Text", "Bool", "List")
+        return ("Text", "List") if kind == ld.Path else ("Text", "Bool", "List")
 
-    if value is None or isinstance(value, (bool, float, np.integer, np.floating, np.bool_)):
+    if value is None:
         return targets
     supported = []
     for name in targets:
-        # Keep an explicit Shape target so malformed lists report the offending input.
-        if name in ("Number", "Bool", "Array") or (name == "Shape" and selected != "Shape"):
+        if name in checked or (name in STRICT and selected != name):
             try:
                 CONVERSIONS[name](value)
             except (TypeError, ValueError, OverflowError):
@@ -135,22 +228,62 @@ def built_in_choices(kind, value, selected):
 
 
 class Operation(ld.Node):
-    """Combines two or more values from left to right once each row has a value.
+    """Combines its rows from left to right. With +, texts join end to end.
 
-    With an array among the values, the result is an array. With +, texts join end to end.
+    Abs, √, exp, log, log10, sin, cos, tan, floor, and ceil use the first row and apply to
+    each element of an array. Log is the natural log. Angles are in radians.
+    Median uses all elements of a single array, or takes the median across input rows at
+    each position. Empty, unwired rows are optional for median.
+    A signal takes part by its samples. A result of the same layout is a signal of the same
+    rate and channels.
     """
 
     KIND = "labdag.operation"
-    operation = ld.In(ld.Text, "+", choices=tuple(OPERATIONS))
-    numbers = ld.Stack(minimum=2, value=ld.In(ld.Number | ld.Text | ld.Array, None))
+    operation = ld.In(ld.Text, "+", choices=(*OPERATIONS, *UNARY_OPERATIONS, "median"))
+    numbers = ld.Stack(minimum=2, value=ld.In(ld.Number | ld.Text | ld.Array | SignalType, None))
     out = ld.Out(ld.Any)
 
     def update(self, ports):
-        values = [entry.value for entry in self.numbers]
-        if any(value is None for value in values):
+        signals = [row.value for row in self.numbers if isinstance(row.value, Signal)]
+        if len({signal.sample_rate for signal in signals}) > 1:
+            raise ValueError("Signals must have the same sample rate. Resample them first.")
+        result = self.result(ports)
+        if result is None:
             return
+        if signals and np.shape(result) == signals[0].samples.shape:
+            result = replace(signals[0], samples=result)
+        self.out = result
+
+    def result(self, ports):
+        """Computes the operation, or returns None while a row it needs is empty."""
+        rows = self.numbers
+        values = [row.value.samples if isinstance(row.value, Signal) else row.value for row in rows]
+        if self.operation in UNARY_OPERATIONS:
+            first = values[0]
+            if first is None or (
+                ports and ports.isdisjoint(("operation", "numbers", f"{rows[0].prefix}.value"))
+            ):
+                return None
+            if isinstance(first, str):
+                raise ValueError(f"{self.operation} requires a number or an array.")
+            with np.errstate(divide="raise", invalid="raise"):
+                result = UNARY_OPERATIONS[self.operation](first)
+            return np.asarray(result) if isinstance(first, np.ndarray) else result
+        if self.operation == "median":
+            values = [
+                value
+                for row, value in zip(rows, values, strict=True)
+                if value is not None or self.wired(f"{row.prefix}.value")
+            ]
+            if not values or any(value is None for value in values):
+                return None
+            if len(values) > 1:
+                return np.median(np.broadcast_arrays(*values), axis=0)
+            return np.median(values[0]) if np.size(values[0]) else None
+        if any(value is None for value in values):
+            return None
         try:
-            self.out = functools.reduce(OPERATIONS[self.operation], values)
+            return functools.reduce(OPERATIONS[self.operation], values)
         except ZeroDivisionError:
             raise ValueError("Division by zero.") from None
         except ValueError:
@@ -254,7 +387,14 @@ class TypeCheck(ld.Node):
 
 
 class Convert(ld.Node):
-    """Sends its value as a value of the chosen type."""
+    """Sends its value as a value of the chosen type. The choices follow the value.
+
+    Array reads signal samples, image pixels, the x and y of a point or of each vertex, and
+    the cells of numeric table columns. List holds signal samples, array items, shape vertices,
+    buffer frames, or one record per table row. Table takes a list of records, one record, or
+    the columns of an array. Point takes text of the form x, y, or two numbers. Shape takes a
+    list of points or an array of x, y rows.
+    """
 
     KIND = "labdag.convert"
     value = ld.In(ld.Any)

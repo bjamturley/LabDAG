@@ -22,12 +22,11 @@ from PyQt6.QtGui import QImageWriter
 from PyQt6.QtWidgets import QApplication, QStyle, QSystemTrayIcon
 
 import labdag as ld
-from labdag.audio import SAMPLE_RATE, Audio, AudioType, samples, source_rate
+from labdag.devices import Device
 from labdag.images import ImageType
-from labdag.tables import column_labels, labeled_columns
+from labdag.signals import SAMPLE_RATE, Signal, SignalType
+from labdag.tables import column_labels, labeled_columns, sql_identifier
 from labdag.video import ImageBufferType, Mp4Recording
-
-from .data import sql_identifier
 
 
 class Speaker:
@@ -50,14 +49,15 @@ class Speaker:
         self.stream.start()
 
     def queue(self, sound):
-        data = samples(sound)
+        source = Signal.of(sound)
+        data = source.samples
         if not len(data):
             return
         frames = data[:, None] if data.ndim == 1 else data
         if frames.shape[1] != self.channels:
             mono = frames.mean(axis=1, keepdims=True) if frames.shape[1] > 1 else frames
             frames = np.broadcast_to(mono, (len(mono), self.channels))
-        rate = source_rate(sound)
+        rate = source.sample_rate
         count = max(1, round(len(frames) * SAMPLE_RATE / rate))
         clip = frames.copy(), rate, count
         with self.lock:
@@ -89,23 +89,14 @@ class Speaker:
         out[filled:] = 0
 
 
-class Device(ld.In):
-    """A saved device name remains editable when the device is offline."""
-
-    def restore(self, value):
-        if not isinstance(value, str):
-            raise ValueError("Expected an audio device name.")
-        return value
-
-
 class Speakers(ld.Node):
-    """Plays clips at their own rate and plain arrays at 48,000 Hz on the chosen speakers.
+    """Plays signals at their own rate and plain arrays at 48,000 Hz on the chosen speakers.
 
-    Stereo outputs preserve stereo clips. Other channel layouts mix down to mono.
+    Stereo outputs preserve stereo signals. Other channel layouts mix down to mono.
     """
 
     KIND = "labdag.speakers"
-    sound = ld.In(AudioType)
+    sound = ld.In(SignalType)
     speakers = ld.Stack(device=ld.In(ld.Text))
 
     def __init__(self, graph):
@@ -238,7 +229,9 @@ class Email(ld.Node):
 
 
 def cell(value):
-    """Encode a NumPy array as JSON text for a cell."""
+    """Encode a NumPy array or the samples of a signal as JSON text for a cell."""
+    if isinstance(value, Signal):
+        value = value.samples
     return json.dumps(value.tolist()) if isinstance(value, np.ndarray) else value
 
 
@@ -331,15 +324,15 @@ class SaveSQLite(ld.Node):
 
 
 class SaveAudio(ld.Node):
-    """Records incoming Audio clips or sample arrays to one file per play session.
+    """Records incoming signals or sample arrays to one file per play session.
 
-    Clips supply their own sample rate. Arrays use the sample rate input. The first block
+    Signals supply their own sample rate. Arrays use the sample rate input. The first block
     starts a new recording. A pause or path change saves the completed file. Each row holds
     one frame, with a sample from -1 to 1 per channel.
     """
 
     KIND = "labdag.save_audio"
-    sound = ld.In(AudioType)
+    sound = ld.In(SignalType)
     path = ld.In(ld.Path)
     format = ld.In(ld.Text, "WAV", choices=("WAV", "FLAC", "OGG"))
     sample_rate = ld.In(ld.Number, SAMPLE_RATE)
@@ -354,11 +347,11 @@ class SaveAudio(ld.Node):
             return
         if not self.path:
             raise ValueError("Missing file path.")
-        clip = self.sound
-        sample_rate = clip.sample_rate if isinstance(clip, Audio) else self.sample_rate
-        if not float(sample_rate).is_integer() or sample_rate <= 0:
+        source = Signal.of(self.sound, self.sample_rate)
+        sample_rate = source.sample_rate
+        if not float(sample_rate).is_integer():
             raise ValueError("Sample rate must be a positive whole number.")
-        data = samples(clip)
+        data = source.samples
         if not np.isfinite(data).all():
             raise ValueError("Audio samples must be finite real numbers.")
         if not len(data):

@@ -29,8 +29,13 @@ Color = holder("labdag.color", ld.Color)
 Path = holder("labdag.path", ld.Path, drop_files=("*",))
 
 
-class Note(ld.Node):
-    """Holds a note for the reader of the canvas."""
+class Textfield(ld.Node):
+    """Edit multiline text and send it to connected nodes."""
 
     KIND = "labdag.note"
+    resizable_field = "text"
     text = ld.In(ld.Text, multiline=True)
+    out = ld.Out(ld.Text, like="text")
+
+    def update(self, ports):
+        self.out = self.text

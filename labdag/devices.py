@@ -1,0 +1,69 @@
+"""Device pickers for audio and video nodes."""
+
+import logging
+from collections import Counter
+
+from labdag.graph import In, Node, Text
+
+SYSTEM_DEFAULT = "System default"
+
+
+class Device(In):
+    """Keep the saved device name when the device is offline."""
+
+    def restore(self, value):
+        if not isinstance(value, str):
+            raise ValueError("Expected a device name.")
+        return value
+
+
+class CaptureSource(Node):
+    """Resolve a saved device choice against the current capture devices."""
+
+    device = Device(Text, SYSTEM_DEFAULT, choices=(SYSTEM_DEFAULT,), sort_choices=False)
+
+    def __init__(self, graph):
+        super().__init__(graph)
+        self.refresh_devices()
+
+    def available_devices(self):
+        """Yield a display name and a capture device for each available input."""
+        raise NotImplementedError
+
+    def device_key(self, label, device):
+        """Return the value to save for this choice."""
+        return label
+
+    def refresh_devices(self):
+        try:
+            devices = list(self.available_devices())
+        except (ImportError, OSError) as error:
+            logging.getLogger(__name__).warning("Device discovery failed: %s", error)
+            devices = []
+        names = Counter(name for name, _ in devices)
+        numbered = Counter()
+        choices = {}
+        for name, device in devices:
+            label = name
+            if names[name] > 1 or name == SYSTEM_DEFAULT:
+                numbered[name] += 1
+                label = f"{name} ({numbered[name]})"
+                while label in names:
+                    numbered[name] += 1
+                    label = f"{name} ({numbered[name]})"
+            choices[label] = device
+        labels = {SYSTEM_DEFAULT: SYSTEM_DEFAULT}
+        by_key = {SYSTEM_DEFAULT: None}
+        for label in sorted(choices, key=str.casefold):
+            device = choices[label]
+            key = self.device_key(label, device)
+            labels[key] = label
+            by_key[key] = device
+        self.set_choices("device", labels)
+        return by_key
+
+    def selected_device(self):
+        devices = self.refresh_devices()
+        if self.device not in devices:
+            raise ValueError(f"Device {self.device!r} is unavailable.")
+        return devices[self.device]

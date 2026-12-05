@@ -1,33 +1,47 @@
-"""Live audio from the default microphone."""
+"""Live audio from a selected microphone."""
 
 from math import isfinite
 
-import numpy as np
-
 import labdag as ld
-from labdag.audio import SAMPLE_RATE
+from labdag.devices import CaptureSource
+from labdag.signals import SAMPLE_RATE, Signal, SignalType
 
 MENU = "system"
 
 
-class Microphone(ld.Node):
-    """Sends each block of mono samples as a 1D array at the chosen capture rate."""
+class Microphone(CaptureSource):
+    """Sends each block of mono samples as a signal at the chosen capture rate."""
 
     KIND = "labdag.microphone"
     samples = ld.In(ld.Number, 1024)
     sample_rate = ld.In(ld.Number, SAMPLE_RATE)
-    out = ld.Out(ld.Array)
+    out = ld.Out(SignalType)
     stream = None
+
+    def available_devices(self):
+        import sounddevice as sd
+
+        try:
+            for index, device in enumerate(sd.query_devices()):
+                if not device["max_input_channels"]:
+                    continue
+                name = device["name"]
+                if device["hostapi"] != sd.default.hostapi:
+                    host = sd.query_hostapis(device["hostapi"])
+                    name = f"{name} ({host['name']})"
+                yield name, index
+        except sd.PortAudioError as error:
+            raise OSError(str(error)) from error
 
     def start(self):
         self.touch()
 
     def update(self, ports):
-        settings = self.samples, self.sample_rate
+        settings = self.samples, self.sample_rate, self.device
         if self.stream is not None and self.settings == settings:
             return
         self.stop()
-        samples, rate = settings
+        samples, rate, _ = settings
         if not float(samples).is_integer() or samples <= 0:
             raise ValueError("Samples must be a positive whole number.")
         if not isfinite(rate) or rate <= 0:
@@ -35,7 +49,12 @@ class Microphone(ld.Node):
 
         import sounddevice as sd
 
-        capture = {"samplerate": rate, "channels": 1, "dtype": "float32"}
+        capture = {
+            "device": self.selected_device(),
+            "samplerate": rate,
+            "channels": 1,
+            "dtype": "float32",
+        }
         try:
             sd.check_input_settings(**capture)
         except sd.PortAudioError as error:
@@ -46,7 +65,7 @@ class Microphone(ld.Node):
 
         def publish(block):
             self.report_loss()
-            self.out = block
+            self.out = Signal(block, rate)
 
         def record(data, frames, time, status):
             if not current():
@@ -96,5 +115,6 @@ class Microphone(ld.Node):
         return Chart(bars=False, dots=False)
 
     def draw(self, figure):
-        block = self.sent.get("out")
-        figure.plot([], block if block is not None else np.empty(0))
+        from ..figures import plot_waveform
+
+        plot_waveform(figure, self.sent.get("out"))

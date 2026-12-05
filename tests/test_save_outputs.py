@@ -11,12 +11,12 @@ import pytest
 import soundfile as sf
 from PyQt6.QtGui import QColor, QImage, QPainter
 
-from labdag.audio import Audio
 from labdag.graph import Graph
 from labdag.images import Image
-from labdag.plugins.default.figures import BarPlot, LinePlot, ScatterPlot
+from labdag.plugins.default.figures import BarPlot, Heatmap, Histogram, LinePlot, ScatterPlot
 from labdag.plugins.default.outputs import Email, SaveAudio, SaveImage, SaveRaw, Speaker, Speakers
 from labdag.plugins.default.system import Day, Hour, Moment
+from labdag.signals import Signal
 
 
 @pytest.mark.parametrize("port", [587, 465])
@@ -195,7 +195,7 @@ def test_uploaded_audio_keeps_its_rate_and_channels_in_save_and_playback(tmp_pat
 def test_speaker_renders_slow_audio_in_device_blocks(monkeypatch):
     monkeypatch.setitem(sys.modules, "sounddevice", Mock())
     speaker = Speaker(0, 1)
-    speaker.queue(Audio(np.array([0.0, 1.0]), 1))
+    speaker.queue(Signal(np.array([0.0, 1.0]), 1))
     speaker.queue(np.array([-1], np.float32))
     assert speaker.queued[0][0].shape == (2, 1)
     first = np.empty((48001, 1), np.float32)
@@ -255,6 +255,110 @@ def preview_image(preview):
 
 
 @pytest.mark.parametrize("kind", [LinePlot, BarPlot, ScatterPlot])
+def test_plot_draws_both_series_on_one_scale(app, marks, kind):
+    graph = Graph()
+    plot = graph.add(kind)
+    graph.push(plot, "series")
+    first, second = plot.series
+    first.label, first.y = "Control", np.array([1, 2, np.nan, 2])
+    second.label, second.y = "Trial", np.array([3, 4])
+    plot.axes[0].x = [10, 20, 30, 40]
+    graph.play()
+    graph.flush()
+    assert {"Control", "Trial", "1", "4"} <= marks.keys()
+    image = plot.sent["image"]
+    preview = plot.figure()
+    preview.resize(image.size())
+    plot.draw(preview)
+    assert preview_image(preview) == image
+
+    # Both colors occur below the legend, inside the plot.
+    colors = {image.pixelColor(x, y).name() for y in range(30, 196) for x in range(50, 290)}
+    for item in plot.read_series():
+        assert item.color.name() in colors
+    assert len({item.color.name() for item in plot.read_series()}) == 2
+    graph.pop(plot, "series", 0)
+    marks.clear()
+    graph.flush()
+    assert "Control" not in marks and plot.sent["image"] != image
+    graph.send(plot, "clear", True)
+    graph.flush()
+    assert plot.sent["image"] is None
+    second.y = np.array([5, 6])
+    graph.flush()
+    assert isinstance(plot.sent["image"], Image)
+    graph.pause()
+
+
+def test_histogram_counts_groups_with_shared_edges(app, marks):
+    graph = Graph()
+    plot = graph.add(Histogram)
+    graph.push(plot, "series")
+    first, second = plot.series
+    first.y = np.array([0, 0, 1, np.nan])
+    second.y = np.array([1, 2, np.inf])
+    plot.bins = 2
+    graph.play()
+    graph.flush()
+    axes, groups, *_, edges = plot.data()
+    np.testing.assert_array_equal(edges, [0, 1, 2])
+    np.testing.assert_array_equal(axes[0][1], [0.5, 1.5])
+    np.testing.assert_array_equal(groups[0].values, [2, 1])
+    np.testing.assert_array_equal(groups[1].values, [0, 2])
+    assert {"Y 1", "Y 2"} <= marks.keys()
+    image = plot.sent["image"]
+    preview = plot.figure()
+    preview.resize(image.size())
+    plot.draw(preview)
+    assert preview_image(preview) == image
+    # The positive halves of the second bin share an edge.
+    assert image.pixelColor(200, 165) == groups[0].color
+    assert image.pixelColor(250, 165).name() == groups[1].color.name()
+
+    first.y, second.y = np.array([np.nan]), np.array([7, 7])
+    plot.bins = 1
+    graph.flush()
+    assert plot.data()[1][0].values.tolist() == [2]
+    second.y = np.array([])
+    graph.flush()
+    assert plot.sent["image"] is None
+    graph.pause()
+
+
+def test_heatmap_preserves_rows_columns_scale_and_missing_cells(app, marks):
+    errors = []
+    graph = Graph(failed=errors.append)
+    plot = graph.add(Heatmap)
+    plot.matrix = np.array([[0, 1, 2], [np.nan, 2, 0]])
+    graph.play()
+    graph.flush()
+    image = plot.sent["image"]
+    assert {"0", "2"} <= marks.keys()
+    low, mid, high = (image.pixelColor(x, 60) for x in (30, 140, 235))
+    assert len({color.name() for color in (low, mid, high)}) == 3
+    assert image.pixelColor(140, 160) == high and image.pixelColor(235, 160) == low
+    assert image.pixelColor(30, 160) == app.palette().base().color()
+    preview = plot.figure()
+    preview.resize(image.size())
+    plot.draw(preview)
+    assert preview_image(preview) == image
+    graph.send(plot, "clear", True)
+    graph.flush()
+    assert plot.sent["image"] is None
+    plot.matrix = np.full((1, 2), 7)
+    graph.flush()
+    assert plot.sent["image"].pixelColor(30, 60) == mid
+    plot.matrix = np.full((1, 2), np.inf)
+    graph.flush()
+    assert plot.sent["image"] is None
+    assert not errors
+    plot.matrix = np.arange(3)
+    graph.flush()
+    assert len(errors) == 1 and "two-dimensional" in str(errors[0])
+    graph.pause()
+
+
+@pytest.mark.parametrize("kind", [LinePlot, BarPlot, ScatterPlot])
 def test_plot_exports_aligned_x_axes_before_any_preview_opens(app, tmp_path, marks, kind):
     graph = Graph()
     plot, save = graph.add(kind), graph.add(SaveImage)
@@ -262,7 +366,7 @@ def test_plot_exports_aligned_x_axes_before_any_preview_opens(app, tmp_path, mar
     first, second = plot.axes
     first.label, first.x = "s", [10, 70, 110]
     second.label, second.x = "ID", ["A", "B", "C"]
-    plot.y = np.array([2, 5, 3])
+    plot.series[0].y = np.array([2, 5, 3])
     path = tmp_path / "plot.png"
     save.path = str(path)
     graph.connect(plot, "image", save, "image")
@@ -307,7 +411,7 @@ def test_plot_shares_numeric_x_positions_in_preview_and_output(app, marks, kind)
     first, second = plot.axes
     first.x = [50, 150, 250]
     second.x = ["150.0", "250.0", "350.0"]
-    plot.y = np.array([1, 3, 2])
+    plot.series[0].y = np.array([1, 3, 2])
     preview = plot.figure()
     preview.resize(600, 280)
     preview.grab()

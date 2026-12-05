@@ -1,11 +1,21 @@
 """Table values, named columns, and their preview in the editor."""
 
+import csv
+import re
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
 import numpy as np
 from PyQt6.QtCore import QAbstractTableModel, Qt
 from PyQt6.QtWidgets import QTableView
 
 from labdag.graph import Any, DataType, In, Node, Number, Out, Stack, Text
 from labdag.preview import form
+
+DELIMITERS = {".csv": ",", ".tsv": "\t"}
+SQLITE_SUFFIXES = (".sqlite", ".sqlite3", ".db")
+TABLE_SUFFIXES = (*DELIMITERS, *SQLITE_SUFFIXES)
 
 
 def column(values):
@@ -55,6 +65,44 @@ def distinct_names(names):
                     break
 
 
+def read_columns(header, rows):
+    columns = {name: [] for name in distinct_names(header)}
+    for number, row in enumerate(rows, 2):
+        if len(row) != len(columns):
+            raise ValueError(f"Expected {len(columns)} fields in row {number}, found {len(row)}.")
+        for cells, value in zip(columns.values(), row, strict=True):
+            cells.append(value)
+    return columns
+
+
+PADDED_INTEGER = re.compile(r"^[+-]?0\d", re.MULTILINE)
+
+
+def csv_column(cells):
+    """Read numeric columns while preserving identifiers such as 007."""
+    stripped = [cell.strip() for cell in cells]
+    if not any(stripped) or PADDED_INTEGER.search("\n".join(stripped)):
+        return cells
+    if "" in stripped:
+        stripped = [cell or np.nan for cell in stripped]
+    else:
+        try:
+            return np.asarray(list(map(int, stripped)))
+        except ValueError:
+            pass
+    try:
+        return np.asarray(stripped, dtype=float)
+    except ValueError:
+        return cells
+
+
+def sql_identifier(name):
+    """Quote a SQLite table or column name."""
+    if not name:
+        raise ValueError("Enter a SQLite table or column name.")
+    return '"' + name.replace('"', '""') + '"'
+
+
 class Table:
     """Named NumPy columns of equal length. Index by column name, row number, or slice."""
 
@@ -92,6 +140,36 @@ class Table:
 
     def __str__(self):
         return f"{len(self)} rows, {len(self.columns)} columns"
+
+
+def read_relation(db, name):
+    result = db.execute(f"SELECT * FROM {sql_identifier(name)}")
+    return Table(read_columns([field[0] for field in result.description], result))
+
+
+def read_table_file(path, *, read_sqlite=None):
+    """Read a table. A SQLite reader can choose a relation from the open database."""
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if suffix in DELIMITERS:
+        with path.open(encoding="utf-8-sig", newline="") as file:
+            reader = csv.reader(file, delimiter=DELIMITERS[suffix], strict=True)
+            columns = read_columns(next(reader, []), reader)
+        return Table({name: csv_column(cells) for name, cells in columns.items()})
+    if suffix not in SQLITE_SUFFIXES:
+        raise ValueError("Choose a CSV, TSV, or SQLite file.")
+    uri = path.resolve().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        names = tuple(
+            name
+            for (name,) in db.execute(
+                "SELECT name FROM sqlite_schema WHERE type IN ('table', 'view') "
+                "AND name NOT GLOB 'sqlite_*' ORDER BY name COLLATE NOCASE"
+            )
+        )
+        if not names:
+            raise ValueError("The file has no tables or views.")
+        return read_sqlite(db, names) if read_sqlite else read_relation(db, names[0])
 
 
 class Cells(QAbstractTableModel):
@@ -136,7 +214,13 @@ def table_view():
     return view, view.model().show
 
 
-TableType = Table.wire_type = DataType("Table", color="#4db6ac", preview=table_view)
+TableType = Table.wire_type = DataType(
+    "Table",
+    color="#4db6ac",
+    load_file=read_table_file,
+    file_filter=f"Table files ({' '.join('*' + ext for ext in TABLE_SUFFIXES)});;All files (*)",
+    preview=table_view,
+)
 
 
 class TablePreview:

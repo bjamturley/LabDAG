@@ -1,11 +1,12 @@
-"""Sources of values: counts, waves, and chance."""
+"""Sources of values: counts, times, waves, and chance."""
 
 import random
+import time
 
 import numpy as np
 
 import labdag as ld
-from labdag.audio import SAMPLE_RATE
+from labdag.signals import SAMPLE_RATE, Signal, SignalType
 
 from .events import SECONDS, Ticker
 
@@ -54,10 +55,37 @@ class Timer(Ticker, ld.Node):
             self.out = self.current
 
 
+class Stopwatch(ld.Node):
+    """Sends the time since play at each trigger, and the time since the trigger before it.
+
+    The first trigger measures its interval from play. Reset starts both counts from zero.
+    """
+
+    KIND = "labdag.stopwatch"
+    trigger = ld.In(ld.Trigger, place="header")
+    reset = ld.In(ld.Trigger)
+    unit = ld.In(ld.Text, "seconds", choices=tuple(SECONDS))
+    elapsed = ld.Out(ld.Number)
+    interval = ld.Out(ld.Number)
+
+    def start(self):
+        self.began = self.lap = time.perf_counter()
+
+    def update(self, ports):
+        # The performance counter resolves microseconds on every platform.
+        now = time.perf_counter()
+        if "reset" in ports:
+            self.began = self.lap = now
+        if "trigger" in ports:
+            scale = SECONDS[self.unit]
+            self.elapsed, self.interval = (now - self.began) / scale, (now - self.lap) / scale
+            self.lap = now
+
+
 class Waveform(ld.Node):
     """Sends a wave of `frequency` hertz that lasts `duration` seconds.
 
-    `phase` shifts the wave by degrees. `resolution` counts the samples in a second.
+    `phase` shifts the wave by degrees. `sample_rate` counts the samples in a second.
     """
 
     KIND = "labdag.waveform"
@@ -65,24 +93,32 @@ class Waveform(ld.Node):
     frequency = ld.In(ld.Number, 440.0)
     phase = ld.In(ld.Number)
     duration = ld.In(ld.Number, 1.0)
-    resolution = ld.In(ld.Number, float(SAMPLE_RATE))
-    out = ld.Out(ld.Array)
+    sample_rate = ld.In(ld.Number, float(SAMPLE_RATE))
+    out = ld.Out(SignalType)
 
     def update(self, ports):
-        seconds = np.arange(int(self.duration * self.resolution)) / self.resolution
+        seconds = np.arange(int(self.duration * self.sample_rate)) / self.sample_rate
         cycles = self.frequency * seconds + self.phase / 360
-        self.out = SHAPES[self.shape](cycles).astype(np.float32)
+        self.out = Signal(SHAPES[self.shape](cycles), self.sample_rate)
 
 
 class Random(ld.Node):
-    """Sends a random number from `low` to `high` when triggered."""
+    """Sends a random number from `low` to `high` on each trigger.
+
+    Set `seed` to repeat a sequence. Clear it to start a fresh random sequence.
+    """
 
     KIND = "labdag.random"
     low = ld.In(ld.Number)
     high = ld.In(ld.Number, 1.0)
+    seed = ld.In(ld.Number, None)
     trigger = ld.In(ld.Trigger, place="header")
     out = ld.Out(ld.Number)
+    rng = None
 
     def update(self, ports):
+        if self.rng is None or "seed" in ports:
+            seed = self.seed
+            self.rng = random.Random(seed.item() if isinstance(seed, np.generic) else seed)
         if "trigger" in ports:
-            self.out = random.uniform(self.low, self.high)
+            self.out = self.rng.uniform(self.low, self.high)

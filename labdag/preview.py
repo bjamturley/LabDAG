@@ -1,7 +1,10 @@
-"""Value formatting and figure sizes for node previews."""
+"""Value formatting, the record view, and figure sizes for node previews."""
 
 import numpy as np
 from PyQt6.QtCore import QSize
+from PyQt6.QtWidgets import QHeaderView, QTreeWidget, QTreeWidgetItem
+
+from labdag.graph import Record
 
 FIGURE = QSize(320, 220)
 SMALLEST = QSize(160, 100)
@@ -10,11 +13,30 @@ SMALLEST = QSize(160, 100)
 PREVIEWS = {}
 
 
+def item_text(item) -> str:
+    """Formats a value that a list or a record holds.
+
+    A value with a wire type takes parentheses if its text has a comma.
+    """
+    if isinstance(item, float | np.floating):
+        return f"{item:.3g}"
+    text = form(item)
+    typed = hasattr(type(item), "wire_type")
+    return f"({text})" if typed and "," in text else text
+
+
+def joined(items, count, text) -> str:
+    """Joins the text of each item. Of more than six items, it keeps the first and last three."""
+    if count > 6:
+        return ", ".join([*map(text, items[:3]), "…", *map(text, items[-3:])])
+    return ", ".join(map(text, items))
+
+
 def form(value) -> str:
     """Format a value for display in a field, table, or chart.
 
-    A value of a class reads as its `str`. In a list, such a value with a wire type takes
-    parentheses if its text has a comma.
+    A value of a class reads as its `str`. A list reads as `[1, 2]` and a record as
+    `{name: 1}`.
     """
     if value is None:
         return ""
@@ -22,21 +44,70 @@ def form(value) -> str:
         return str(value).upper()
     if isinstance(value, float):
         return f"{value:g}"
+    if isinstance(value, dict):
+        fields = list(value.items())
+        return "{" + joined(fields, len(fields), lambda f: f"{f[0]}: {item_text(f[1])}") + "}"
     if isinstance(value, np.ndarray):
-        items, count = value.flat, value.size
-    elif isinstance(value, list):
-        items, count = value, len(value)
-    else:
-        return str(value)
+        return "[" + joined(value.flat, value.size, item_text) + "]"
+    if isinstance(value, list):
+        return "[" + joined(value, len(value), item_text) + "]"
+    return str(value)
 
-    if count > 6:
-        items = (*items[:3], "…", *items[-3:])
-    parts = []
-    for item in items:
-        if isinstance(item, float | np.floating):
-            parts.append(f"{item:.3g}")
-        else:
-            text = form(item)
-            typed = hasattr(type(item), "wire_type")
-            parts.append(f"({text})" if typed and "," in text else text)
-    return "[" + ", ".join(parts) + "]"
+
+def holds_parts(value) -> bool:
+    """Tells a record or a list that has a part to show."""
+    return isinstance(value, dict | list) and bool(value)
+
+
+class RecordView(QTreeWidget):
+    """A tree of the fields of a record, each beside its value.
+
+    A field that holds a record or a list opens to show its parts. A list numbers its items
+    from zero. The rows that are open stay open as new records arrive.
+    """
+
+    def __init__(self):
+        super().__init__(columnCount=2)
+        self.setHeaderLabels(["Field", "Value"])
+        self.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.setAlternatingRowColors(True)
+        self.setUniformRowHeights(True)
+        self.record = None
+        self.itemExpanded.connect(lambda: self.display(self.record))
+
+    def display(self, record):
+        self.record = record
+        fields = record or {}
+        self.setRootIsDecorated(any(map(holds_parts, fields.values())))
+        self.fill(self.invisibleRootItem(), fields)
+
+    def fill(self, item, value):
+        """Gives an item one row for each part of its value, and keeps the rows it has.
+
+        A closed row receives its rows when it opens.
+        """
+        parts = list(value.items() if isinstance(value, dict) else enumerate(value))
+        for row in reversed(range(len(parts), item.childCount())):
+            item.removeChild(item.child(row))
+        policy = QTreeWidgetItem.ChildIndicatorPolicy
+        for row, (name, part) in enumerate(parts):
+            child = item.child(row) or QTreeWidgetItem(item)
+            child.setText(0, str(name))
+            child.setText(1, form(part))
+            nested = holds_parts(part)
+            child.setChildIndicatorPolicy(
+                policy.ShowIndicator if nested else policy.DontShowIndicator
+            )
+            if not nested:
+                child.takeChildren()
+            elif child.isExpanded():
+                self.fill(child, part)
+
+
+def record_preview():
+    """Builds a view of a record, and returns it with the function that shows a record in it."""
+    view = RecordView()
+    return view, view.display
+
+
+PREVIEWS[Record] = record_preview

@@ -200,7 +200,11 @@ def bool_editor(send):
 
 def choice_editor(port, send):
     box = QComboBox()
-    box.textActivated.connect(send)
+
+    def activate(label):
+        send(box.currentData() if isinstance(port.choices, dict) else label)
+
+    box.textActivated.connect(activate)
     choices = ()
 
     def show(value):
@@ -208,8 +212,14 @@ def choice_editor(port, send):
         if choices != port.choices:
             choices = port.choices
             box.clear()
-            box.addItems(sorted(choices, key=str.casefold) if port.sort_choices else choices)
-        index = box.findText(value)
+            items = (
+                choices.items() if isinstance(choices, dict) else ((key, key) for key in choices)
+            )
+            if port.sort_choices:
+                items = sorted(items, key=lambda item: item[1].casefold())
+            for key, label in items:
+                box.addItem(label, key)
+        index = box.findData(value)
         if index < 0:
             box.setPlaceholderText(f"{value} (unavailable)")
         box.setCurrentIndex(index)

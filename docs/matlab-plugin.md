@@ -14,6 +14,8 @@ end
 
 Drop the file, connect `Array.out` to the first argument, and add a second result row. Wire the results to two columns on Save CSV. Label them `peak` and `sample`. For the block `[-2, 5, -7, 4]`, one trigger produces one CSV row with peak `7` and sample `3`. MATLAB counts samples from one. [Save CSV](../labdag/plugins/default/outputs.py)
 
+For local peaks, connect the same array to `Peaks.signal` under **Functions → Signals**. For this block, `heights` sends `[7]` and `indices` sends `[2]`. LabDAG counts samples from zero. `Level.peak` gives the largest absolute amplitude anywhere in the block, including either endpoint.
+
 ## Local setup
 
 Choose a Python version that both LabDAG and your MATLAB release support. Run `uv sync` in the project, then install the matching MATLAB Engine for Python into that environment. For example, in PowerShell, replace the path below with your local MATLAB installation folder. Use `--no-sync` to keep that release-specific package when you launch LabDAG. [MathWorks installation guide](https://www.mathworks.com/help/matlab/matlab_external/install-the-matlab-engine-for-python.html)
@@ -47,6 +49,7 @@ Pause or removal invalidates pending results. The worker requests cancellation a
 | Number | A Python float supplies a double. A Python integer must fit in int64. A NumPy numeric scalar retains its supported dtype. | A real scalar supplies a Number. Integer values retain their precision. |
 | Bool | Logical scalar | Bool |
 | Text | Character vector | A character vector or string scalar supplies Text. |
+| Signal | The samples as a single-precision array | An array result stays an Array. |
 | Array | Dense logical, integer, single, double, or complex floating-point array | A NumPy array owns its data and preserves the dimensions MATLAB reports. A complex scalar supplies a 1 × 1 Array. |
 
 A one-dimensional array supplies an N × 1 sample column. Pass an explicit 1 × N array for a row. A zero-dimensional array supplies a scalar. To use a MATLAB struct or table, expose the fields you need as separate function outputs. [MathWorks data conversions](https://www.mathworks.com/help/matlab/matlab_external/pass-data-between-matlab-and-python-from-python.html)

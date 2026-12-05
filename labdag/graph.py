@@ -118,6 +118,18 @@ def color_text(text: str) -> str:
     return "#" + digits
 
 
+def read_json(path):
+    with open(path, "rb") as file:
+        return json.load(file)
+
+
+def read_record(path):
+    value = read_json(path)
+    if not isinstance(value, dict):
+        raise ValueError("A record requires a JSON object with named fields.")
+    return value
+
+
 # Agrees with every type.
 Any = DataType("Any")
 # Takes Path. A type of that name stands for the one defined below.
@@ -132,6 +144,14 @@ Path = DataType("Path", "", "#a1887f", parse=str, takes=(Text,))
 Array = DataType("Array", color="#b07ce8")
 # A Python list of values of any type.
 List = DataType("List", color="#c9b037", takes=(Array,))
+# A Python dict of named values.
+Record = DataType(
+    "Record",
+    color="#a2b84e",
+    encode=dict,
+    load_file=read_record,
+    file_filter="JSON objects (*.json);;All files (*)",
+)
 # A color as text of the form #rrggbb.
 Color = DataType("Color", "#000000", "#d98cb3", parse=color_text)
 # An input of this type updates its node when a value it receives turns true. Each value from an
@@ -146,6 +166,7 @@ VALUE_TYPES = {
     str: Text,
     np.ndarray: Array,
     list: List,
+    dict: Record,
 }
 
 
@@ -162,7 +183,8 @@ class In:
 
     Assigning to it on a node delivers the value to it. An omitted default uses the type's
     default. An explicit None starts the input empty. An input with choices takes one of those
-    values. An input `beside` another shares that input's row in the editor and takes values by
+    values. A choice dictionary maps each stored value to its display label. An input `beside`
+    another shares that input's row in the editor and takes values by
     hand only. Set persist=False for a selection that belongs to the current run.
     Set masked=True to hide the characters in a text field, or multiline=True for a field of
     several lines.
@@ -180,7 +202,7 @@ class In:
         self,
         type: DataType,
         default: object = ...,
-        choices: tuple = (),
+        choices: tuple | dict[str, str] = (),
         beside: str | None = None,
         *,
         persist: bool = True,
@@ -235,6 +257,10 @@ class In:
         """Returns the value to store for this input. Raises ValueError to refuse the value."""
         self.check(value)
         return value
+
+    def read_file(self, node, path):
+        """Read the selected file. An input can use its node's settings to select the data."""
+        return self.type.load_file(path)
 
     def restore(self, value):
         """Reads the saved value of this input."""
@@ -439,7 +465,7 @@ class Node:
         """Sends a value from the output of a name. `kind` names its type on an Any output."""
         self.graph.emit(self, port, value, kind)
 
-    def set_choices(self, port: str, choices: tuple, value: object = ...):
+    def set_choices(self, port: str, choices: tuple | dict[str, str], value: object = ...):
         """Gives a dropdown its choices. Given a value, the input takes it without an update."""
         changed = self.inputs[port].choices != choices
         self.inputs[port].choices = choices
@@ -880,12 +906,13 @@ class Graph:
 
     def set_file(self, node: Node, port: str, path: str):
         """Selects a file for an unwired input. An empty path clears the selection."""
-        kind = node.inputs[port].type
+        descriptor = node.inputs[port]
+        kind = descriptor.type
         label = f"{type(node).__name__}.{port}"
         if kind.load_file is None or self.sources(node, port):
             raise ValueError(f"{label} accepts files only as an unwired file input.")
         try:
-            value = kind.load_file(path) if path else node.inputs[port].default
+            value = descriptor.read_file(node, path) if path else descriptor.default
         except Exception as error:
             raise ValueError(f"{label}: Cannot open {path}: {error}") from error
         if kind.is_union:

@@ -10,6 +10,60 @@ from labdag.plugins.default import graphics, objects
 from labdag.video import ImageBuffer, Video, VideoType
 
 
+def test_crop_clips_a_box_to_the_frame_and_clears_an_empty_crop():
+    graph = Graph()
+    node = graph.add(graphics.Crop)
+    frame = Image.from_array(np.arange(60, dtype=np.uint8).reshape(3, 5, 4))
+    graph.play()
+    node.value = frame
+    graph.flush()
+    assert node.sent["out"] is frame
+    node.box = Box((Point(3.2, 1), Point(-2, 3.5)))
+    graph.flush()
+    np.testing.assert_array_equal(pixels(node.sent["out"]), pixels(frame)[1:, :4])
+    node.value = Video(None, frame, 1.5)
+    node.box = Box((Point(5, 1), Point(7, 3)))
+    graph.flush()
+    assert node.sent["out"] is None
+    node.box = Box((Point(4, 2), Point(5, 3)))
+    graph.flush()
+    result = node.sent["out"]
+    assert result.position == 1.5
+    np.testing.assert_array_equal(pixels(result.image), pixels(frame)[2:, 4:])
+    graph.pause()
+
+
+def test_difference_compares_rgb_to_a_reference_and_keeps_video_position(tmp_path):
+    errors = []
+    graph = Graph(failed=errors.append)
+    node = graph.add(graphics.Difference)
+    original = np.array([[[0, 200, 40, 128], [255, 3, 16, 255]]], np.uint8)
+    frame = Image.from_array(original)
+    reference = Image.from_array(np.array([[[255, 3, 40, 255], [255, 3, 16, 0]]], np.uint8))
+    path = tmp_path / "reference.png"
+    assert reference.save(str(path))
+    graph.set_file(node, "reference", str(path))
+    node.value = frame
+    graph.play()
+    graph.flush()
+    expected = [[[255, 197, 0, 128], [0, 0, 0, 255]]]
+    np.testing.assert_array_equal(pixels(node.sent["out"]), expected)
+    np.testing.assert_array_equal(pixels(frame), original)
+    node.value = Video(tmp_path / "clip.mp4", frame, 2.5)
+    node.reference = None
+    graph.flush()
+    assert node.sent["out"] is None
+    node.reference = Image.from_array(np.zeros((2, 1), np.uint8))
+    graph.flush()
+    assert errors == ["Difference: The frame and reference must have the same dimensions."]
+    node.reference = reference
+    graph.flush()
+    result = node.sent["out"]
+    assert (result.path, result.position) == (node.value.path, 2.5)
+    np.testing.assert_array_equal(pixels(result.image), expected)
+    graph.pause()
+
+
 def test_dimensions_follow_the_current_frame(app):
     graph = Graph()
     node = graph.add(graphics.Dimensions)

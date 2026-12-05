@@ -14,9 +14,9 @@ from PyQt6.QtSerialPort import QSerialPort
 
 import labdag as ld
 from labdag import loader
-from labdag.audio import Audio as AudioValue
 from labdag.graph import Graph
 from labdag.loader import load
+from labdag.signals import Signal as SignalValue
 
 PLUGINS = load()
 NODES = {cls.__name__: cls for classes in PLUGINS.values() for cls in classes}
@@ -43,16 +43,17 @@ def test_loader_finds_components_in_menu_order():
         if name != "MNE"
     }
     assert list(found.items()) == [
-        ("values", ["Bool", "Color", "Note", "Number", "Path", "Text"]),
+        ("values", ["Bool", "Color", "Number", "Path", "Text", "Textfield"]),
         (
             "objects",
             [
                 "Array",
-                "Audio",
                 "Bundle",
                 "Image",
                 "ImageBuffer",
                 "List",
+                "Record",
+                "Signal",
                 "Table",
                 "Video",
             ],
@@ -61,7 +62,7 @@ def test_loader_finds_components_in_menu_order():
             "geometry",
             ["Box", "Cube", "Ellipse", "Line", "Mesh", "Point", "Point3D", "Shape", "Sphere"],
         ),
-        ("generators", ["Random", "Timer", "Waveform"]),
+        ("generators", ["Random", "Stopwatch", "Timer", "Waveform"]),
         (
             "functions",
             [
@@ -91,14 +92,28 @@ def test_loader_finds_components_in_menu_order():
                 "Sum",
             ],
         ),
-        ("functions.audio", ["FrequencyFilter", "Gain", "Mix", "Resample"]),
         (
             "functions.geometry",
             ["Center", "Contains", "Distance", "Grow", "Intersects", "Project", "Shrink"],
         ),
         (
             "functions.graphics",
-            ["Dimensions", "Flip", "Grayscale", "Invert", "Mask", "Overlay", "Resize", "Rotate"],
+            [
+                "Crop",
+                "Difference",
+                "Dimensions",
+                "Flip",
+                "Grayscale",
+                "Invert",
+                "Mask",
+                "Overlay",
+                "Resize",
+                "Rotate",
+            ],
+        ),
+        (
+            "functions.signals",
+            ["FrequencyFilter", "Gain", "Level", "Mix", "Peaks", "Resample", "Spectrum"],
         ),
         (
             "functions.stats",
@@ -124,6 +139,8 @@ def test_loader_finds_components_in_menu_order():
                 "WilcoxonSignedRank",
             ],
         ),
+        ("functions.table", ["Column", "Filter", "Sort", "Transpose"]),
+        ("functions.text", ["Format", "Match", "ParseJSON", "Split"]),
         ("logic", ["AND", "IF", "NAND", "NOR", "NOT", "OR", "XNOR", "XOR"]),
         ("events", ["Button", "Clock", "Delay", "Scheduler"]),
         (
@@ -140,19 +157,7 @@ def test_loader_finds_components_in_menu_order():
             ],
         ),
         ("networking", ["HTTP", "TCP", "UDP", "Webhook"]),
-        (
-            "table",
-            [
-                "Column",
-                "Filter",
-                "LoadCSV",
-                "LoadJSON",
-                "LoadSQLite",
-                "Sort",
-                "Transpose",
-            ],
-        ),
-        ("figures", ["BarPlot", "LinePlot", "ScatterPlot"]),
+        ("figures", ["BarPlot", "Heatmap", "Histogram", "LinePlot", "ScatterPlot"]),
         (
             "outputs",
             [
@@ -291,7 +296,7 @@ def test_type_reports_each_input_type_as_text():
     path.value = "sample"
     graph.flush()
     assert kind.sent["out"] == "Path"
-    for value, expected in [("sample", "Text"), (False, "Bool"), (0, "Number"), ({}, "dict")]:
+    for value, expected in [("sample", "Text"), (False, "Bool"), (0, "Number"), ({}, "Record")]:
         merge.items[1].value = value
         graph.flush()
         assert kind.sent["out"] == expected
@@ -337,18 +342,18 @@ def test_type_check_reads_values_from_any_outputs():
     assert check.sent["out"] is False
 
 
-def test_convert_extracts_audio_samples():
+def test_convert_extracts_signal_samples():
     graph = playing()
-    audio, convert = (graph.add(NODES[name]) for name in ("Audio", "Convert"))
-    graph.connect(audio, "out", convert, "value")
+    signal, convert = (graph.add(NODES[name]) for name in ("Signal", "Convert"))
+    graph.connect(signal, "out", convert, "value")
     convert.to = "Array"
     samples = np.array([[1, 0.25], [-1, -0.25]], dtype=np.float32)
-    audio.value = AudioValue(samples, 22050)
+    signal.value = SignalValue(samples, 22050)
     graph.flush()
     np.testing.assert_array_equal(convert.sent["out"], samples, strict=True)
 
 
-def test_audio_plays_each_incoming_array(monkeypatch):
+def test_speakers_play_each_incoming_signal(monkeypatch):
     heard, errors = [], []
 
     class Speaker:
@@ -374,8 +379,8 @@ def test_audio_plays_each_incoming_array(monkeypatch):
     tone.frequency = 200.0
     tone.frequency = 200.0
     graph.flush()
-    assert [sound.shape for sound in heard] == [(48000,)] * 3 and errors == []
-    np.testing.assert_array_equal(heard[1], heard[2])
+    assert [sound.samples.shape for sound in heard] == [(48000,)] * 3 and errors == []
+    np.testing.assert_array_equal(heard[1].samples, heard[2].samples)
     graph.pause()
 
 
@@ -400,6 +405,7 @@ def test_audio_plays_each_incoming_array(monkeypatch):
         ("NOT", {}, True),
         ("Number", {"value": 3.5}, 3.5),
         ("Text", {"value": "hello"}, "hello"),
+        ("Textfield", {"text": "first\nsecond"}, "first\nsecond"),
         ("Bool", {"value": True}, True),
         ("Path", {"value": "data.csv"}, "data.csv"),
         ("Convert", {"value": True}, 1.0),
@@ -435,9 +441,9 @@ def test_waveform_sends_its_shape_when_its_inputs_change():
     wave, sink = graph.add(NODES["Waveform"]), graph.add(Sink)
     graph.connect(wave, "out", sink, "value")
     graph.flush()
-    assert sink.value.shape == (48000,)
+    assert sink.value.samples.shape == (48000,) and sink.value.sample_rate == 48000
     graph.send(wave, "frequency", 2.0)
-    graph.send(wave, "resolution", 8.0)
+    graph.send(wave, "sample_rate", 8.0)
     for shape, expected in (
         ("Sine", [0, 1, 0, -1]),
         ("Triangle", [0, 1, 0, -1]),
@@ -446,11 +452,11 @@ def test_waveform_sends_its_shape_when_its_inputs_change():
     ):
         graph.send(wave, "shape", shape)
         graph.flush()
-        assert sink.value.shape == (8,)
-        np.testing.assert_allclose(sink.value[:4], expected, atol=1e-6)
+        assert sink.value.samples.shape == (8,) and sink.value.sample_rate == 8
+        np.testing.assert_allclose(sink.value.samples[:4], expected, atol=1e-6)
     graph.send(wave, "phase", 90.0)
     graph.flush()
-    np.testing.assert_allclose(sink.value[:4], [-0.5, 0, 0.5, -1], atol=1e-6)
+    np.testing.assert_allclose(sink.value.samples[:4], [-0.5, 0, 0.5, -1], atol=1e-6)
 
 
 def test_if_reports_values_without_an_order():
@@ -623,7 +629,7 @@ def test_plot_stays_empty_from_its_clear_trigger_to_the_next_value():
     graph = playing()
     plot = graph.add(NODES["ScatterPlot"])
     plot.axes[0].x = [1, 2]
-    graph.send(plot, "y", np.array([3.0, 4.0]))
+    graph.send(plot, "series.0.y", np.array([3.0, 4.0]))
     graph.flush()
     assert not plot.sent["image"].isNull()
     graph.send(plot, "clear", True)
@@ -633,14 +639,13 @@ def test_plot_stays_empty_from_its_clear_trigger_to_the_next_value():
     graph.flush()
     figure = Mock()
     plot.draw(figure)
-    axes, y = figure.plot.call_args.args
-    assert axes == [] and y.size == 0 and plot.sent["image"] is None
-    graph.send(plot, "y", np.array([5.0, 6.0]))
+    assert figure.plot.call_args.args == () and plot.sent["image"] is None
+    graph.send(plot, "series.0.y", np.array([5.0, 6.0]))
     graph.flush()
     plot.draw(figure)
-    axes, y = figure.plot.call_args.args
+    axes, series, *_ = figure.plot.call_args.args
     assert axes == [("Time", [1, 2])] and not plot.sent["image"].isNull()
-    np.testing.assert_array_equal(y, [5.0, 6.0])
+    np.testing.assert_array_equal(series[0].values, [5.0, 6.0])
 
 
 def test_mod_requires_a_divisor():
@@ -681,6 +686,79 @@ def test_operation_combines_its_values_in_order():
     node.numbers[0].value = np.array([1.0, 2.0, 3.0])
     graph.flush()
     assert errors[1:] == ["Operation: The arrays differ in length."]
+
+
+@pytest.mark.parametrize(
+    ("operation", "value", "expected"), [("Abs", -3.0, 3.0), ("log", np.e, 1.0)]
+)
+def test_unary_operation_uses_only_the_first_row(operation, value, expected):
+    graph = playing()
+    node, history = graph.add(NODES["Operation"]), graph.add(NODES["List"])
+    graph.connect(node, "out", history, "append")
+    first, second = node.numbers
+    node.operation = operation
+    first.value = value
+    graph.flush()
+    assert history.items == pytest.approx([expected])
+    second.value = 2.0
+    graph.flush()
+    assert len(history.items) == 1
+    first.value = np.full((2, 3), value)
+    graph.flush()
+    np.testing.assert_allclose(node.sent["out"], np.full((2, 3), expected))
+    node.operation = "+"
+    graph.flush()
+    np.testing.assert_allclose(node.sent["out"], np.full((2, 3), value + 2))
+
+
+@pytest.mark.parametrize("dtype", [np.int8, np.int16, np.int32, np.int64])
+def test_operation_abs_preserves_integer_magnitudes(dtype):
+    graph = playing()
+    node = graph.add(NODES["Operation"])
+    node.operation = "Abs"
+    limits = np.iinfo(dtype)
+    node.numbers[0].value = np.array([limits.min, -1, 0, limits.max], dtype=dtype)
+    graph.flush()
+    assert node.sent["out"].tolist() == [-limits.min, 1, 0, limits.max]
+    node.numbers[0].value = dtype(limits.min)
+    graph.flush()
+    assert int(node.sent["out"]) == -limits.min
+
+
+def test_operation_median_uses_one_array_or_multiple_rows():
+    graph = playing()
+    node = graph.add(NODES["Operation"])
+    first, second = node.numbers
+    node.operation = "median"
+    first.value = np.array([])
+    graph.flush()
+    assert "out" not in node.sent
+    first.value = np.array([[1, 9], [3, 2]])
+    graph.flush()
+    assert node.sent["out"] == 2.5
+    second.value = 5.0
+    graph.flush()
+    np.testing.assert_array_equal(node.sent["out"], [[3, 7], [4, 3.5]])
+    graph.push(node, "numbers")
+    node.numbers[2].value = np.array([3, 2])
+    graph.flush()
+    np.testing.assert_array_equal(node.sent["out"], [[3, 5], [3, 2]])
+    first.value, node.numbers[2].value = 1.0, 9.0
+    graph.flush()
+    assert node.sent["out"] == 5.0
+
+
+def test_operation_median_waits_for_a_wired_row():
+    graph = playing()
+    node, source = graph.add(NODES["Operation"]), graph.add(NODES["Get"])
+    graph.connect(source, "out", node, "numbers.1.value")
+    node.operation = "median"
+    node.numbers[0].value = np.array([2, 6])
+    graph.flush()
+    assert "out" not in node.sent
+    source.array = [4.0]
+    graph.flush()
+    np.testing.assert_array_equal(node.sent["out"], [3, 5])
 
 
 def test_round_takes_a_number_or_an_array():
@@ -970,6 +1048,33 @@ def test_random_sends_a_number_in_its_range_when_triggered():
     assert len(drawn) > 1 and all(5.0 <= number <= 6.0 for number in drawn)
 
 
+def test_random_nodes_repeat_the_seeded_sequence_independently():
+    graph = playing()
+    original = graph.add(NODES["Random"])
+    original.seed = 0
+    graph.flush()
+    (copy,) = graph.load(graph.dump([original]), [NODES["Random"]])
+    button = graph.add(NODES["Button"])
+    for node in (original, copy):
+        graph.connect(button, "out", node, "trigger")
+    graph.flush()
+    assert original.sent == copy.sent == {}
+
+    draws = []
+    for _ in range(3):
+        press(graph, button)
+        assert original.sent["out"] == copy.sent["out"]
+        draws.append(original.sent["out"])
+    assert len(set(draws)) == 3
+
+    original.seed = np.int64(0)
+    graph.flush()
+    assert original.sent["out"] == draws[-1]
+    press(graph, button)
+    assert original.sent["out"] == draws[0]
+    assert copy.sent["out"] != draws[0]
+
+
 def test_save_csv_writes_one_row_per_bundle_delivery(tmp_path):
     graph = playing()
     button, number, date, tone, bundle, table = (
@@ -1000,7 +1105,7 @@ def test_save_csv_writes_one_row_per_bundle_delivery(tmp_path):
     graph.pause()
     with open(tmp_path / "log.csv", newline="") as file:
         header, first, second = csv.reader(file)
-    assert header == ["map", "Date", "Array"]
+    assert header == ["map", "Date", "Signal"]
     assert first[:2] == ["101.5", "03.02.2001"] and second[:2] == ["99.0", "03.02.2001"]
     np.testing.assert_allclose(json.loads(first[2]), [0, 1, 0, -1], atol=1e-6)
 
@@ -1324,6 +1429,38 @@ def test_clock_fires_at_its_interval_while_enabled():
     time.sleep(0.3)
     graph.flush()
     assert sink.fired == fired
+    graph.pause()
+
+
+def test_stopwatch_measures_from_play_from_reset_and_from_the_trigger_before(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr(time, "perf_counter", lambda: now)
+    graph = playing()
+    watch = graph.add(NODES["Stopwatch"])
+
+    def fire(port, at):
+        nonlocal now
+        now = at
+        graph.send(watch, port, True)
+        graph.send(watch, port, False)
+        graph.flush()
+
+    graph.flush()
+    assert not watch.sent
+    fire("trigger", 101.5)
+    assert watch.sent == {"elapsed": 1.5, "interval": 1.5}
+    fire("trigger", 102.0)
+    assert watch.sent == {"elapsed": 2.0, "interval": 0.5}
+    fire("reset", 110.0)
+    assert watch.sent == {"elapsed": 2.0, "interval": 0.5}
+    watch.unit = "milliseconds"
+    fire("trigger", 110.25)
+    assert watch.sent == pytest.approx({"elapsed": 250, "interval": 250})
+    graph.pause()
+    now = 500.0
+    graph.play()
+    fire("trigger", 501.0)
+    assert watch.sent == pytest.approx({"elapsed": 1000, "interval": 1000})
     graph.pause()
 
 

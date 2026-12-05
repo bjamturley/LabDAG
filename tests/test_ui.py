@@ -42,26 +42,36 @@ from PyQt6.QtWidgets import (
 )
 
 import labdag as ld
-from labdag.audio import SAMPLE_RATE, AudioType
 from labdag.images import ImageView
 from labdag.plugins.basler import BaslerCamera
 from labdag.plugins.default import figures
-from labdag.plugins.default.audio import Gain
-from labdag.plugins.default.data import Filter, LoadCSV, LoadSQLite, Sort
 from labdag.plugins.default.events import Button, Delay, Scheduler
 from labdag.plugins.default.figures import Chart
 from labdag.plugins.default.functions import Convert, Operation, Round
 from labdag.plugins.default.functions.arrays import Get, Iterator
 from labdag.plugins.default.functions.geometry import Grow, Shrink
+from labdag.plugins.default.functions.table import Filter, Sort
 from labdag.plugins.default.geometry import Box, Ellipse, Line, Point, Shape
 from labdag.plugins.default.graphics import Invert, Overlay, Resize
-from labdag.plugins.default.objects import Array, Bundle, Image, ImageBuffer, List, Table, Video
+from labdag.plugins.default.objects import (
+    Array,
+    Bundle,
+    Image,
+    ImageBuffer,
+    List,
+    Record,
+    Table,
+    Video,
+)
 from labdag.plugins.default.outputs import Email, Notification, SaveVideo, Speakers
+from labdag.plugins.default.signals import Gain
 from labdag.plugins.default.system import Date, Datetime, Time
 from labdag.plugins.default.system.camera import Camera
 from labdag.plugins.default.system.recording import Microphone
-from labdag.plugins.default.values import Bool
+from labdag.plugins.default.values import Bool, Textfield
 from labdag.plugins.mouselite import MouseLite
+from labdag.preview import RecordView, form
+from labdag.signals import SAMPLE_RATE, SignalType
 from labdag.ui import Chip, Scene, Viewer, Window
 from labdag.ui import chips as library
 from labdag.ui.scene import DIM
@@ -610,11 +620,11 @@ def test_sqlite_dropdown_and_preview_reopen(app, tmp_path):
         db.execute("CREATE TABLE animals (id INTEGER PRIMARY KEY AUTOINCREMENT)")
         db.execute("CREATE TABLE trials (label TEXT, latency_s REAL)")
         db.execute("INSERT INTO trials VALUES ('A', 0.25)")
-    plugins = {"table": [LoadSQLite]}
+    plugins = {"objects": [Table]}
     scene = Scene(plugins)
-    scene.add(LoadSQLite, QPointF())
+    scene.add(Table, QPointF())
     (loader,) = scene.graph.nodes
-    loader.path = str(path)
+    scene.select_file(loader, "value", str(path))
     scene.graph.play()
     scene.graph.flush()
     scene.refresh()
@@ -639,12 +649,12 @@ def test_sqlite_dropdown_and_preview_reopen(app, tmp_path):
 def test_table_scopes_in_preview_and_saved_graph(app, tmp_path):
     path = tmp_path / "readings.csv"
     path.write_text("left,right\n4,3\n1,2\n")
-    plugins = {"table": [LoadCSV, Sort, Filter]}
+    plugins = {"objects": [Table], "functions.table": [Sort, Filter]}
     scene = Scene(plugins)
-    for cls in plugins["table"]:
+    for cls in (Table, Sort, Filter):
         scene.add(cls, QPointF())
     load, sort, keep = scene.graph.nodes
-    load.path = str(path)
+    scene.select_file(load, "value", str(path))
     scene.graph.connect(load, "out", sort, "table")
     scene.graph.connect(sort, "out", keep, "table")
     sort.column, keep.column, keep.test, keep.value = "right", "left", ">", 2
@@ -671,6 +681,49 @@ def test_table_scopes_in_preview_and_saved_graph(app, tmp_path):
     restored.graph.pause()
 
 
+def test_form_reads_a_record_as_named_values_and_keeps_six_of_many_fields():
+    trial = {"cue": "left", "latency": 0.2537, "roi": [1, 2], "rig": {"fps": 120}, "note": None}
+    assert form(trial) == "{cue: left, latency: 0.254, roi: [1, 2], rig: {fps: 120}, note: }"
+    assert form(dict.fromkeys("abcdefgh", 1)) == "{a: 1, b: 1, c: 1, …, f: 1, g: 1, h: 1}"
+    assert form([{"cue": "left"}, {}]) == "[{cue: left}, {}]"
+
+
+def test_record_figure_lists_fields_and_keeps_open_rows_as_records_arrive(app):
+    def rows(item):
+        parts = map(item.child, range(item.childCount()))
+        return [(part.text(0), part.text(1)) for part in parts]
+
+    scene = Scene({"objects": [Record]})
+    record = scene.add(Record, QPointF())
+    record.value = {"subject": "M-104", "weight": 23.4, "rig": {"fps": 120, "roi": [40, 12]}}
+    scene.graph.play()
+    scene.graph.flush()
+    scene.refresh()
+    tree = scene.node_items[record].figure
+    assert rows(tree.invisibleRootItem()) == [
+        ("subject", "M-104"),
+        ("weight", "23.4"),
+        ("rig", "{fps: 120, roi: [40, 12]}"),
+    ]
+    rig = tree.topLevelItem(2)
+    assert tree.rootIsDecorated() and not rig.childCount()
+    rig.setExpanded(True)
+    assert rows(rig) == [("fps", "120"), ("roi", "[40, 12]")]
+    rig.child(1).setExpanded(True)
+    assert rows(rig.child(1)) == [("0", "40"), ("1", "12")]
+    record.value = {"subject": "M-105", "weight": 23.4, "rig": {"fps": 60, "roi": [8]}}
+    scene.graph.flush()
+    scene.refresh()
+    assert rig.isExpanded() and rows(rig) == [("fps", "60"), ("roi", "[8]")]
+    assert rows(rig.child(1)) == [("0", "8")]
+    record.value = {"rig": 4}
+    scene.graph.flush()
+    scene.refresh()
+    assert rows(tree.invisibleRootItem()) == [("rig", "4")] and not tree.rootIsDecorated()
+    assert not tree.topLevelItem(0).childCount()
+    scene.graph.pause()
+
+
 def test_open_audio_with_a_missing_device_and_select_its_replacement(app, monkeypatch):
     devices = [{"name": "Headphones", "hostapi": 0, "max_output_channels": 1}]
     driver = SimpleNamespace(
@@ -694,7 +747,7 @@ def test_open_audio_with_a_missing_device_and_select_its_replacement(app, monkey
 @pytest.mark.parametrize(
     ("kind", "port"),
     [
-        (Gain, "sound"),
+        (Gain, "signal"),
         (Invert, "value"),
         (Round, "value"),
         (Shape, "value"),
@@ -740,7 +793,7 @@ def test_convert_dropdown_tracks_links_before_play_and_values_during_play(app):
     assert all_targets == sorted(other.inputs["to"].choices, key=str.casefold)
     scene.graph.connect(bundle, "items.0.out", convert, "value")
     scene.graph.connect(array, "out", bundle, "items.0.value")
-    assert choices() == ["Array", "Image", "List", "Text"]
+    assert choices() == ["Array", "Image", "List", "Point", "Shape", "Table", "Text"]
     assert convert.to == box.currentText() == "Text"
     assert sorted(other.inputs["to"].choices, key=str.casefold) == all_targets
 
@@ -749,7 +802,7 @@ def test_convert_dropdown_tracks_links_before_play_and_values_during_play(app):
     restored = Scene.from_data(plugins, scene.dump())
     saved = restored.graph.nodes[0]
     saved_box = restored.node_items[saved].fields[saved, "to"][0]
-    assert saved_box.count() == 4 and saved_box.currentText() == "List"
+    assert saved_box.count() == 7 and saved_box.currentText() == "List"
 
     scene.graph.connect(source, "out", convert, "value")
     assert choices() == all_targets and convert.to == "List"
@@ -766,7 +819,7 @@ def test_convert_dropdown_tracks_links_before_play_and_values_during_play(app):
     assert box.currentText() == "Text" and convert.sent["out"] == "sample"
     source.out = [1, 2]
     scene.graph.flush()
-    assert choices() == ["Array", "Bool", "List", "Text"]
+    assert choices() == ["Array", "Bool", "List", "Point", "Text"]
     box.textActivated.emit("Array")
     scene.graph.flush()
     np.testing.assert_array_equal(convert.sent["out"], [1, 2])
@@ -795,16 +848,51 @@ def test_image_preview_repaints_after_pixel_changes_and_clears(app, monkeypatch)
     assert update.call_count == 3 and view.image is None
 
 
+def test_camera_keeps_its_id_when_identical_devices_disconnect(app, monkeypatch):
+    media = pytest.importorskip("PyQt6.QtMultimedia")
+    devices = Mock()
+    first, second, third = (Mock() for _ in range(3))
+    for camera, key in zip((first, second, third), (b"a", b"b", b"c"), strict=True):
+        camera.id.return_value = key
+        camera.description.return_value = "USB camera"
+    devices.videoInputs.return_value = [first, second, third]
+    monkeypatch.setattr(media, "QMediaDevices", devices)
+    plugins = {"system": [Camera]}
+    scene = Scene(plugins)
+    node = scene.add(Camera, QPointF())
+    picker = scene.node_items[node].fields[node, "device"][0]
+    picker.setCurrentIndex(picker.findText("USB camera (2)"))
+    picker.textActivated.emit(picker.currentText())
+    scene.graph.flush()
+    assert node.selected_device() is second
+    saved = json.loads(json.dumps(scene.dump()))
+
+    devices.videoInputs.return_value = [third, second]
+    restored = Scene.from_data(plugins, saved)
+    (node,) = restored.graph.nodes
+    assert node.selected_device() is second
+    assert restored.node_items[node].fields[node, "device"][0].currentText() == "USB camera (1)"
+    devices.videoInputs.return_value = [first, third]
+    with pytest.raises(ValueError, match="unavailable"):
+        node.selected_device()
+
+
 def test_camera_sends_and_displays_frames_at_the_resized_aspect_ratio(app, monkeypatch):
     media = pytest.importorskip("PyQt6.QtMultimedia")
     devices, session, camera = Mock(), Mock(), Mock()
+    usb = Mock()
+    usb.id.return_value = b"usb"
+    usb.description.return_value = "USB camera"
+    usb.isNull.return_value = False
+    devices.videoInputs.return_value = [usb]
     devices.defaultVideoInput.return_value.isNull.return_value = False
     sink = media.QVideoSink()
     session.camera.return_value = camera
     session.videoSink.return_value = sink
     monkeypatch.setattr(media, "QMediaDevices", devices)
     monkeypatch.setattr(media, "QMediaCaptureSession", lambda: session)
-    monkeypatch.setattr(media, "QCamera", lambda device, parent: camera)
+    open_camera = Mock(return_value=camera)
+    monkeypatch.setattr(media, "QCamera", open_camera)
     monkeypatch.setattr(media, "QVideoSink", lambda parent: sink)
     scene = Scene({"system": [Camera]})
     scene.add(Camera, QPointF())
@@ -817,6 +905,14 @@ def test_camera_sends_and_displays_frames_at_the_resized_aspect_ratio(app, monke
     scene.refresh()
     session.setVideoSink.assert_called_once_with(sink)
     camera.start.assert_called_once()
+    open_camera.assert_called_once_with(devices.defaultVideoInput.return_value, session)
+    picker = item.fields[node, "device"][0]
+    assert picker.currentText() == "System default"
+    picker.setCurrentIndex(picker.findText("USB camera"))
+    picker.textActivated.emit("USB camera")
+    scene.graph.flush()
+    camera.stop.assert_called_once()
+    open_camera.assert_called_with(usb, session)
     image = QImage(80, 40, QImage.Format.Format_RGB32)
     image.fill(Qt.GlobalColor.red)
     sink.setVideoFrame(media.QVideoFrame(image))
@@ -827,8 +923,23 @@ def test_camera_sends_and_displays_frames_at_the_resized_aspect_ratio(app, monke
     assert preview.pixelColor(100, 10) == QColor(Qt.GlobalColor.black)
     assert preview.pixelColor(100, 100) == QColor(Qt.GlobalColor.red)
     scene.graph.pause()
-    camera.stop.assert_called_once()
+    assert camera.stop.call_count == 2
     assert node.session is None
+    devices.videoInputs.return_value = []
+    restored = Scene.from_data(scene.plugins, scene.dump())
+    saved = restored.graph.nodes[0]
+    picker = restored.node_items[saved].fields[saved, "device"][0]
+    assert saved.device == b"usb".hex() and "unavailable" in picker.placeholderText()
+    errors = []
+    restored.graph.failed = errors.append
+    restored.graph.play()
+    restored.graph.flush()
+    assert errors == [f"Camera: Device {saved.device!r} is unavailable."]
+    picker.setCurrentIndex(picker.findText("System default"))
+    picker.textActivated.emit("System default")
+    restored.graph.flush()
+    open_camera.assert_called_with(devices.defaultVideoInput.return_value, session)
+    restored.graph.pause()
 
 
 def test_image_object_opens_a_file_and_passes_its_pixels_through(app, tmp_path, monkeypatch):
@@ -977,7 +1088,7 @@ def test_microphone_shows_live_sound_and_audio_plays_every_block_in_order(app, m
     driver = Mock()
     driver.default.hostapi, driver.default.device = 0, (0, 0)
     driver.query_devices.return_value = [
-        {"name": "Speaker", "hostapi": 0, "max_output_channels": 1}
+        {"name": "Speaker", "hostapi": 0, "max_output_channels": 1, "max_input_channels": 0}
     ]
     first, second, resumed = Mock(), Mock(), Mock()
     driver.InputStream.side_effect = [first, second, resumed]
@@ -986,9 +1097,9 @@ def test_microphone_shows_live_sound_and_audio_plays_every_block_in_order(app, m
     scene.add(Microphone, QPointF())
     scene.add(Speakers, QPointF())
     mic, audio = scene.graph.nodes
-    assert mic.outputs["out"].type == ld.Array
-    assert audio.inputs["sound"].type == AudioType
-    assert AudioType.accepts(ld.Array)
+    assert mic.outputs["out"].type == SignalType
+    assert audio.inputs["sound"].type == SignalType
+    assert SignalType.accepts(ld.Array)
     scene.graph.connect(mic, "out", audio, "sound")
     scene.graph.play()
     scene.graph.flush()
@@ -1025,10 +1136,11 @@ def test_microphone_shows_live_sound_and_audio_plays_every_block_in_order(app, m
     buffer[:, 0] = [0, 0.5, 1, 0.5]
     capture["callback"](buffer, 4, None, None)
     scene.graph.flush()
-    np.testing.assert_array_equal(audio.sound, buffer[:, 0], strict=True)
-    played = np.empty((4, 1), np.float32)
+    assert audio.sound.sample_rate == 24000
+    np.testing.assert_array_equal(audio.sound.samples, buffer[:, 0], strict=True)
+    played = np.empty((8, 1), np.float32)
     driver.OutputStream.call_args.kwargs["callback"](played, len(played), None, None)
-    np.testing.assert_array_equal(played, buffer)
+    np.testing.assert_array_equal(played[::2], buffer)
     scene.graph.remove(mic)
     resumed.close.assert_called_once()
     scene.graph.pause()
@@ -1036,6 +1148,11 @@ def test_microphone_shows_live_sound_and_audio_plays_every_block_in_order(app, m
 
 def test_microphone_recovers_from_invalid_inputs_and_saves_capture_settings(app, monkeypatch):
     driver = Mock()
+    driver.default.hostapi = 0
+    driver.query_devices.return_value = [
+        {"name": "Speaker", "hostapi": 0, "max_input_channels": 0},
+        {"name": "USB mic", "hostapi": 0, "max_input_channels": 1},
+    ]
     monkeypatch.setitem(sys.modules, "sounddevice", driver)
     scene = Scene({"system": [Microphone]})
     scene.add(Microphone, QPointF())
@@ -1055,14 +1172,22 @@ def test_microphone_recovers_from_invalid_inputs_and_saves_capture_settings(app,
     driver.InputStream.return_value.close.assert_called_once()
     mic.sample_rate = 44100
     scene.graph.flush()
+    picker = scene.node_items[mic].fields[mic, "device"][0]
+    assert [picker.itemText(i) for i in range(picker.count())] == ["System default", "USB mic"]
+    picker.setCurrentIndex(picker.findText("USB mic"))
+    picker.textActivated.emit("USB mic")
+    scene.graph.flush()
+    assert driver.InputStream.call_args.kwargs["device"] == 1
+    assert driver.check_input_settings.call_args.kwargs["device"] == 1
     scene.graph.pause()
+    driver.query_devices.return_value.reverse()
     restored = Scene.from_data(scene.plugins, scene.dump())
     saved = restored.graph.nodes[0]
-    assert (saved.samples, saved.sample_rate) == (512, 44100)
+    assert (saved.samples, saved.sample_rate, saved.device) == (512, 44100, "USB mic")
     restored.graph.play()
     restored.graph.flush()
     capture = driver.InputStream.call_args.kwargs
-    assert (capture["blocksize"], capture["samplerate"]) == (512, 44100)
+    assert (capture["blocksize"], capture["samplerate"], capture["device"]) == (512, 44100, 0)
     restored.graph.pause()
 
 
@@ -1072,7 +1197,7 @@ def test_microphone_rejects_an_unsupported_rate_and_recovers_with_audio_connecte
     driver.check_input_settings.side_effect = [None, RuntimeError("Invalid sample rate"), None]
     driver.default.hostapi, driver.default.device = 0, (0, 0)
     driver.query_devices.return_value = [
-        {"name": "Speaker", "hostapi": 0, "max_output_channels": 1}
+        {"name": "Speaker", "hostapi": 0, "max_output_channels": 1, "max_input_channels": 0}
     ]
     monkeypatch.setitem(sys.modules, "sounddevice", driver)
     window = Window({"system": [Microphone], "outputs": [Speakers]})
@@ -1086,7 +1211,9 @@ def test_microphone_rejects_an_unsupported_rate_and_recovers_with_audio_connecte
     scene.graph.flush()
     scene.link(scene.handle(mic, "out"), scene.handle(audio, "sound"))
     scene.graph.flush()
-    driver.check_input_settings.assert_called_with(samplerate=1, channels=1, dtype="float32")
+    driver.check_input_settings.assert_called_with(
+        device=None, samplerate=1, channels=1, dtype="float32"
+    )
     driver.InputStream.assert_called_once()
     assert mic.stream is None
     message = window.view.message.text.text()
@@ -1277,7 +1404,7 @@ def test_menu_shows_the_other_plugins_on_a_second_line(app):
         {
             "values": [Number],
             "ponemah": [LevelMeter],
-            "functions.audio": [Gain],
+            "functions.signals": [Gain],
             "functions.graphics": [Resize],
         }
     )
@@ -1286,7 +1413,7 @@ def test_menu_shows_the_other_plugins_on_a_second_line(app):
     defaults, others = window.findChildren(QMenuBar)
     values, functions = defaults.actions()
     assert [values.text(), functions.text()] == ["Values", "Functions"]
-    assert [action.text() for action in functions.menu().actions()] == ["Audio", "Graphics"]
+    assert [action.text() for action in functions.menu().actions()] == ["Graphics", "Signals"]
     assert [action.text() for action in others.actions()] == ["Ponemah"]
     assert defaults.geometry().bottom() < others.geometry().top()
     assert len(Window({"values": [Number]}).findChildren(QMenuBar)) == 1
@@ -1322,19 +1449,53 @@ def test_figure_draw_error_preserves_the_scene_and_recovers(app):
     scene.add(figures.LinePlot, QPointF())
     (plot,) = scene.graph.nodes
     scene.graph.play()
-    plot.y = np.array(["low", "high"])
+    plot.series[0].y = np.array(["low", "high"])
     scene.graph.flush()
     scene.refresh()
     assert {(plot, "update"), (plot, "draw")} <= scene.graph.failing.keys()
     scene.place(plot, QPointF())
     assert len(errors) == 2
-    plot.y = np.array([1.0, 2.0])
+    plot.series[0].y = np.array([1.0, 2.0])
     scene.graph.flush()
     scene.refresh()
     assert not scene.graph.failing
-    np.testing.assert_array_equal(scene.node_items[plot].figure.y, plot.y)
+    np.testing.assert_array_equal(scene.node_items[plot].figure.args[1][0].values, plot.series[0].y)
     scene.graph.pause()
     scene.deleteLater()
+
+
+def test_textfield_corner_resizes_the_text_field_and_keeps_its_size(app):
+    plugins = {"values": [Textfield]}
+    window = Window(plugins)
+    window.resize(900, 600)
+    window.show()
+    scene, view = window.scene, window.view
+    scene.add(Textfield, QPointF())
+    (node,) = scene.graph.nodes
+    scene.send(node, "text", "Trial one\nTrial two")
+    item = scene.node_items[node]
+    assert item.title.text() == "Textfield"
+    view.centerOn(item)
+    app.processEvents()
+    field = item.fields[node, "text"][0]
+    original = field.size()
+    start = view.mapFromScene(item.corner.mapToScene(QPointF(-6, -6)))
+    end = start + QPoint(90, 50)
+    left = Qt.MouseButton.LeftButton
+    QTest.mousePress(view.viewport(), left, pos=start)
+    QTest.mouseMove(view.viewport(), end)
+    QTest.mouseRelease(view.viewport(), left, pos=end)
+    size = field.size()
+    assert size.width() > original.width() and size.height() > original.height()
+    scene.undo()
+    assert scene.node_items[node].fields[node, "text"][0].size() == original
+    scene.redo()
+    restored = Scene.from_data(plugins, scene.dump())
+    (copy,) = restored.graph.nodes
+    field = restored.node_items[copy].fields[copy, "text"][0]
+    assert field.size() == size and field.toPlainText() == "Trial one\nTrial two"
+    restored.deleteLater()
+    window.close()
 
 
 def test_figure_keeps_its_size_and_shows_the_node_after_each_update(app):
@@ -2137,6 +2298,7 @@ def test_inspector_follows_the_type_of_an_any_output_and_the_dtype_of_arrays(app
         (np.array([1j]), QListView),
         (np.array([{"label": "sample"}]), QListView),
         (np.array([True, False]), Chart),
+        ({"label": "sample"}, RecordView),
         ("finished", type(None)),
     ):
         source.out = value

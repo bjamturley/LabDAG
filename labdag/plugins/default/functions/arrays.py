@@ -5,7 +5,7 @@ from itertools import chain
 import numpy as np
 
 import labdag as ld
-from labdag.tables import Table, TableType
+from labdag.tables import Name, Table, TableType
 
 COLLECTION = ld.Array | ld.List
 SEQUENCE = COLLECTION | TableType
@@ -59,15 +59,15 @@ Length = function(
 
 
 class Iterator(ld.Node):
-    """Iterate over list items, array rows, table rows, or dict keys in Python order.
+    """Iterate over list items, array rows, table rows, or record fields in Python order.
 
-    For a dict, key sends each field name and value sends its matching cell. Connect two Iterators
-    to walk a table row by row, then field by field. Step advances once per trigger.
+    For a record, key sends each field name and value sends its matching cell. Connect two
+    Iterators to walk a table row by row, then field by field. Step advances once per trigger.
     Disable to pause. Loop repeats the input. A new input starts at the first item.
     """
 
     KIND = "labdag.iterator"
-    items = ld.In(SEQUENCE, python_types=(dict,))
+    items = ld.In(SEQUENCE | ld.Record)
     enabled = ld.In(ld.Bool, True)
     loop = ld.In(ld.Bool)
     step = ld.In(ld.Bool)
@@ -115,15 +115,30 @@ class Iterator(ld.Node):
 
 
 class Get(ld.Node):
-    """Read a list item, array row, or table row. Negative indices count from the end."""
+    """Read a list item, array row, table row, or record field.
+
+    Negative indices count from the end. Field offers the text names of a record.
+    """
 
     KIND = "labdag.get"
-    array = ld.In(SEQUENCE)
+    array = ld.In(SEQUENCE | ld.Record)
     index = ld.In(ld.Number)
+    field = Name()
     out = ld.Out(ld.Any)
 
+    def hidden_ports(self):
+        return {"index"} if isinstance(self.array, dict) else {"field"}
+
     def update(self, ports):
-        if self.array is not None:
+        if isinstance(self.array, dict):
+            names = tuple(name for name in self.array if isinstance(name, str))
+            chosen = names[0] if names and self.field is None else self.field
+            self.set_choices("field", names or ("",), chosen)
+            if names:
+                if self.field not in names:
+                    raise ValueError(f"Unknown field {self.field!r}.")
+                self.out = self.array[self.field]
+        elif self.array is not None:
             values = sequence(self.array)
             if -len(values) <= self.index < len(values):
                 self.out = values[int(self.index)]

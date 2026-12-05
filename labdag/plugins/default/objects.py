@@ -1,14 +1,30 @@
 """Nodes that collect values and group them."""
 
+import sqlite3
+from dataclasses import replace
+from pathlib import Path
+
 import numpy as np
 
 import labdag as ld
-from labdag.audio import SAMPLE_RATE, AudioType
-from labdag.audio import Audio as AudioValue
 from labdag.images import Image as ImageValue
 from labdag.images import ImagePreview, ImageType
+from labdag.preview import RecordView
+from labdag.signals import SAMPLE_RATE, SignalType
+from labdag.signals import Signal as SignalValue
+from labdag.tables import (
+    SQLITE_SUFFIXES,
+    TABLE_SUFFIXES,
+    Name,
+    TablePreview,
+    TableType,
+    column_labels,
+    distinct_names,
+    labeled_columns,
+    read_relation,
+    read_table_file,
+)
 from labdag.tables import Table as TableValue
-from labdag.tables import TablePreview, TableType, column_labels, distinct_names, labeled_columns
 from labdag.video import GraphicsNode, ImageBufferType, VideoType, animated_file, check_frame_rate
 from labdag.video import ImageBuffer as BufferValue
 
@@ -86,43 +102,109 @@ List = collector("labdag.list", ld.List, ld.Any, [], lambda items, value: [*item
 Array = collector("labdag.array", ld.Array, ld.Number, np.zeros(0), np.append)
 
 
+class Record(ld.Node):
+    """Show and send the record from its input wire or selected JSON file.
+
+    The figure lists each field beside its value. A field that holds a record or a list opens
+    to show its parts.
+    """
+
+    KIND = "labdag.record"
+    value = ld.In(ld.Record, drop_files=(".json",))
+    out = ld.Out(ld.Record, like="value")
+
+    def update(self, ports):
+        if self.value is not None and not isinstance(self.value, dict):
+            raise ValueError("Record.value expects a dictionary.")
+        if self.value is not None or self.sent:
+            self.out = self.value
+
+    def figure(self):
+        return RecordView()
+
+    def draw(self, figure):
+        figure.display(self.sent.get("out"))
+
+
 class TableInput(ld.In):
+    def read_file(self, node, path):
+        return node.read_path(path)
+
     def receive(self, value):
         if isinstance(value, list):
             return TableValue.from_records(value)
-        if value is not None and not isinstance(value, TableValue):
-            raise ValueError(f"{self.name} expects a Table or a list of records.")
+        if value is not None and not isinstance(value, (TableValue, str)):
+            raise ValueError(f"{self.name} expects a table, a list of records, or a file path.")
         return value
 
 
 class Table(TablePreview, ld.ObjectNode):
-    """Show and send a Table or a list of records on value.
+    """Accept a table or a list of records on value, or open a CSV, TSV, or SQLite file.
 
-    Without a value, each column event logs one row with the latest cells.
-    Give each column a label or use its wire type. Fire clear to empty the log.
+    Wire a file name to value to open successive files. Fire reload to reread the current file.
+    Disconnect the wire to return to the selected file. Choose a table or view for SQLite.
+    Without a value or file, each column event logs one row. Fire clear to empty the log.
+    Give each column a label or use its wire type.
     """
 
     KIND = "labdag.table"
     value = TableInput(
-        ld.DataType(
-            "Table or List", color=TableType.color, takes=(TableType, ld.List), is_union=True
-        )
+        replace(
+            TableType,
+            name="Table or List or Path",
+            takes=(TableType, ld.List, ld.Path, ld.Text),
+            is_union=True,
+        ),
+        drop_files=TABLE_SUFFIXES,
     )
+    reload = ld.In(ld.Trigger)
+    table = Name()
     clear = ld.In(ld.Trigger)
     columns = labeled_columns()
-    out = ld.Out(TableType, like="value", show_value=True)
+    out = ld.Out(TableType, like="value")
 
     def __init__(self, graph):
         super().__init__(graph)
         self.history = {}
         self.row_count = 0
 
+    @property
+    def uses_value(self):
+        return super().uses_value or "value" in self.files
+
+    def read_path(self, path):
+        table = read_table_file(path, read_sqlite=self.read_sqlite)
+        if Path(path).suffix.lower() not in SQLITE_SUFFIXES:
+            self.set_choices("table", ("",), None)
+        return table
+
+    def read_sqlite(self, db, names):
+        selected = self.table if self.table in names else names[0]
+        self.set_choices("table", names, selected)
+        try:
+            return read_relation(db, selected)
+        except sqlite3.Error as error:
+            self.report(f"Cannot read SQLite table or view {selected!r}: {error}")
+            return None
+
     def hidden_ports(self):
-        return {"clear", "columns"} if self.uses_value else set()
+        path = self.value if self.value_wired else self.files.get("value", self.value)
+        hidden = {"clear", "columns"} if self.uses_value else set()
+        if not isinstance(path, str) or not path:
+            hidden.update(("reload", "table"))
+        elif Path(path).suffix.lower() not in SQLITE_SUFFIXES:
+            hidden.add("table")
+        return hidden
 
     def update(self, ports):
+        if isinstance(self.value, str):
+            if ports & {"value", "reload", "table"} or "out" not in self.sent:
+                self.out = self.read_path(self.value) if self.value else None
+            return
         if self.uses_value:
-            if "value" in ports or "out" not in self.sent:
+            if not self.value_wired and "value" in self.files and ports & {"table", "reload"}:
+                self.graph.set_file(self, "value", self.files["value"])
+            elif "value" in ports or "out" not in self.sent:
                 self.out = self.value
             return
         if "clear" in ports:
@@ -200,23 +282,23 @@ class Video(GraphicsNode):
     out = ld.Out(VideoType, like="value")
 
 
-class Audio(ld.Node):
-    """Holds an audio clip. The sample rate input sets the rate for sample arrays.
+class Signal(ld.Node):
+    """Holds a signal. The sample rate input sets the rate for sample arrays.
 
     The waveform shows the first channel against time in seconds.
     """
 
-    KIND = "labdag.audio"
-    value = ld.In(AudioType, drop_files=("audio",))
+    KIND = "labdag.signal"
+    value = ld.In(SignalType, drop_files=("audio",))
     sample_rate = ld.In(ld.Number, SAMPLE_RATE)
-    out = ld.Out(AudioType, like="value")
+    out = ld.Out(SignalType, like="value")
 
     def update(self, ports):
-        if isinstance(self.value, AudioValue):
+        if isinstance(self.value, SignalValue):
             if "value" in ports or not self.sent:
                 self.out = self.value
         elif self.value is not None:
-            self.out = AudioValue(self.value, self.sample_rate)
+            self.out = SignalValue(self.value, self.sample_rate)
         elif self.sent and self.sent["out"] is not None:
             self.out = None
 

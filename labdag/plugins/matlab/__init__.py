@@ -8,6 +8,7 @@ from queue import SimpleQueue
 import numpy as np
 
 import labdag as ld
+from labdag.signals import Signal
 
 MENU = "MATLAB"
 SETUP = "https://www.mathworks.com/help/matlab/matlab_external/install-the-matlab-engine-for-python.html"
@@ -34,6 +35,8 @@ def snapshot(value, position):
         raise ValueError(f"Connect a value to argument {position} or remove its row.")
     if isinstance(value, str):
         return str(value)
+    if isinstance(value, Signal):
+        value = value.samples
     if isinstance(value, np.ndarray | np.generic):
         array = np.asarray(value)
         if array.dtype.name not in ARRAY_CLASSES:

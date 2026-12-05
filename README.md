@@ -17,7 +17,7 @@ Research rigs combine cameras, physiology streams, audio hardware, and custom an
 | Capability | LabDAG |
 | :--- | :--- |
 | Custom devices | One `.py` file that subclasses `Node` and calls NumPy or a vendor SDK directly |
-| Data types | NumPy arrays, tables, audio, images, video, and geometry |
+| Data types | NumPy arrays, tables, signals, images, video, and geometry |
 | Dynamic channels | `Stack` ports that users add, remove, and reorder |
 | Threads | Device threads hand data to one graph thread. A node that fails reports its error, and the graph keeps running. |
 | Delivery | Values reach the nodes downstream in the order a node sends them. When 1,000 values wait in the queue, a sending thread blocks until the graph catches up, so a stream loses no value unless its output sets `latest=True`. |
@@ -45,7 +45,7 @@ uv run labdag experiment.dag
 
 ## How It Works
 
-A node subclasses `labdag.Node` and declares its ports as class attributes: `In` for an input, `Out` for an output, `Stack` for rows that users add and remove, and `FileInput` for a file picker. Each port carries a `DataType`, which sets the color of its wires and the types it accepts. The built-in types cover numbers, text, Booleans, triggers, colors, arrays, lists, tables, audio, images, video, 2D and 3D geometry, and dates.
+A node subclasses `labdag.Node` and declares its ports as class attributes: `In` for an input, `Out` for an output, `Stack` for rows that users add and remove, and `FileInput` for a file picker. Each port carries a `DataType`, which sets the color of its wires and the types it accepts. The built-in types cover numbers, text, Booleans, triggers, colors, arrays, lists, records, tables, signals, images, video, 2D and 3D geometry, and dates.
 
 A `Graph` holds the nodes and the wires between them. One thread owns the graph, and the graph plays or pauses as a unit:
 
@@ -110,12 +110,12 @@ The built-in nodes use the same plugin API as custom nodes.
 
 | Menu | Nodes |
 | :--- | :--- |
-| Values, Objects, Geometry | Hold numbers, text, colors, lists, arrays, tables, images, video, audio, shapes, and meshes |
-| Generators, Events | Timers, waveforms, random values, buttons, delays, clocks, and schedulers |
-| Functions | Arithmetic, type conversion, routing, statistical tests, and operations on arrays, geometry, audio, and images. `Python` runs code that you type. |
+| Values, Objects, Geometry | Hold numbers, text, colors, lists, arrays, records, tables, images, video, signals, shapes, and meshes. `Table` opens CSV, TSV, and SQLite files, and `Record` opens JSON files. |
+| Generators, Events | Timers, stopwatches, waveforms, random values, buttons, delays, clocks, and schedulers |
+| Functions | Arithmetic, type conversion, routing, statistical tests, and operations on arrays, text, tables, geometry, signals, and images. `Python` runs code that you type. |
 | Logic | `IF` and the Boolean gates |
 | System, Networking | Camera, microphone, serial port, console, dates and times, TCP, UDP, HTTP, and webhooks |
-| Table, Figures | JSON, CSV, and SQLite loaders, table transforms, and line, bar, and scatter plots |
+| Figures | Line, bar, and scatter plots, histograms, and heatmaps |
 | Outputs | Speakers, notifications, email, and savers for CSV, SQLite, audio, images, video, and raw values |
 
 ## Third-Party Plugins
@@ -195,7 +195,7 @@ class SensorStream(ld.Node):
 
 `update()` runs on the graph thread. Hand work that outlasts a frame to `self.background(work, done)`: `work` runs on a worker thread, and `done` takes its result on the graph thread.
 
-Override `figure()` to return a `QWidget` and `draw(figure)` to update it after each `update()`. [Plot example](labdag/plugins/default/figures.py)
+Override `figure()` to return a `QWidget` and `draw(figure)` to update it after each `update()`. [Plot example](labdag/plugins/default/_figure.py)
 
 ### Testing a Plugin
 
@@ -210,7 +210,7 @@ uv run pytest tests/test_contract.py
 | Path | Contents |
 | :--- | :--- |
 | [labdag/graph.py](labdag/graph.py) | The core: `DataType`, the ports, `Node`, and `Graph` |
-| `labdag/audio.py`, `geometry.py`, `images.py`, `mesh.py`, `tables.py`, `video.py` | The types, base nodes, and previews of each kind of data |
+| `labdag/geometry.py`, `images.py`, `mesh.py`, `signals.py`, `tables.py`, `video.py` | The types, base nodes, and previews of each kind of data |
 | [labdag/loader.py](labdag/loader.py) | Plugin discovery |
 | [labdag/ui](labdag/ui) | The editor: window, canvas, node items, widgets, and chips |
 | [labdag/plugins](labdag/plugins) | The built-in nodes in `default`, and one package per third-party plugin |

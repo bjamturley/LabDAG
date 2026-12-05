@@ -262,7 +262,8 @@ class GraphicsNode(ImagePreview, Node):
                 self.out = clip
         elif new_frame or not ports or ports - {"value", "loop", "tick"}:
             if isinstance(clip, Video):
-                self.out = replace(clip, image=self.transform(clip.image))
+                image = self.transform(clip.image)
+                self.out = replace(clip, image=image) if image is not None else None
             else:
                 self.out = self.transform(clip)
 

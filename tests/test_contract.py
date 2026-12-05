@@ -38,9 +38,12 @@ MEMBERS = (
 def no_devices(monkeypatch):
     """Leaves the camera, the microphone, and the speakers of the computer alone."""
     devices = Mock()
+    devices.videoInputs.return_value = []
     devices.defaultVideoInput.return_value.isNull.return_value = True
     monkeypatch.setattr(QtMultimedia, "QMediaDevices", devices)
-    monkeypatch.setitem(sys.modules, "sounddevice", Mock())
+    driver = Mock()
+    driver.query_devices.return_value = []
+    monkeypatch.setitem(sys.modules, "sounddevice", driver)
 
 
 @pytest.mark.parametrize("cls", NODES, ids=lambda cls: cls.KIND)
@@ -86,6 +89,7 @@ def test_plugins_find_the_names_they_build_on():
         "ObjectNode",
         "Out",
         "Path",
+        "Record",
         "Stack",
         "Text",
         "Trigger",

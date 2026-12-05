@@ -15,10 +15,10 @@ from PyQt6.QtWidgets import (
 
 import labdag as ld
 from labdag.loader import load
-from labdag.plugins.default.audio import Gain
 from labdag.plugins.default.functions import Convert
 from labdag.plugins.default.functions.arrays import Length
 from labdag.plugins.default.objects import Array
+from labdag.plugins.default.signals import Gain
 from labdag.ui import Chip, Scene, Window
 from labdag.ui import chips as library
 from labdag.ui.scene import LEAD
@@ -188,7 +188,7 @@ def test_value_set_on_a_chip_reaches_the_node_inside(app):
 
 
 @pytest.mark.parametrize("remember_file", [False, True])
-def test_chip_can_disconnect_an_array_source_from_an_audio_transform(app, tmp_path, remember_file):
+def test_chip_can_disconnect_an_array_source_from_a_signal_transform(app, tmp_path, remember_file):
     import soundfile as sf
 
     scene = Scene(
@@ -196,7 +196,7 @@ def test_chip_can_disconnect_an_array_source_from_an_audio_transform(app, tmp_pa
             "objects": [Array],
             "functions": [Convert],
             "functions.arrays": [Length],
-            "functions.audio": [Gain],
+            "functions.signals": [Gain],
         }
     )
     for x, cls in enumerate((Array, Gain, Convert, Length)):
@@ -214,23 +214,23 @@ def test_chip_can_disconnect_an_array_source_from_an_audio_transform(app, tmp_pa
     if remember_file:
         path = tmp_path / "source.wav"
         sf.write(path, [0.25, 0.5, 0.75], 8000)
-        scene.select_file(gain, "sound", str(path))
-    scene.link(scene.handle(source, "out"), scene.handle(gain, "sound"))
+        scene.select_file(gain, "signal", str(path))
+    scene.link(scene.handle(source, "out"), scene.handle(gain, "signal"))
     graph.play()
     source.append = 0.25
     graph.flush()
     assert length.sent["out"] == 1
-    graph.disconnect(source, "out", gain, "sound")
+    graph.disconnect(source, "out", gain, "signal")
     graph.flush()
     scene.rewire()
     assert graph.links == [(gain, "out", convert, "value"), (convert, "out", length, "array")]
-    assert scene.handle(gain, "sound").parentItem() is scene.node_items[chip]
-    assert graph.resolve(gain, "out").name == "Audio"
+    assert scene.handle(gain, "signal").parentItem() is scene.node_items[chip]
+    assert graph.resolve(gain, "out").name == "Signal"
     if remember_file:
         assert length.sent["out"] == 3
         assert gain.sent["out"].sample_rate == 8000
     else:
-        assert gain.sound is None
+        assert gain.signal is None
     graph.pause()
 
 

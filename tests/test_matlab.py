@@ -13,7 +13,8 @@ import pytest
 
 from labdag.graph import Graph
 from labdag.plugins.default.outputs import SaveCSV
-from labdag.plugins.matlab import ARRAY_CLASSES, MATLABFunction
+from labdag.plugins.matlab import ARRAY_CLASSES, MATLABFunction, snapshot
+from labdag.signals import Signal
 
 
 def wait_for(graph, condition, timeout=5):
@@ -269,6 +270,11 @@ def test_array_results_keep_matlab_dimensions_dtype_and_storage(rig, sdk):
         np.testing.assert_array_equal(result, expected, strict=True)
         assert result.flags.owndata
     assert not errors
+
+
+def test_signal_argument_supplies_its_samples_as_a_column():
+    column = snapshot(Signal(np.array([0.5, -0.5]), 1000), 1)
+    np.testing.assert_array_equal(column, np.array([[0.5], [-0.5]], np.float32), strict=True)
 
 
 @pytest.mark.skipif(os.getenv("LABDAG_TEST_MATLAB") != "1", reason="requires licensed MATLAB")

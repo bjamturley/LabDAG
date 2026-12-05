@@ -11,10 +11,10 @@ from PyQt6.QtWidgets import QFileDialog, QLineEdit, QToolButton
 import labdag as ld
 from labdag.graph import Graph
 from labdag.loader import load
-from labdag.plugins.default.data import LoadCSV, LoadJSON, LoadSQLite
 from labdag.plugins.default.functions.arrays import Iterator
+from labdag.plugins.default.functions.text import ParseJSON
 from labdag.plugins.default.geometry import Mesh
-from labdag.plugins.default.objects import Audio, Image, Video
+from labdag.plugins.default.objects import Image, Record, Signal, Table, Video
 from labdag.plugins.default.system import Directory
 from labdag.plugins.default.values import Path as PathNode
 from labdag.plugins.matlab import MATLABFunction
@@ -57,7 +57,7 @@ def test_desktop_files_preview_move_cancel_and_drop(app, tmp_path, snap):
         [QUrl.fromLocalFile(str(path)) for path in (csv, picture, model, other, tmp_path)]
         + [QUrl("https://example.com/image.png")]
     )
-    plugins = {"table": [LoadCSV, Image, Mesh, PathNode]}
+    plugins = {"objects": [Table, Image], "geometry": [Mesh], "values": [PathNode]}
     scene = Scene(plugins)
     view = View(scene)
     view.resize(800, 600)
@@ -82,7 +82,8 @@ def test_desktop_files_preview_move_cancel_and_drop(app, tmp_path, snap):
     start, end = QPoint(340, 120), QPoint(475, 210)
     drag(QDragEnterEvent, start)
     previews = list(scene.file_previews)
-    assert [type(item.node) for item in previews] == [LoadCSV, Image, Mesh, PathNode]
+    assert [type(item.node) for item in previews] == [Table, Image, Mesh, PathNode]
+    assert previews[0].node.value is None and previews[0].node.files == {"value": str(csv)}
     assert previews[1].node.value is None
     assert previews[1].node.files == {"value": str(picture)}
     assert previews[2].node.value is None and previews[2].node.files == {"value": str(model)}
@@ -101,7 +102,7 @@ def test_desktop_files_preview_move_cancel_and_drop(app, tmp_path, snap):
     data, image, mesh, path = scene.graph.nodes
     assert not scene.file_previews and edits
     assert scene.position(data) == first.pos()
-    assert data.path == str(csv) and list(data.sent["out"]) == [{"name": "mouse"}]
+    assert data.files == {"value": str(csv)} and list(data.sent["out"]) == [{"name": "mouse"}]
     assert image.sent["out"].pixelColor(0, 0) == QColor("red")
     np.testing.assert_array_equal(mesh.sent["vertices_out"], [[0, 0, 3], [2, 0, 3], [0, 4, 3]])
     np.testing.assert_array_equal(mesh.sent["faces_out"], [[0, 1, 2]])
@@ -115,18 +116,60 @@ def test_desktop_files_preview_move_cancel_and_drop(app, tmp_path, snap):
     view.close()
 
 
+@pytest.mark.parametrize(
+    ("kind", "filename", "content"),
+    [(Record, "trial.json", '{"trial":7}'), (Table, "trials.csv", "trial\n7\n")],
+)
+def test_value_picker_restores_the_file_after_a_wire(
+    app, tmp_path, monkeypatch, kind, filename, content
+):
+    path = tmp_path / filename
+    path.write_text(content, encoding="utf-8")
+    scene = Scene({"objects": [kind]})
+    scene.add(kind, QPointF())
+    scene.add(kind, QPointF(400, 0))
+    source, node = scene.graph.nodes
+
+    def pick(window, title, directory, file_filter):
+        assert f"*{path.suffix}" in file_filter
+        return str(path), file_filter
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", pick)
+    picker = scene.node_items[node].fields[node, "value"][0].currentWidget()
+    picker.findChild(QToolButton).click()
+    scene.graph.play()
+    scene.graph.flush()
+    scene.refresh()
+    assert node.files == {"value": str(path)}
+    assert node.sent["out"] is node.value
+    scene.graph.connect(source, "out", node, "value")
+    scene.rewire()
+    field = scene.node_items[node].fields[node, "value"][0]
+    assert isinstance(field.currentWidget(), Viewer)
+    scene.graph.disconnect(source, "out", node, "value")
+    scene.rewire()
+    scene.graph.flush()
+    scene.refresh()
+    picker = scene.node_items[node].fields[node, "value"][0].currentWidget()
+    assert picker.findChild(QLineEdit).text() == str(path)
+    assert node.sent["out"] is node.value
+    scene.graph.pause()
+
+
 def test_desktop_file_node_types(app, tmp_path):
     scene = Scene(load())
     for suffix, cls, port in (
         ("PNG", Image, "value"),
         ("mp4", Video, "value"),
-        ("wav", Audio, "value"),
+        ("wav", Signal, "value"),
         ("GLB", Mesh, "value"),
-        ("JSON", LoadJSON, "path"),
+        ("JSON", Record, "value"),
         ("m", MATLABFunction, "file"),
-        ("tsv", LoadCSV, "path"),
-        ("db", LoadSQLite, "path"),
-        ("sqlite3", LoadSQLite, "path"),
+        ("csv", Table, "value"),
+        ("tsv", Table, "value"),
+        ("db", Table, "value"),
+        ("sqlite", Table, "value"),
+        ("sqlite3", Table, "value"),
         ("unknown", PathNode, "value"),
     ):
         assert scene.file_node(tmp_path / f"sample.{suffix}") == (cls, port)
@@ -242,15 +285,15 @@ def test_unwired_input_offers_a_picker_and_undo_restores_a_stack_selection(
     scene.graph.pause()
 
 
-def test_wired_audio_input_opens_the_array_viewer_until_disconnected(app):
+def test_wired_signal_input_opens_the_array_viewer_until_disconnected(app):
     class Source(ld.Node):
         out = ld.Out(ld.Array)
 
-    window = Window({"objects": [Source, Audio]})
+    window = Window({"objects": [Source, Signal]})
     window.show()
     scene = window.scene
     scene.add(Source, QPointF())
-    scene.add(Audio, QPointF(400, 0))
+    scene.add(Signal, QPointF(400, 0))
     source, sink = scene.graph.nodes
     field = scene.node_items[sink].fields[sink, "value"][0]
     picker = field.currentWidget()
@@ -304,13 +347,42 @@ def test_missing_saved_file_opens_in_editor_and_can_be_replaced(app, monkeypatch
 
 def test_path_input_takes_text_from_an_iterator(tmp_path):
     for name in ("a", "b"):
-        (tmp_path / f"{name}.csv").write_text(f"{name}\n1\n")
+        (tmp_path / f"{name}.json").write_text(json.dumps(name))
     graph = Graph(failed=pytest.fail)
-    folder, each, load = (graph.add(cls) for cls in (Directory, Iterator, LoadCSV))
+    folder, each, load = (graph.add(cls) for cls in (Directory, Iterator, ParseJSON))
     graph.connect(folder, "out", each, "items")
     graph.connect(each, "out", load, "path")
     folder.path = str(tmp_path)
     graph.play()
     for _ in range(4):
         graph.flush()
-    assert list(load.sent["out"].columns) == ["b"]
+    assert load.sent["out"] == "b"
+
+
+def test_table_opens_each_wired_path_and_reloads_its_current_file(tmp_path):
+    selected = tmp_path / "selected.csv"
+    selected.write_text("trial\nlocal\n")
+    trials = tmp_path / "trials"
+    trials.mkdir()
+    for name in ("a", "b"):
+        (trials / f"{name}.csv").write_text(f"trial\n{name}\n")
+    graph = Graph(failed=pytest.fail)
+    folder, each, table = (graph.add(cls) for cls in (Directory, Iterator, Table))
+    graph.set_file(table, "value", str(selected))
+    graph.connect(folder, "out", each, "items")
+    graph.connect(each, "out", table, "value")
+    each.step = True
+    folder.path = str(trials)
+    graph.play()
+    for name in ("a", "b"):
+        each.trigger = True
+        each.trigger = False
+        graph.flush()
+        assert list(table.sent["out"]) == [{"trial": name}]
+    (trials / "b.csv").write_text("trial\nc\n")
+    table.reload = True
+    graph.flush()
+    assert list(table.sent["out"]) == [{"trial": "c"}]
+    graph.disconnect(each, "out", table, "value")
+    graph.flush()
+    assert list(table.sent["out"]) == [{"trial": "local"}]

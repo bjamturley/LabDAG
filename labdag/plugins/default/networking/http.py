@@ -32,7 +32,7 @@ class HTTP(ld.Node):
     body = ld.In(ld.Text, multiline=True)
     send = ld.In(ld.Trigger)
     status = ld.Out(ld.Number, place="top")
-    response_headers = ld.Out(ld.Any)
+    response_headers = ld.Out(ld.Record)
     out = ld.Out(ld.Text)
     received = ld.Out(ld.Trigger)
 
@@ -134,7 +134,7 @@ class Webhook(ld.Node):
     reply = ld.In(ld.Text, "OK")
     bound_port = ld.Out(ld.Number)
     target = ld.Out(ld.Text)
-    headers = ld.Out(ld.Any)
+    headers = ld.Out(ld.Record)
     out = ld.Out(ld.Text)
     received = ld.Out(ld.Trigger)
 

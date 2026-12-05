@@ -1,8 +1,8 @@
 """LabDAG: a node graph that processes data from any source on device.
 
 A plugin builds on the names of this module. The modules beside it hold the types, the base
-nodes, and the widgets of each kind of data: audio, geometry, images, mesh, preview, stats,
-tables, and video.
+nodes, and the widgets of each kind of data: geometry, images, mesh, preview, signals,
+stats, tables, and video.
 """
 
 from labdag.graph import (
@@ -22,6 +22,7 @@ from labdag.graph import (
     ObjectNode,
     Out,
     Path,
+    Record,
     Stack,
     Text,
     Trigger,
@@ -45,6 +46,7 @@ __all__ = [
     "ObjectNode",
     "Out",
     "Path",
+    "Record",
     "Stack",
     "Text",
     "Trigger",

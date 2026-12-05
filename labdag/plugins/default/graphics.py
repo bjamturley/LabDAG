@@ -16,8 +16,8 @@ from PyQt6.QtGui import (
 
 import labdag as ld
 from labdag import images
-from labdag.geometry import Line, Point, Shape, ShapeType
-from labdag.images import Image
+from labdag.geometry import BoxType, GeometryInput, Line, Point, Shape, ShapeType
+from labdag.images import Image, ImageType
 from labdag.video import GraphicsNode, Video
 
 MENU = "functions.graphics"
@@ -37,6 +37,24 @@ class Dimensions(GraphicsNode):
         image = frame.image if isinstance(frame, Video) else frame
         self.width = image.width() if image is not None else None
         self.height = image.height() if image is not None else None
+
+
+class Crop(GraphicsNode):
+    """Keeps the pixels that overlap the box. A missing box keeps the full frame.
+
+    Wire a Box to select a rectangle in source pixels. A box outside the frame clears the output.
+    """
+
+    KIND = "labdag.crop"
+    box = GeometryInput(BoxType)
+
+    def transform(self, image):
+        if self.box is None:
+            return image
+        region = self.box.bounds.intersected(QRectF(image.rect()))
+        if region.isEmpty():
+            return None
+        return Image(image.copy(region.toAlignedRect()))
 
 
 class Resize(GraphicsNode):
@@ -98,6 +116,27 @@ class Invert(GraphicsNode):
         inverted = Image(image.convertToFormat(QImage.Format.Format_RGBA8888))
         inverted.invertPixels()
         return inverted
+
+
+class Difference(GraphicsNode):
+    """Shows the absolute RGB difference from a reference image of the same size.
+
+    Equal colors produce black. The output keeps the source frame's alpha channel.
+    """
+
+    KIND = "labdag.difference"
+    reference = ld.In(ImageType)
+
+    def transform(self, image):
+        if self.reference is None:
+            return None
+        if image.size() != self.reference.size():
+            raise ValueError("The frame and reference must have the same dimensions.")
+        rgba = images.pixels(image)
+        reference = images.pixels(self.reference)
+        delta = np.subtract(rgba[..., :3], reference[..., :3], dtype=np.int16)
+        rgba[..., :3] = np.abs(delta)
+        return Image.from_array(rgba)
 
 
 def pixel_path(shape):

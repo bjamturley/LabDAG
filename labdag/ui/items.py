@@ -191,7 +191,7 @@ class Title(QLineEdit):
 
 
 class Corner(QGraphicsPathItem):
-    """The handle at the corner of a node that has a figure. A drag resizes the figure."""
+    """Drag this handle to resize the node's figure or field."""
 
     def __init__(self, item):
         super().__init__(item)
@@ -203,7 +203,7 @@ class Corner(QGraphicsPathItem):
         self.setCursor(Qt.CursorShape.SizeFDiagCursor)
 
     def mousePressEvent(self, event):
-        self.size = self.parentItem().figure.size()
+        self.size = self.parentItem().resize_target.size()
 
     def mouseMoveEvent(self, event):
         moved = event.scenePos() - event.buttonDownScenePos(Qt.MouseButton.LeftButton)
@@ -317,6 +317,11 @@ class NodeItem(QGraphicsItem):
                         self.sink(owner)
         else:
             self.build_body(own, hidden)
+        self.resize_target = self.figure
+        if (field := getattr(node, "resizable_field", None)) and (node, field) in self.fields:
+            self.resize_target = self.fields[node, field][0]
+            if "size" in look:
+                self.resize_target.setFixedSize(QSize(*look["size"]))
         self.panel.ensurePolished()
         self.fit_panel()
         self.proxy = QGraphicsProxyWidget(self)
@@ -329,7 +334,7 @@ class NodeItem(QGraphicsItem):
                 -PORT_RADIUS, -PORT_RADIUS, 2 * PORT_RADIUS, 2 * PORT_RADIUS, self
             )
             self.stubs[side].setBrush(QColor("#9e9e9e"))
-        self.corner = Corner(self) if self.figure and not self.minimized else None
+        self.corner = Corner(self) if self.resize_target else None
         self.arrange()
 
     def build_header(self):
@@ -622,9 +627,11 @@ class NodeItem(QGraphicsItem):
             self.corner.setPos(frame.bottomRight())
 
     def resize(self, size):
-        """Gives the figure a size and fits the node to it."""
-        self.figure.setFixedSize(size.expandedTo(SMALLEST))
-        self.look["size"] = [self.figure.width(), self.figure.height()]
+        """Fits the node around the resized widget."""
+        target = self.resize_target
+        minimum = SMALLEST if target is self.figure else target.minimumSizeHint()
+        target.setFixedSize(size.expandedTo(minimum))
+        self.look["size"] = [target.width(), target.height()]
         self.fit_panel()
         self.arrange()
         self.scene().trace(self)
