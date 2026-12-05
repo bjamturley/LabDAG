@@ -166,6 +166,9 @@ class Table(TablePreview, ld.ObjectNode):
     def __init__(self, graph):
         super().__init__(graph)
         self.history = {}
+        self.log_id = object()
+        self.cleared_rows = 0
+        self.log_token = object()
         self.row_count = 0
 
     @property
@@ -208,7 +211,9 @@ class Table(TablePreview, ld.ObjectNode):
                 self.out = self.value
             return
         if "clear" in ports:
+            self.log_token = object()
             self.history.clear()
+            self.cleared_rows += self.row_count
             self.row_count = 0
         append = any(port.endswith(".value") for port in ports)
         history, columns = {}, {}
@@ -220,10 +225,23 @@ class Table(TablePreview, ld.ObjectNode):
             if append:
                 cells.append(entry.value)
             history[entry.prefix] = columns[name] = cells
+        if tuple(history) != tuple(self.history):
+            self.log_token = object() if not self.row_count else None
         self.history = history
         if append:
             self.row_count += 1
-        self.out = TableValue(columns, row_count=self.row_count)
+        if append and any(
+            type(entry.value) not in (int, float, bool, str, bytes, type(None))
+            and not isinstance(entry.value, np.integer | np.floating | np.bool_)
+            for entry in entries
+        ):
+            self.log_token = None
+        self.out = TableValue(
+            columns,
+            row_count=self.row_count,
+            log_token=self.log_token,
+            log_position=(self.log_id, self.cleared_rows),
+        )
 
     def draw(self, figure):
         super().draw(figure)

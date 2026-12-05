@@ -12,7 +12,8 @@ import numpy as np
 import pytest
 
 from labdag.graph import Graph
-from labdag.plugins.default.outputs import SaveCSV
+from labdag.plugins.default.objects import Table
+from labdag.plugins.default.outputs import SaveTable
 from labdag.plugins.matlab import ARRAY_CLASSES, MATLABFunction, snapshot
 from labdag.signals import Signal
 
@@ -74,13 +75,16 @@ def sdk(monkeypatch):
 def test_peak_call_publishes_one_csv_row_and_reuses_engine(rig, sdk, tmp_path):
     graph, node, errors = rig
     engine = sdk.start_matlab.return_value
-    writer = graph.add(SaveCSV)
-    graph.push(writer, "columns")
+    table = graph.add(Table)
+    writer = graph.add(SaveTable)
+    writer.path = str(tmp_path / "peaks.csv")
+    graph.flush()
+    graph.connect(table, "out", writer, "table")
+    graph.push(table, "columns")
     graph.push(node, "results")
     for i, label in enumerate(("peak", "sample")):
-        graph.connect(node, f"results.{i}.out", writer, f"columns.{i}.value")
-        writer.columns[i].label = label
-    writer.path = str(tmp_path / "peaks.csv")
+        graph.connect(node, f"results.{i}.out", table, f"columns.{i}.value")
+        table.columns[i].label = label
     block = np.array([-2, 5, -7, 4], dtype=np.float32)
     node.args[0].value = block
     graph.flush()
@@ -223,14 +227,14 @@ def test_saved_graph_opens_without_matlab_and_reports_setup_on_trigger(rig, monk
     graph, node, errors = rig
     monkeypatch.setitem(sys.modules, "matlab", None)
     monkeypatch.delitem(sys.modules, "matlab.engine", raising=False)
-    writer = graph.add(SaveCSV)
+    table = graph.add(Table)
     graph.push(node, "results")
     graph.move(node, "results", 1, 0)
-    graph.connect(node, "results.1.out", writer, "columns.0.value")
+    graph.connect(node, "results.1.out", table, "columns.0.value")
     saved = graph.dump()
     graph.pause()
     reopened = Graph(failed=errors.append)
-    copy, _ = reopened.load(saved, [MATLABFunction, SaveCSV])
+    copy, _ = reopened.load(saved, [MATLABFunction, Table])
     reopened.play()
     try:
         reopened.flush()

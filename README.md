@@ -6,9 +6,13 @@
 
 [![CI](https://github.com/bjamturley/LabDAG/actions/workflows/ci.yml/badge.svg)](https://github.com/bjamturley/LabDAG/actions/workflows/ci.yml)
 
-LabDAG is a Python dataflow workbench and editor. Because all functionality lives as simple Python modules, writing plugins for custom hardware and software is a breeze. LabDAG comes with several third-party integrations available.
+LabDAG is a Python dataflow workbench and editor. Because all functionality lives as simple visual Python modules, writing plugins for custom hardware and software is a breeze. LabDAG comes with several third-party integrations available.
 
 It also plays very friendly with your AI coding agent of choice for simple iteration. All key functions are exposed for headless development.
+
+<p align="center">
+  <img src="labdag/media/example.gif" alt="LabDAG example" width="80%">
+</p>
 
 ## Installation
 
@@ -188,15 +192,3 @@ Override `figure()` to return a `QWidget` and `draw(figure)` to update it after 
 
 ```bash
 uv run pytest tests/test_contract.py
-```
-
-## Codebase
-
-| Path | Contents |
-| :--- | :--- |
-| [labdag/graph.py](labdag/graph.py) | The core: `DataType`, the ports, `Node`, and `Graph` |
-| `labdag/geometry.py`, `images.py`, `mesh.py`, `signals.py`, `tables.py`, `video.py` | The types, base nodes, and previews of each kind of data |
-| [labdag/loader.py](labdag/loader.py) | Plugin discovery |
-| [labdag/ui](labdag/ui) | The editor: window, canvas, node items, widgets, and chips |
-| [labdag/plugins](labdag/plugins) | The built-in nodes in `default`, and one package per third-party plugin |
-| [tests/test_contract.py](tests/test_contract.py) | The rules that every node of every plugin meets |

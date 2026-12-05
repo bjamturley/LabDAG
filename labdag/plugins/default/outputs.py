@@ -1,16 +1,11 @@
 """Sound, notifications, and files."""
 
-import csv
-import json
 import logging
 import pickle
 import smtplib
-import sqlite3
 import ssl
 import threading
-from collections import defaultdict, deque
-from contextlib import closing
-from datetime import date, time
+from collections import deque
 from email.headerregistry import Address
 from email.message import EmailMessage
 from email.utils import formatdate
@@ -25,7 +20,8 @@ import labdag as ld
 from labdag.devices import Device
 from labdag.images import ImageType
 from labdag.signals import SAMPLE_RATE, Signal, SignalType
-from labdag.tables import column_labels, labeled_columns, sql_identifier
+from labdag.table_export import TableExport
+from labdag.tables import TableType
 from labdag.video import ImageBufferType, Mp4Recording
 
 
@@ -228,99 +224,34 @@ class Email(ld.Node):
             smtp.send_message(message)
 
 
-def cell(value):
-    """Encode a NumPy array or the samples of a signal as JSON text for a cell."""
-    if isinstance(value, Signal):
-        value = value.samples
-    return json.dumps(value.tolist()) if isinstance(value, np.ndarray) else value
+class SaveTable(ld.Node):
+    """Append new rows from a growing table. Existing rows and column names must match.
 
-
-class SaveCSV(ld.Node):
-    """Adds a line to the CSV file at `path` when any column receives a value.
-
-    The line holds the latest value of every column. The first line of the file holds the labels.
-    A column without a label takes the name of the type it receives. Each row follows the file's
-    header. Columns with the same label fill its matching fields in stack-key order.
+    Clear the source Table to start a new batch and keep the rows already on disk.
+    Turn on overwrite to save the whole table, including edits and deletions.
+    CSV and XLSX replace the file. SQLite replaces the data table in the database.
     """
 
-    KIND = "labdag.save_csv"
+    KIND = "labdag.save_table"
+    table = ld.In(TableType)
     path = ld.In(ld.Path)
-    columns = labeled_columns()
+    format = ld.In(ld.Text, "CSV", choices=("CSV", "SQLite", "XLSX"))
+    overwrite = ld.In(ld.Bool, False)
 
-    def start(self):
-        self.file = None
+    def __init__(self, graph):
+        super().__init__(graph)
+        self.export = TableExport()
 
     def update(self, ports):
-        if "path" in ports:
-            self.stop()
-        if not any(port.endswith(".value") for port in ports):
+        replace = self.overwrite and "overwrite" in ports
+        if self.table is None or ("table" not in ports and not replace):
             return
         if not self.path:
             raise ValueError("Missing file path.")
-        if not self.file:
-            self.file = open(self.path, "a+", encoding="utf-8", newline="")  # noqa: SIM115
-        columns = self.columns
-        names = column_labels(columns)
-        self.file.seek(0)
-        header = next(csv.reader(self.file), None)
-        if header is not None and sorted(header) != sorted(names):
-            raise ValueError("CSV columns differ from the file header. Choose a new file.")
-        self.file.seek(0, 2)
-        lines = csv.writer(self.file)
-        if header is None:
-            header = names
-            lines.writerow(header)
-        values = defaultdict(deque)
-        for _, name, column in sorted(zip(self.stacks["columns"], names, columns, strict=True)):
-            values[name].append(cell(column.value))
-        lines.writerow(values[name].popleft() for name in header)
-        self.file.flush()
+        self.export.save(self.table, self.path, self.format, self.overwrite)
 
     def stop(self):
-        if self.file:
-            self.file.close()
-            self.file = None
-
-
-class SaveSQLite(ld.Node):
-    """Append one row to a SQLite table when any column receives a value.
-
-    The first row creates the table if needed. Give each column a distinct label.
-    A blank label uses the wire type. Lists, arrays, and JSON objects use JSON text.
-    Dates and times use ISO 8601 text.
-    """
-
-    KIND = "labdag.save_sqlite"
-    path = ld.In(ld.Path)
-    table = ld.In(ld.Text, "data")
-    columns = labeled_columns()
-
-    def update(self, ports):
-        if not any(port.endswith(".value") for port in ports):
-            return
-        if not self.path:
-            raise ValueError("Missing file path.")
-        table = sql_identifier(self.table)
-        columns = self.columns
-        names = column_labels(columns)
-        if len({name.casefold() for name in names}) != len(names):
-            raise ValueError("Give each SQLite column a distinct label.")
-        fields = ", ".join(sql_identifier(name) for name in names)
-        values = []
-        for column in columns:
-            value = cell(column.value)
-            if isinstance(value, np.generic):
-                value = value.item()
-            if isinstance(value, list | dict):
-                value = json.dumps(value)
-            elif isinstance(value, date | time):
-                value = value.isoformat()
-            values.append(value)
-        placeholders = ", ".join("?" for _ in values)
-        with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("BEGIN")
-            db.execute(f"CREATE TABLE IF NOT EXISTS {table} ({fields})")
-            db.execute(f"INSERT INTO {table} ({fields}) VALUES ({placeholders})", values)
+        self.export.close()
 
 
 class SaveAudio(ld.Node):

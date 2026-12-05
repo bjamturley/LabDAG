@@ -142,7 +142,7 @@ def test_loader_finds_components_in_menu_order():
         ("functions.table", ["Column", "Filter", "Sort", "Transpose"]),
         ("functions.text", ["Format", "Match", "ParseJSON", "Split"]),
         ("logic", ["AND", "IF", "NAND", "NOR", "NOT", "OR", "XNOR", "XOR"]),
-        ("events", ["Button", "Clock", "Delay", "Scheduler"]),
+        ("events", ["Button", "Clock", "Delay", "Listener", "Scheduler"]),
         (
             "system",
             [
@@ -164,10 +164,9 @@ def test_loader_finds_components_in_menu_order():
                 "Email",
                 "Notification",
                 "SaveAudio",
-                "SaveCSV",
                 "SaveImage",
                 "SaveRaw",
-                "SaveSQLite",
+                "SaveTable",
                 "SaveVideo",
                 "Speakers",
             ],
@@ -189,10 +188,9 @@ def test_outputs_load_without_portaudio(monkeypatch):
         "Email",
         "Notification",
         "SaveAudio",
-        "SaveCSV",
         "SaveImage",
         "SaveRaw",
-        "SaveSQLite",
+        "SaveTable",
         "SaveVideo",
     }
     assert Graph().add(nodes["Speakers"]).devices == {}
@@ -214,12 +212,36 @@ def test_each_concrete_default_data_type_has_a_node():
         assert cls.ports["out"].type == kind
 
 
+def test_single_item_bundle_sends_the_current_value_only_on_each_trigger():
+    graph = playing()
+    source, bundle, sink = (graph.add(NODES[name]) for name in ("Text", "Bundle", "List"))
+    button = graph.add(NODES["Button"])
+    graph.connect(source, "out", bundle, "items.0.value")
+    graph.connect(button, "out", bundle, "trigger")
+    graph.connect(bundle, "items.0.out", sink, "append")
+    assert graph.resolve(bundle, "items.0.out") == ld.Text
+
+    source.value = "first"
+    graph.flush()
+    assert "items.0.out" not in bundle.sent
+    press(graph, button)
+    source.value = "second"
+    graph.flush()
+    assert bundle.sent["items.0.out"] == "first"
+    press(graph, button)
+    press(graph, button)
+    assert sink.items == ["first", "second", "second"]
+
+
 def test_gate_sends_current_values_on_open_and_updates_while_enabled():
     graph = playing()
     source, gate, sink = (graph.add(NODES[name]) for name in ("Text", "Gate", "List"))
     graph.connect(source, "out", gate, "items.0.value")
     graph.connect(gate, "items.0.out", sink, "append")
     assert graph.resolve(gate, "items.0.out") == ld.Text
+    states = graph.add(NODES["List"])
+    graph.connect(gate, "out", states, "append")
+    assert graph.resolve(gate, "out") == ld.Bool
 
     graph.push(gate, "items")
     number = graph.add(NODES["Number"])
@@ -246,6 +268,7 @@ def test_gate_sends_current_values_on_open_and_updates_while_enabled():
     graph.flush()
     assert sink.items == ["first", "", "", "latest", "next"]
     assert numbers.items == [89, 89, 2]
+    assert states.items == [True, True, False, True]
 
 
 def test_merge_forwards_simultaneous_updates_in_stack_order():
@@ -1075,16 +1098,17 @@ def test_random_nodes_repeat_the_seeded_sequence_independently():
     assert copy.sent["out"] != draws[0]
 
 
-def test_save_csv_writes_one_row_per_bundle_delivery(tmp_path):
+def test_bundle_delivers_one_row_to_save_table(tmp_path):
     graph = playing()
-    button, number, date, tone, bundle, table = (
+    button, number, date, tone, bundle, table, save = (
         graph.add(NODES[name])
-        for name in ("Button", "Number", "Date", "Waveform", "Bundle", "SaveCSV")
+        for name in ("Button", "Number", "Date", "Waveform", "Bundle", "Table", "SaveTable")
     )
     for _ in range(2):
         graph.push(bundle, "items")
         graph.push(table, "columns")
-    graph.send(table, "path", str(tmp_path / "log.csv"))
+    graph.send(save, "path", str(tmp_path / "log.csv"))
+    graph.connect(table, "out", save, "table")
     graph.send(tone, "duration", 4 / 48000)
     graph.send(tone, "frequency", 12000.0)
     graph.send(date, "value", datetime.date(2001, 2, 3))
@@ -1098,7 +1122,6 @@ def test_save_csv_writes_one_row_per_bundle_delivery(tmp_path):
     assert set(bundle.outputs) == {f"items.{i}.out" for i in range(3)}
     assert graph.resolve(bundle, "items.1.out").name == "Date"
     graph.flush()
-    assert not (tmp_path / "log.csv").exists()
     for value in (101.5, 99.0):
         graph.send(number, "value", value)
         press(graph, button)
@@ -1106,7 +1129,7 @@ def test_save_csv_writes_one_row_per_bundle_delivery(tmp_path):
     with open(tmp_path / "log.csv", newline="") as file:
         header, first, second = csv.reader(file)
     assert header == ["map", "Date", "Signal"]
-    assert first[:2] == ["101.5", "03.02.2001"] and second[:2] == ["99.0", "03.02.2001"]
+    assert first[:2] == ["101.5", "2001-02-03"] and second[:2] == ["99.0", "2001-02-03"]
     np.testing.assert_allclose(json.loads(first[2]), [0, 1, 0, -1], atol=1e-6)
 
 
@@ -1145,58 +1168,6 @@ def test_time_round_trip_keeps_precision_with_a_short_display_format():
     clock = restored.nodes[0]
     assert clock.value == value
     assert str(clock.value) == "12:34"
-
-
-def test_save_csv_keeps_existing_rows_when_the_columns_change(tmp_path):
-    errors = []
-    graph = Graph(failed=errors.append)
-    number, tone, table = (graph.add(NODES[name]) for name in ("Number", "Waveform", "SaveCSV"))
-    graph.push(table, "columns")
-    graph.connect(number, "out", table, "columns.0.value")
-    graph.connect(tone, "out", table, "columns.1.value")
-    graph.play()
-    graph.flush()
-    assert errors == ["SaveCSV: Missing file path."]
-    path = tmp_path / "data.csv"
-    table.path = str(path)
-    number.value = 1.0
-    graph.flush()
-    graph.pause()
-    original = path.read_bytes()
-    graph.send(table, "columns.0.label", "X")
-    graph.pop(table, "columns", 1)
-    graph.play()
-    number.value = 2.0
-    graph.flush()
-    assert path.read_bytes() == original
-    assert errors[-1] == "SaveCSV: CSV columns differ from the file header. Choose a new file."
-    table.path = str(tmp_path / "new.csv")
-    number.value = 2.0
-    graph.flush()
-    graph.pause()
-    assert (tmp_path / "new.csv").read_text().splitlines() == ["X", "2.0"]
-
-
-@pytest.mark.parametrize("second_label", ["heart\nrate", "pressure"])
-def test_save_csv_matches_values_to_the_original_header_after_reorder(tmp_path, second_label):
-    graph = Graph()
-    table = graph.add(NODES["SaveCSV"])
-    graph.push(table, "columns")
-    path = tmp_path / "log.csv"
-    table.path = str(path)
-    pressure, heart_rate = table.columns
-    pressure.label, heart_rate.label = "pressure", second_label
-    pressure.value, heart_rate.value = 97, 415
-    graph.play()
-    graph.flush()
-    graph.pause()
-    graph.move(table, "columns", 1, 0)
-    pressure.value, heart_rate.value = 98, 420
-    graph.play()
-    graph.flush()
-    graph.pause()
-    with path.open(newline="") as file:
-        assert list(csv.reader(file)) == [["pressure", second_label], ["97", "415"], ["98", "420"]]
 
 
 def test_paste_restores_timer_inputs_and_delivers_the_initial_count_once():
@@ -1349,6 +1320,22 @@ def test_scheduler_handles_changes_before_a_queued_signal(action, monkeypatch):
         assert sink.fired == (1 if action == "resend" else 0)
     finally:
         graph.pause()
+
+
+def test_listener_passes_each_input_through_and_fires_once():
+    graph = playing()
+    listener, sink = graph.add(NODES["Listener"]), graph.add(Sink)
+    graph.connect(listener, "out", sink, "value")
+    graph.connect(listener, "trigger", sink, "trigger")
+    graph.flush()
+    assert sink.fired == 0
+
+    array = np.arange(3)
+    for count, value in enumerate((array, array, False, None), 1):
+        graph.send(listener, "value", value)
+        graph.flush()
+        assert sink.value is value
+        assert sink.fired == count
 
 
 def test_delay_fires_once_per_trigger_after_its_duration():

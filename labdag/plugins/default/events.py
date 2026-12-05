@@ -25,6 +25,20 @@ class Button(ld.Node):
             self.out = True
 
 
+class Listener(ld.Node):
+    """Passes each input value through and fires a trigger when it arrives."""
+
+    KIND = "labdag.listener"
+    value = ld.In(ld.Any)
+    out = ld.Out(ld.Any, like="value")
+    trigger = ld.Out(ld.Trigger)
+
+    def update(self, ports):
+        if "value" in ports:
+            self.out = self.value
+            self.trigger = True
+
+
 class Delay(ld.Node):
     """Fires once per trigger after its duration elapses. Pausing cancels pending triggers."""
 

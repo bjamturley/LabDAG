@@ -1,0 +1,328 @@
+"""Incremental export of table snapshots."""
+
+import csv
+import hashlib
+import json
+import math
+import os
+import pickle
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import date, time
+from pathlib import Path
+
+import numpy as np
+from PyQt6.QtCore import QIODevice, QSaveFile
+
+from labdag.geometry import Point
+from labdag.signals import Signal
+from labdag.tables import sql_identifier
+
+
+def cell(value):
+    if isinstance(value, Point):
+        return str(value)
+    if isinstance(value, Signal):
+        value = value.samples
+    if isinstance(value, np.ndarray):
+        value = value.tolist()
+    elif isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, list | dict):
+        return json.dumps(value)
+    if isinstance(value, date | time):
+        return value.isoformat()
+    return value
+
+
+def rows(table, start=0):
+    if not table.columns:
+        return (() for _ in range(start, len(table)))
+    columns = (values[start:] for values in table.columns.values())
+    return (tuple(map(cell, row)) for row in zip(*columns, strict=True))
+
+
+def fingerprints(table, count, file_format):
+    """Hash native columns in bulk. Object columns need their exported scalar values."""
+    result = []
+    for values in table.columns.values():
+        prefix = values[:count]
+        if values.dtype.hasobject:
+            cells = map(cell, prefix)
+            if file_format == "CSV":
+                cells = ("" if v is None else str(v) for v in cells)
+            data = pickle.dumps(tuple(cells), protocol=5)
+        else:
+            data = np.ascontiguousarray(prefix).view(np.uint8)
+        result.append(hashlib.sha256(data).digest())
+    return tuple(result)
+
+
+@contextmanager
+def replacement(path, mode, **options):
+    file = QSaveFile(str(path))
+    if not file.open(QIODevice.OpenModeFlag.WriteOnly):
+        raise OSError(file.errorString())
+    with open(file.handle(), mode, closefd=False, **options) as stream:
+        yield stream
+    if not file.commit():
+        raise OSError(file.errorString())
+
+
+def verify_prefix(table, header, saved, file_format, archived):
+    if file_format == "XLSX":
+        header = ("" if name is None else name for name in header)
+    if tuple(table.columns) != tuple(header):
+        raise ValueError("The saved columns differ. Turn on overwrite to replace the table.")
+    for _ in range(archived):
+        if next(saved, None) is None:
+            raise ValueError("The file is missing rows from a previous batch.")
+    count = 0
+    incoming = rows(table)
+    for count, stored in enumerate(saved, 1):
+        row = next(incoming, None)
+        if row is None:
+            raise ValueError(
+                f"Row {archived + count} is missing. Turn on overwrite to replace the table."
+            )
+        if file_format == "CSV":
+            row = tuple("" if v is None else str(v) for v in row)
+        elif file_format == "XLSX":
+            row = tuple(excel_value(v) for v in row)
+            stored = tuple(excel_value(v) for v in stored)
+        else:
+            row = tuple(None if isinstance(v, float) and math.isnan(v) else v for v in row)
+        if row != tuple(stored):
+            raise ValueError(
+                f"Row {archived + count} differs. Turn on overwrite to replace the table."
+            )
+    return count
+
+
+def excel_value(value):
+    # XLSX stores numbers with up to 16 significant digits and empty text as blank.
+    if isinstance(value, (float, int)) and not isinstance(value, bool):
+        return float(format(value, ".16g")) if math.isfinite(value) else None
+    return None if value == "" else value
+
+
+class TableExport:
+    """Keep progress for the active destination. Recheck the file after external changes."""
+
+    def __init__(self):
+        self.destination = None
+        self.position = None
+        self.archived = 0
+        self.stamp = None
+        self.db = None
+        self.version = None
+        self.book = None
+        self.count = 0
+        self.schema = None
+        self.log_token = None
+        self.digests = None
+
+    def close(self):
+        if self.db is not None:
+            self.db.close()
+            self.db = None
+        self.book = None
+        self.stamp = None
+
+    def save(self, table, path, file_format, overwrite):
+        path = Path(path).absolute()
+        if self.destination != (path, file_format):
+            self.close()
+            self.destination = path, file_format
+            self.position = None
+            self.archived = 0
+        try:
+            info = path.stat()
+            stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+        except FileNotFoundError:
+            stamp = None
+        if not overwrite and stamp is None and not len(table):
+            return
+        if (
+            file_format == "SQLite"
+            and self.db is not None
+            and (stamp is None or self.stamp is None or stamp[:2] != self.stamp[:2])
+        ):
+            self.close()
+        known = stamp is not None and stamp == self.stamp
+        schema = tuple((name, values.dtype) for name, values in table.columns.items())
+
+        archived = 0
+        position = table.log_position
+        if (
+            not overwrite
+            and stamp
+            and position
+            and self.position
+            and position[0] is self.position[0]
+        ):
+            cleared = position[1] - self.position[1]
+            if cleared not in (0, self.count):
+                raise ValueError("Table cleared rows before Save Table could save them.")
+            archived = self.archived + cleared
+
+        try:
+            if file_format == "SQLite":
+                if self.db is None:
+                    self.db = sqlite3.connect(path)
+                with self.db as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    version = db.execute("PRAGMA data_version").fetchone()[0]
+                    known = known and version == self.version
+                    start = self.start_row(table, schema, known, overwrite, archived)
+                    self.write_sqlite(table, start, overwrite, archived)
+                    self.version = version
+            else:
+                start = self.start_row(table, schema, known, overwrite, archived)
+                if file_format == "CSV":
+                    self.write_csv(table, path, start, overwrite, archived)
+                else:
+                    self.write_excel(table, path, start, overwrite, known, stamp, archived)
+            if (
+                not overwrite
+                and known
+                and position == self.position
+                and start == self.count == len(table)
+            ):
+                return
+            self.position = position
+            self.archived = archived
+            self.count = len(table)
+            self.schema = schema
+            self.log_token = table.log_token
+            self.digests = (
+                fingerprints(table, self.count, file_format) if self.log_token is None else None
+            )
+            info = path.stat()
+            self.stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+        except Exception:
+            self.stamp = None
+            self.book = None
+            raise
+
+    def start_row(self, table, schema, known, overwrite, archived):
+        if overwrite:
+            return 0
+        if known and (archived != self.archived or not self.count):
+            same_columns = tuple(table.columns) == tuple(name for name, _ in self.schema)
+            if same_columns and (archived >= self.archived):
+                return 0
+            return None
+        if known and schema == self.schema and len(table) >= self.count:
+            if table.log_token is not None and table.log_token is self.log_token:
+                return self.count
+            if (
+                self.digests is not None
+                and fingerprints(table, self.count, self.destination[1]) == self.digests
+            ):
+                return self.count
+        return None
+
+    def write_sqlite(self, table, start, overwrite, archived):
+        if not table.columns:
+            raise ValueError("SQLite requires at least one column.")
+        if start is None:
+            exists = self.db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name = 'data' COLLATE NOCASE"
+            ).fetchone()
+            if archived and not exists:
+                raise ValueError("The data table is missing rows from a previous batch.")
+            if exists:
+                with closing(self.db.execute("SELECT * FROM data")) as saved:
+                    names = (c[0] for c in saved.description)
+                    start = verify_prefix(table, names, saved, "SQLite", archived)
+        if overwrite:
+            self.db.execute("DROP TABLE IF EXISTS data")
+        if overwrite or start is None:
+            fields = ", ".join(map(sql_identifier, table.columns))
+            self.db.execute(f"CREATE TABLE data ({fields})")
+            start = 0
+        if start < len(table):
+            params = ", ".join("?" for _ in table.columns)
+            self.db.executemany(f"INSERT INTO data VALUES ({params})", rows(table, start))
+
+    def write_csv(self, table, path, start, overwrite, archived):
+        options = {"encoding": "utf-8", "newline": ""}
+        if overwrite:
+            with replacement(path, "w", **options) as stream:
+                writer = csv.writer(stream)
+                if table.columns or len(table):
+                    writer.writerow(table.columns)
+                writer.writerows(rows(table))
+            return
+        if start == len(table):
+            return
+        with path.open("a+b") as raw:
+            end = raw.tell()
+            if archived and not end:
+                raise ValueError("The file is missing rows from a previous batch.")
+            if end and start is None:
+                with open(raw.fileno(), encoding="utf-8-sig", newline="", closefd=False) as stream:
+                    stream.seek(0)
+                    reader = csv.reader(stream, strict=True)
+                    start = verify_prefix(table, next(reader, ()), reader, "CSV", archived)
+                if start == len(table):
+                    return
+            try:
+                if end:
+                    raw.seek(-1, os.SEEK_END)
+                    if raw.read(1) not in (b"\n", b"\r"):
+                        raw.write(b"\r\n")
+                        raw.flush()
+                with open(raw.fileno(), "a", closefd=False, **options) as stream:
+                    writer = csv.writer(stream)
+                    if not end and (table.columns or len(table)):
+                        writer.writerow(table.columns)
+                    writer.writerows(rows(table, start or 0))
+            except Exception:
+                raw.truncate(end)
+                raise
+
+    def write_excel(self, table, path, start, overwrite, known, stamp, archived):
+        from openpyxl import Workbook, load_workbook
+
+        if len(table) and not table.columns:
+            raise ValueError("XLSX requires at least one column to store rows.")
+        if len(table.columns) > 16384 or archived + len(table) > 1048575:
+            raise ValueError("The table exceeds the XLSX row or column limit.")
+        if not overwrite and start == len(table):
+            return
+        if archived and not stamp[2]:
+            raise ValueError("The file is missing rows from a previous batch.")
+        if overwrite or stamp is None or not stamp[2]:
+            self.book = Workbook()
+            start = 0
+        elif self.book is None or not known:
+            with path.open("rb") as stream:
+                self.book = load_workbook(stream)
+        sheet = self.book.active
+        if start is None:
+            saved = iter(sheet.values)
+            header = next(saved, None)
+            if archived and header is None:
+                raise ValueError("The sheet is missing rows from a previous batch.")
+            start = 0 if header is None else verify_prefix(table, header, saved, "XLSX", archived)
+            if header is not None and start == len(table):
+                return
+        if start == 0 and not archived:
+            self.write_excel_row(sheet, 1, table.columns)
+        for index, row in enumerate(rows(table, start), archived + start + 2):
+            self.write_excel_row(sheet, index, row)
+        with replacement(path, "wb") as stream:
+            self.book.save(stream)
+
+    @staticmethod
+    def write_excel_row(sheet, index, row):
+        if row and all(value is None for value in row):
+            sheet.cell(index, 1, "")
+        for column, value in enumerate(row, 1):
+            target = sheet.cell(index, column, value)
+            if isinstance(value, str):
+                if len(value) > 32767:
+                    raise ValueError("An XLSX cell exceeds 32,767 characters.")
+                target.data_type = "s"

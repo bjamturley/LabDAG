@@ -1,3 +1,4 @@
+import csv
 import json
 import sqlite3
 from contextlib import closing
@@ -5,18 +6,19 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
+from openpyxl import load_workbook
 
 import labdag as ld
+from labdag.geometry import Point
 from labdag.graph import Graph, value_type
-from labdag.plugins.default.functions import Convert
+from labdag.plugins.default.functions import Convert, Counter, Python
 from labdag.plugins.default.functions.arrays import Get, Iterator, Length, Mean, Slice
 from labdag.plugins.default.functions.table import Column, Filter, Sort, Transpose
 from labdag.plugins.default.logic import IF
 from labdag.plugins.default.networking.http import HTTP
 from labdag.plugins.default.objects import Array, List, Record
 from labdag.plugins.default.objects import Table as TableNode
-from labdag.plugins.default.outputs import SaveSQLite
-from labdag.plugins.default.system import Moment
+from labdag.plugins.default.outputs import SaveTable
 from labdag.plugins.default.values import Number, Path
 from labdag.tables import Table, TableType
 
@@ -302,42 +304,242 @@ def test_table_reads_csv_headers_and_fields(tmp_path, content, columns, rows):
     assert [list(row.values()) for row in table] == rows
 
 
-def test_sqlite_round_trip_appends_by_column_name(tmp_path):
-    path = tmp_path / "trial #1.sqlite"
-    errors = []
-    graph = Graph(failed=errors.append)
-    save = graph.add(SaveSQLite)
-    graph.push(save, "columns")
-    number, note = save.columns
-    save.path, save.table = str(path), 'trial "A"'
-    number.label, note.label = "select", 'field "note"'
+@pytest.mark.parametrize("file_format", ["CSV", "SQLite", "XLSX"])
+def test_save_table_replaces_all_rows_and_columns(tmp_path, file_format):
+    path = tmp_path / "sample"
+    graph = Graph(failed=pytest.fail)
+    save = graph.add(SaveTable)
+    save.path = str(path)
+    save.overwrite = True
+    save.format = file_format
     graph.play()
     graph.flush()
     assert not path.exists()
 
-    number.value = np.int32(42)
+    for rows in ({"old": [1, 2, 3]}, {'field "a"': [42], "text": ["=sample"]}, {"empty": []}):
+        table = Table(rows)
+        save.table = table
+        graph.flush()
+        expected = [tuple(rows), *(tuple(row.values()) for row in table)]
+        if file_format == "CSV":
+            with path.open(encoding="utf-8", newline="") as file:
+                assert list(csv.reader(file)) == [list(map(str, row)) for row in expected]
+        elif file_format == "SQLite":
+            with closing(sqlite3.connect(path)) as db:
+                result = db.execute("SELECT * FROM data")
+                assert [field[0] for field in result.description] == list(rows)
+                assert result.fetchall() == expected[1:]
+        else:
+            with (
+                path.open("rb") as file,
+                closing(load_workbook(file, read_only=True, data_only=True)) as workbook,
+            ):
+                assert list(workbook.active.values) == expected
+
+
+@pytest.mark.parametrize("file_format", ["CSV", "SQLite", "XLSX"])
+def test_save_table_resumes_and_rejects_edits_until_overwrite(tmp_path, file_format):
+    path = tmp_path / "export"
+    errors = []
+    graph = Graph(failed=errors.append)
+    save = graph.add(SaveTable)
+    save.path, save.format = str(path), file_format
+    assert save.overwrite is False
+    graph.play()
+
+    def send(values):
+        save.table = Table({"value": values})
+        graph.flush()
+
+    send(["first"])
+    graph.pause()
+    graph.play()
+    send(["first", "first", "third"])
+    stamp = path.stat().st_mtime_ns
+    send(["first", "first", "third"])
+    assert path.stat().st_mtime_ns == stamp and not errors
+
+    for values in (["first", "edit", "third"], ["first"], ["edit", "first", "third", "fourth"]):
+        send(values)
+        assert "overwrite" in errors.pop()
+        assert path.stat().st_mtime_ns == stamp
+    send(["first", "first", "third", "fourth"])
+    assert not errors
+    graph.pause()
+    graph.play()
+    # The disk prefix must include the fourth row and both copies of the first.
+    send(["first", "first", "third"])
+    assert "Row 4" in errors.pop()
+    save.overwrite = True
     graph.flush()
-    graph.move(save, "columns", 1, 0)
-    note.value = "mouse's trial"
+    graph.pause()
+    graph.play()
+    save.overwrite = False
+    send(["first", "first", "third", "new fourth"])
+    assert not errors
+    graph.pause()
+
+
+@pytest.mark.parametrize("file_format", ["CSV", "SQLite", "XLSX"])
+def test_save_table_log_only_serializes_new_rows(tmp_path, file_format):
+    import labdag.table_export as export
+
+    graph = Graph(failed=pytest.fail)
+    log, save = graph.add(TableNode), graph.add(SaveTable)
+    save.path, save.format = str(tmp_path / "values"), file_format
+    log.columns[0].label = "value"
+    graph.connect(log, "out", save, "table")
+    graph.play()
+    with patch.object(export, "cell", wraps=export.cell) as convert:
+        for value in range(30):
+            log.columns[0].value = value
+            graph.flush()
+        assert convert.call_count == 30
+    graph.pause()
+
+
+@pytest.mark.parametrize("file_format", ["CSV", "SQLite", "XLSX"])
+def test_counter_clears_tracking_table_without_losing_saved_rows(tmp_path, file_format):
+    class Tracker(ld.Node):
+        tick = ld.In(ld.Number)
+        time_s = ld.Out(ld.Number)
+        center = ld.Out(ld.Any)
+
+        def update(self, ports):
+            if "tick" in ports and self.tick is not None:
+                self.time_s = self.tick
+                self.center = Point(self.tick, self.tick)
+
+    graph = Graph(failed=pytest.fail)
+    source, log, count, every_ten, save = (
+        graph.add(cls) for cls in (Tracker, TableNode, Counter, Python, SaveTable)
+    )
+    path = tmp_path / "tracking"
+    save.path, save.format = str(path), file_format
+    graph.push(log, "columns")
+    log.columns[0].label, log.columns[1].label = "Time", "XY"
+    every_ten.code = "out = a % 10 == 0"
+    graph.connect(source, "time_s", log, "columns.0.value")
+    graph.connect(source, "center", log, "columns.1.value")
+    graph.connect(source, "time_s", count, "value")
+    graph.connect(count, "out", every_ten, "args.0.value")
+    graph.connect(every_ten, "out", log, "clear")
+    graph.connect(log, "out", save, "table")
+    graph.play()
+    for tick in range(1, 36):
+        source.tick = tick
+        graph.flush()
+        assert len(log.sent["out"]) <= 10
+        if tick == 24:
+            graph.pause()
+            graph.play()
+    graph.pause()
+    if file_format == "CSV":
+        with path.open(encoding="utf-8", newline="") as stream:
+            reader = csv.reader(stream)
+            assert next(reader) == ["Time", "XY"]
+            saved = [(int(t), xy) for t, xy in reader]
+    elif file_format == "SQLite":
+        with closing(sqlite3.connect(path)) as db:
+            saved = db.execute("SELECT Time, XY FROM data").fetchall()
+    else:
+        with path.open("rb") as stream, closing(load_workbook(stream, read_only=True)) as book:
+            values = iter(book.active.values)
+            assert next(values) == ("Time", "XY")
+            saved = list(values)
+    assert saved == [(i, f"{i}, {i}") for i in range(1, 36)]
+
+
+def test_clear_between_samples_appends_duplicate_rows_without_reading_history(tmp_path):
+    graph = Graph(failed=pytest.fail)
+    log, save = graph.add(TableNode), graph.add(SaveTable)
+    path = tmp_path / "samples.csv"
+    save.path = str(path)
+    log.columns[0].label = "sample"
+    graph.connect(log, "out", save, "table")
+    graph.play()
+    log.columns[0].value = 42
     graph.flush()
-    load = graph.add(TableNode)
-    graph.set_file(load, "value", str(path))
+    with patch("labdag.table_export.verify_prefix", side_effect=AssertionError("read old rows")):
+        for _ in range(3):
+            log.clear = True
+            log.clear = False
+            graph.flush()
+            assert len(log.sent["out"]) == 0
+            log.columns[0].value = 42
+            graph.flush()
+    graph.pause()
+    assert path.read_text().splitlines() == ["sample", "42", "42", "42", "42"]
+
+
+def test_save_table_checks_edits_to_mutable_cells(tmp_path):
+    errors = []
+    graph = Graph(failed=errors.append)
+    save = graph.add(SaveTable)
+    path = tmp_path / "data.csv"
+    save.path = str(path)
+    values = [1, 2]
+    table = Table({"samples": [values]})
+    save.table = table
+    graph.play()
     graph.flush()
-    table = load.sent["out"]
-    assert list(table.columns) == ["select", 'field "note"']
-    assert list(table["select"]) == [42, 42]
-    assert list(table['field "note"']) == [None, "mouse's trial"]
-    note.value = np.array([3, 4])
+    original = path.read_bytes()
+    values[0] = 3
+    save.table = table
     graph.flush()
-    graph.set_file(load, "value", str(path))
+    assert "Row 1" in errors.pop() and path.read_bytes() == original
+
+
+@pytest.mark.parametrize("file_format", ["CSV", "SQLite", "XLSX"])
+def test_save_table_detects_another_writer_and_recovers(tmp_path, file_format):
+    errors = []
+    graph = Graph(failed=errors.append)
+    first, second = graph.add(SaveTable), graph.add(SaveTable)
+    for node in (first, second):
+        node.path, node.format = str(tmp_path / "export"), file_format
+    graph.play()
+    first.table = Table({"x": [1]})
     graph.flush()
-    assert load.sent["out"][-1] == {"select": 42, 'field "note"': "[3, 4]"}
-    assert len(load.sent["out"]) == 3 and not errors
-    note.value = Moment(2026, 1, 2, 3, 4, 5)
+    second.overwrite = True
+    second.table = Table({"x": [999]})
     graph.flush()
-    graph.set_file(load, "value", str(path))
+    first.table = Table({"x": [1, 2]})
     graph.flush()
-    assert load.sent["out"][-1]['field "note"'] == "2026-01-02T03:04:05"
+    assert "Row 1" in errors.pop()
+    first.table = Table({"x": [999, 2]})
+    graph.flush()
+    assert not errors
+    graph.pause()
+
+
+@pytest.mark.parametrize("file_format", ["CSV", "SQLite", "XLSX"])
+def test_failed_append_leaves_no_partial_rows(tmp_path, file_format):
+    errors = []
+    graph = Graph(failed=errors.append)
+    save = graph.add(SaveTable)
+    save.path, save.format = str(tmp_path / "rows"), file_format
+    graph.play()
+    save.table = Table({"x": ["one"]})
+    graph.flush()
+    save.table = Table({"x": ["one", "partial", {"bad": object()}]})
+    graph.flush()
+    assert "JSON serializable" in errors.pop()
+    save.table = Table({"x": ["one", "retry"]})
+    graph.flush()
+    assert not errors
+    graph.pause()
+
+
+def test_save_table_appends_after_csv_without_a_final_newline(tmp_path):
+    path = tmp_path / "values.csv"
+    path.write_bytes(b'value\n"a\nb"')
+    graph = Graph(failed=pytest.fail)
+    save = graph.add(SaveTable)
+    save.path = str(path)
+    save.table = Table({"value": ["a\nb", "two"]})
+    graph.play()
+    graph.flush()
+    assert path.read_bytes() == b'value\n"a\nb"\r\ntwo\r\n'
 
 
 def test_table_reads_sqlite_tables_and_views_without_creating_missing_files(tmp_path):
@@ -407,29 +609,22 @@ def test_table_can_select_a_valid_relation_after_a_view_fails(tmp_path, wired):
     assert list(node.sent["out"]) == [{"id": 7}, {"id": 8}]
 
 
-def test_save_sqlite_rolls_back_a_failed_row_and_recovers(tmp_path):
+def test_save_table_rolls_back_a_failed_sqlite_replacement(tmp_path):
     path = tmp_path / "record.sqlite"
     errors = []
     graph = Graph(failed=errors.append)
-    save = graph.add(SaveSQLite)
+    save = graph.add(SaveTable)
     save.path = str(path)
-    column = save.columns[0]
-    column.label = "signal"
-    column.value = object()
+    save.format = "SQLite"
+    save.overwrite = True
+    save.table = Table({"original": [5]})
     graph.play()
     graph.flush()
-    assert errors[-1].startswith("SaveSQLite:")
-    with closing(sqlite3.connect(path)) as db:
-        assert not db.execute("SELECT name FROM sqlite_schema").fetchall()
-    column.value = 5
+    save.table = Table({"replacement": [1, object()]})
     graph.flush()
-    graph.push(save, "columns")
-    save.columns[1].label = "Signal"
-    save.columns[1].value = 9
-    graph.flush()
-    assert "distinct label" in errors[-1]
+    assert len(errors) == 1
     with closing(sqlite3.connect(path)) as db:
-        assert db.execute("SELECT * FROM data").fetchall() == [(5,)]
+        assert db.execute("SELECT original FROM data").fetchall() == [(5,)]
 
 
 def test_table_columns_rows_and_slices():

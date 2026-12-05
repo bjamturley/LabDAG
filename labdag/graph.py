@@ -187,6 +187,7 @@ class In:
     another shares that input's row in the editor and takes values by
     hand only. Set persist=False for a selection that belongs to the current run.
     Set multiline=True for a field of several lines.
+    Set row_label on a stack input to name it from its zero-based row index.
     Set sort_choices=False to display choices in their declared order.
     Set python_types to accept additional Python classes without a wire type from Any outputs.
     Set low or high to bound a number, and slider=True to edit a number with both bounds on a
@@ -206,6 +207,7 @@ class In:
         *,
         persist: bool = True,
         multiline: bool = False,
+        row_label: Callable[[int], str] | None = None,
         sort_choices: bool = True,
         drop_files: tuple = (),
         python_types: tuple[type, ...] = (),
@@ -221,6 +223,7 @@ class In:
         self.beside = beside
         self.persist = persist
         self.multiline = multiline
+        self.row_label = row_label
         # File suffixes, media categories, "*", or tests of a path that create this node on a
         # desktop drop.
         self.drop_files = drop_files
@@ -286,6 +289,7 @@ class Out:
     editor, and an output of type Any sends the type that the input receives.
     Use `beside` to share a row while keeping the declared output type. For a wire-only input,
     set `show_value` to use the output as the shared row's display.
+    Set show_label=True to show the port name on a lone output row.
     Set latest=True on a stream whose newest value replaces one that still waits for the graph.
     Set place="top" to put the row first.
     """
@@ -297,6 +301,7 @@ class Out:
         *,
         beside: str | None = None,
         show_value: bool = False,
+        show_label: bool = False,
         latest: bool = False,
         place: str | None = None,
     ):
@@ -304,6 +309,7 @@ class Out:
         self.like = like
         self.beside = beside or like
         self.show_value = show_value
+        self.show_label = show_label
         self.latest = latest
         self.place = place
 

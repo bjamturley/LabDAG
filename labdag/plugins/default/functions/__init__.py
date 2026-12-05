@@ -292,21 +292,24 @@ class Operation(ld.Node):
             raise ValueError("Text only joins text, with +.") from None
 
 
+def argument_name(index):
+    return ascii_lowercase[index] if index < len(ascii_lowercase) else f"arg{index + 1}"
+
+
 class Python(ld.Node):
     """Runs Python code when the code or an argument changes.
 
-    The code reads the arguments as a, b, c, and so on in row order, and NumPy as np. It
-    assigns its result to out.
+    Each input shows its name in the code. Row order sets the names from a through z,
+    then arg27, arg28, and so on. Use np for NumPy and assign the result to out.
     """
 
     KIND = "labdag.python"
     code = ld.In(ld.Text, "out = a", multiline=True)
-    args = ld.Stack(minimum=1, value=ld.In(ld.Any))
-    out = ld.Out(ld.Any)
+    args = ld.Stack(minimum=1, value=ld.In(ld.Any, row_label=argument_name))
+    out = ld.Out(ld.Any, show_label=True)
 
     def update(self, ports):
-        values = (row.value for row in self.args)
-        scope = {"np": np} | dict(zip(ascii_lowercase, values, strict=False))
+        scope = {"np": np} | {argument_name(i): row.value for i, row in enumerate(self.args)}
         exec(self.code, scope)
         self.out = scope.get("out")
 
@@ -428,10 +431,14 @@ class Convert(ld.Node):
 
 
 class Gate(ld.Node):
-    """Opening the Gate sends each current value. Later updates go to their matching outputs."""
+    """Forwards each enabled input. Opening the Gate sends each current value.
+
+    While open, the Gate forwards each updated value to its matching output.
+    """
 
     KIND = "labdag.gate"
     enabled = ld.In(ld.Bool)
+    out = ld.Out(ld.Bool, beside="enabled")
     items = ld.Stack(value=ld.In(ld.Any), out=ld.Out(ld.Any, like="value"))
 
     was_enabled = False
@@ -439,6 +446,8 @@ class Gate(ld.Node):
     def update(self, ports):
         opened = self.enabled and not self.was_enabled
         self.was_enabled = self.enabled
+        if "enabled" in ports:
+            self.out = self.enabled
         if self.enabled:
             for item in self.items:
                 if opened or f"{item.prefix}.value" in ports:

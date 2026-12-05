@@ -47,7 +47,7 @@ from labdag.plugins.basler import BaslerCamera
 from labdag.plugins.default import figures
 from labdag.plugins.default.events import Button, Delay, Scheduler
 from labdag.plugins.default.figures import Chart
-from labdag.plugins.default.functions import Convert, Operation, Round
+from labdag.plugins.default.functions import Convert, Operation, Python, Round
 from labdag.plugins.default.functions.arrays import Get, Iterator
 from labdag.plugins.default.functions.geometry import Grow, Shrink
 from labdag.plugins.default.functions.table import Filter, Sort
@@ -589,6 +589,28 @@ def test_plot_reveals_share_scale_with_a_second_x_axis(app):
     scene.pop(plot, "axes", 1)
     app.processEvents()
     assert port not in scene.node_items[plot].ports
+
+
+def test_python_input_labels_follow_row_order(app):
+    scene = Scene({"functions": [Python]})
+    scene.add(Python, QPointF())
+    node = scene.graph.nodes[0]
+    output = scene.node_items[node].anchors[node, "out"]
+    assert "out" in [label.text() for label in output.findChildren(QLabel)]
+    scene.push(node, "args")
+    first, second = node.args
+    first.value, second.value = 2, 5
+    node.code = "out = a - b"
+    scene.graph.play()
+    scene.graph.flush()
+    assert node.sent["out"] == -3
+    scene.move(node, "args", 1, 0)
+    app.processEvents()
+    scene.graph.flush()
+    assert node.sent["out"] == 3
+    for entry, name in [(first, "b"), (second, "a")]:
+        row = scene.node_items[node].anchors[node, f"{entry.prefix}.value"]
+        assert name in [label.text() for label in row.findChildren(QLabel)]
 
 
 def test_table_history_follows_columns_through_move_remove_and_add(app):

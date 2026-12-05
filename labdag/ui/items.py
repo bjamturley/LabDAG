@@ -534,7 +534,10 @@ class NodeItem(QGraphicsItem):
             ]
             return [
                 (
-                    [self.label(owner, name, len(alone) > 1), self.field(owner, prefix + name)],
+                    [
+                        self.label(owner, name, ports[name].show_label or len(alone) > 1),
+                        self.field(owner, prefix + name),
+                    ],
                     [name],
                 )
                 for name in alone
@@ -567,7 +570,12 @@ class NodeItem(QGraphicsItem):
             )
             if display != name and name == "value":
                 named = False
-            tag = self.label(owner, name, named and not ports[name].choices)
+            if prefix and ports[name].row_label:
+                stack, key, _ = prefix.split(".")
+                index = owner.stacks[stack].index(int(key))
+                tag = self.label(owner, ports[name].row_label(index), True)
+            else:
+                tag = self.label(owner, name, named and not ports[name].choices)
             widgets = [tag, *side, self.field(owner, prefix + display)]
             listed.append((widgets[::-1] if ports[name].type == Trigger else widgets, handles))
         return listed

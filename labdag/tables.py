@@ -106,7 +106,7 @@ def sql_identifier(name):
 class Table:
     """Named NumPy columns of equal length. Index by column name, row number, or slice."""
 
-    def __init__(self, columns, *, row_count=None):
+    def __init__(self, columns, *, row_count=None, log_token=None, log_position=None):
         if not all(isinstance(name, str) for name in columns):
             raise ValueError("Table column names must be strings.")
         self.columns = {name: column(values) for name, values in columns.items()}
@@ -116,6 +116,22 @@ class Table:
         if len(lengths) > 1:
             raise ValueError("Table columns must have the same length.")
         self._length = next(iter(lengths), 0)
+        self.log_position = log_position
+        self._log_token = log_token
+        if log_token is not None:
+            self._log_columns = tuple(self.columns.values())
+            for values in self._log_columns:
+                values.flags.writeable = False
+
+    @property
+    def log_token(self):
+        """Identify snapshots from one scalar log while their original columns remain intact."""
+        if self._log_token is None or len(self.columns) != len(self._log_columns):
+            return None
+        for current, original in zip(self.columns.values(), self._log_columns, strict=True):
+            if current is not original or current.flags.writeable:
+                return None
+        return self._log_token
 
     @classmethod
     def from_records(cls, records):
