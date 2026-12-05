@@ -156,7 +156,7 @@ class Slice(ld.Node):
     def update(self, ports):
         if self.array is not None:
             values = sequence(self.array)
-            first, _, _ = slice(int(self.first), None).indexes(len(values))
+            first, _, _ = slice(int(self.first), None).indices(len(values))
             self.out = values[first : first + max(int(self.count), 0)]
 
 
