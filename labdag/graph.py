@@ -186,8 +186,7 @@ class In:
     values. A choice dictionary maps each stored value to its display label. An input `beside`
     another shares that input's row in the editor and takes values by
     hand only. Set persist=False for a selection that belongs to the current run.
-    Set masked=True to hide the characters in a text field, or multiline=True for a field of
-    several lines.
+    Set multiline=True for a field of several lines.
     Set sort_choices=False to display choices in their declared order.
     Set python_types to accept additional Python classes without a wire type from Any outputs.
     Set low or high to bound a number, and slider=True to edit a number with both bounds on a
@@ -206,7 +205,6 @@ class In:
         beside: str | None = None,
         *,
         persist: bool = True,
-        masked: bool = False,
         multiline: bool = False,
         sort_choices: bool = True,
         drop_files: tuple = (),
@@ -222,7 +220,6 @@ class In:
         self.sort_choices = sort_choices
         self.beside = beside
         self.persist = persist
-        self.masked = masked
         self.multiline = multiline
         # File suffixes, media categories, "*", or tests of a path that create this node on a
         # desktop drop.

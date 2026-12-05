@@ -6,25 +6,9 @@
 
 [![CI](https://github.com/bjamturley/LabDAG/actions/workflows/ci.yml/badge.svg)](https://github.com/bjamturley/LabDAG/actions/workflows/ci.yml)
 
-LabDAG is a Python dataflow research workbench. Because all functionality lives as simple Python modules, writing plugins for custom hardware and software is a breeze. LabDAG comes with several third-party integrations available.
+LabDAG is a Python dataflow workbench and editor. Because all functionality lives as simple Python modules, writing plugins for custom hardware and software is a breeze. LabDAG comes with several third-party integrations available.
 
 It also plays very friendly with your AI coding agent of choice for simple iteration. All key functions are exposed for headless development.
-
-## Why LabDAG
-
-Research rigs combine cameras, physiology streams, audio hardware, and custom analysis scripts. LabDAG keeps the entire stack in Python with a friendly UI.
-
-| Capability | LabDAG |
-| :--- | :--- |
-| Custom devices | One `.py` file that subclasses `Node` and calls NumPy or a vendor SDK directly |
-| Data types | NumPy arrays, tables, signals, images, video, and geometry |
-| Dynamic channels | `Stack` ports that users add, remove, and reorder |
-| Threads | Device threads hand data to one graph thread. A node that fails reports its error, and the graph keeps running. |
-| Delivery | Values reach the nodes downstream in the order a node sends them. When 1,000 values wait in the queue, a sending thread blocks until the graph catches up, so a stream loses no value unless its output sets `latest=True`. |
-| Inspection | Live plots, tables, and previews on each node, and a value inspector on each port and wire |
-| Live editing | The graph accepts new nodes and wires while it plays. A new wire delivers the latest value of its output. |
-| Reproducibility | Canvases save as JSON `.dag` files with relative paths |
-| Sharing | The `Email` password and the `HTTP` authorization field never save to the `.dag` file. A canvas that uses a plugin you lack opens with a placeholder node, which keeps the settings and wires of the original. |
 
 ## Installation
 

@@ -18,7 +18,7 @@ class HTTP(ld.Node):
     """Send an HTTP or HTTPS request on each trigger, in order.
 
     Enter one header per row. Authorization accepts a complete credential such as
-    a Bearer token. The graph saves header rows and clears authorization on reopen.
+    a Bearer token. The graph file stores authorization as plain text.
     Each HTTP response sends its status, headers, and text before received fires.
     """
 
@@ -28,7 +28,7 @@ class HTTP(ld.Node):
     )
     url = ld.In(ld.Text)
     headers = ld.Stack(name=ld.In(ld.Text), value=ld.In(ld.Text))
-    authorization = ld.In(ld.Text, masked=True, persist=False)
+    authorization = ld.In(ld.Text)
     body = ld.In(ld.Text, multiline=True)
     send = ld.In(ld.Trigger)
     status = ld.Out(ld.Number, place="top")

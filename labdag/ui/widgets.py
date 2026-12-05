@@ -315,12 +315,8 @@ def editor(port: In | Out, send):
         return EDITORS[port.type](send)
     if port.type.parse:
         if isinstance(port, In) and port.default is None:
-            edit, show = line_editor(lambda text: port.type.parse(text) if text else None, send)
-        else:
-            edit, show = line_editor(port.type.parse, send)
-        if isinstance(port, In) and port.masked:
-            edit.setEchoMode(QLineEdit.EchoMode.Password)
-        return edit, show
+            return line_editor(lambda text: port.type.parse(text) if text else None, send)
+        return line_editor(port.type.parse, send)
     viewer = Viewer()
     return viewer, viewer.display
 

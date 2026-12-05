@@ -159,7 +159,8 @@ def test_http_and_webhook_exchange_text_headers_and_error_status(graph):
     assert listener.sent["out"] == request.body
     assert listener.sent["headers"]["Authorization"] == "Bearer test"
     assert listener.sent["headers"]["Content-Type"] == "application/json"
-    assert "authorization" not in graph.dump([request])["nodes"][0]["values"]
+    (reopened,) = Graph().load(graph.dump([request]), [HTTP])
+    assert reopened.authorization == "Bearer test"
     listener.path = "/changed"
     request.send = False
     request.send = True

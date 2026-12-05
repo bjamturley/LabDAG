@@ -170,7 +170,7 @@ class Email(ld.Node):
     """Send a plain-text email to one address when the send trigger fires.
 
     Enter the SMTP host, port, and sender address. For a server that requires login,
-    enter the username and password. Reenter the password when you reopen the graph.
+    enter the username and password. The graph file stores the password as plain text.
     Port 465 uses implicit TLS. Other ports use STARTTLS.
     """
 
@@ -179,7 +179,7 @@ class Email(ld.Node):
     port = ld.In(ld.Number, 587)
     sender = ld.In(ld.Text)
     username = ld.In(ld.Text)
-    password = ld.In(ld.Text, masked=True, persist=False)
+    password = ld.In(ld.Text)
     to = ld.In(ld.Text)
     subject = ld.In(ld.Text, "LabDAG")
     body = ld.In(ld.Text, multiline=True)

@@ -217,8 +217,6 @@ class Scene(QGraphicsScene):
 
     def latest(self, node, port):
         """Gives the value that the tooltip and inspector may show for a port."""
-        if (input_port := node.inputs.get(port)) and input_port.masked:
-            return None
         return node.values.get(port, node.sent.get(port))
 
     def carried(self, node, port):

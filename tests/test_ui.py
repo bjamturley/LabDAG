@@ -1018,7 +1018,7 @@ def test_video_file_plays_through_a_wire_to_an_image_input(app, tmp_path, source
     assert node.player is None
 
 
-def test_email_exposes_smtp_settings_and_keeps_the_password_out_of_the_canvas(app, monkeypatch):
+def test_email_shows_the_password_and_restores_smtp_settings(app, monkeypatch):
     window = Window({"outputs": [Email]})
     scene = window.scene
     scene.add(Email, QPointF())
@@ -1039,27 +1039,25 @@ def test_email_exposes_smtp_settings_and_keeps_the_password_out_of_the_canvas(ap
     scene.graph.flush()
     password = item.fields[node, "password"][0]
     assert node.password == settings["password"]
-    assert password.echoMode() == QLineEdit.EchoMode.Password
-    assert password.displayText() != node.password
+    assert password.displayText() == node.password
     tooltip = Mock()
     monkeypatch.setattr(QToolTip, "showText", tooltip)
     handle = scene.handle(node, "password")
     scene.helpEvent(SimpleNamespace(scenePos=handle.scenePos, screenPos=QPoint))
-    assert tooltip.call_args.args[1] == "Text\nDouble-click to inspect"
+    assert node.password in tooltip.call_args.args[1]
     scene.inspect(node, "password", QPoint())
-    assert scene.inspector.caption.text() == "Text"
+    assert scene.inspector.caption.text() == f"Text: {node.password}"
     assert scene.inspector.body is None
     scene.inspector.hide()
 
-    data = scene.dump()
-    assert node.password not in json.dumps(data)
+    data = json.loads(json.dumps(scene.dump()))
     restored = Scene.from_data(scene.plugins, data)
     (reopened,) = restored.graph.nodes
     assert reopened.host == settings["host"]
     assert reopened.port == 465
     assert reopened.sender == settings["sender"]
     assert reopened.username == settings["username"]
-    assert reopened.password == ""
+    assert reopened.password == settings["password"]
     window.close()
 
 
