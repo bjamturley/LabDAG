@@ -1,0 +1,292 @@
+import json
+
+import pytest
+from PyQt6.QtCore import QCoreApplication, QEvent, QPointF, Qt
+from PyQt6.QtGui import QColor, QContextMenuEvent, QKeyEvent
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QColorDialog, QFileDialog, QMenu
+
+import labdag as ld
+from labdag.ui import Chip, Scene, Window
+from labdag.ui import chips as library
+from labdag.ui.items import NOTE, SIZES, Note
+
+LEFT = Qt.MouseButton.LeftButton
+CTRL = Qt.KeyboardModifier.ControlModifier
+
+
+class Relay(ld.Node):
+    KIND = "test.note_relay"
+    value = ld.In(ld.Number)
+    out = ld.Out(ld.Number)
+
+
+PLUGINS = {"values": [Relay]}
+
+
+@pytest.fixture
+def window(app):
+    window = Window(PLUGINS)
+    window.resize(900, 600)
+    window.show()
+    window.view.centerOn(0, 0)
+    window.view.setFocus()
+    app.processEvents()
+    yield window
+    window.close()
+
+
+def write(window, place, text):
+    """Adds a note at a place with the N key, types its text, and leaves it."""
+    view = window.view
+    QTest.mouseMove(view.viewport(), view.mapFromScene(place))
+    QTest.keyClick(view, Qt.Key.Key_N)
+    note = window.scene.focusItem()
+    QTest.keyClicks(view, text)
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    return note
+
+
+def click(window, place, double=False):
+    """Clicks a place of the scene, as the window system does."""
+    view = window.view
+    spot = view.viewport().mapTo(window, view.mapFromScene(place))
+    (QTest.mouseDClick if double else QTest.mouseClick)(window.windowHandle(), LEFT, pos=spot)
+
+
+def drag(view, start, end):
+    QTest.mousePress(view.viewport(), LEFT, pos=view.mapFromScene(start))
+    QTest.mouseMove(view.viewport(), view.mapFromScene(end))
+    QTest.mouseRelease(view.viewport(), LEFT, pos=view.mapFromScene(end))
+
+
+def test_n_adds_a_note_at_the_pointer_that_takes_text_and_undo(window):
+    view, scene = window.view, window.scene
+    QTest.mouseMove(view.viewport(), view.mapFromScene(QPointF(104, 46)))
+    QTest.keyClick(view, Qt.Key.Key_N)
+    note = scene.focusItem()
+    assert isinstance(note, Note) and note.pos() == QPointF(100, 50)
+    assert not scene.notes and not window.modified
+    held = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_N, Qt.KeyboardModifier.NoModifier, "n", True)
+    QCoreApplication.sendEvent(view, held)
+    assert note.toPlainText() == "" and scene.focusItem() is note
+    QTest.keyClick(window.windowHandle(), Qt.Key.Key_Z)
+    QTest.keyClicks(view, "one")
+    QTest.keyClick(view, Qt.Key.Key_Return)
+    QTest.keyClick(view, Qt.Key.Key_N)
+    assert note.toPlainText() == "zone\nn" and not view.tie_button.isChecked()
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    assert scene.notes == [note] and scene.focusItem() is None and window.modified
+    assert scene.dump()["notes"] == [{**NOTE, "text": "zone\nn", "position": [100, 50]}]
+    QTest.keyClick(view, Qt.Key.Key_Z, CTRL)
+    assert not scene.notes and note.scene() is None and "notes" not in scene.dump()
+    QTest.keyClick(view, Qt.Key.Key_Z, CTRL | Qt.KeyboardModifier.ShiftModifier)
+    assert scene.notes == [note] and note.scene() is scene and note.toPlainText() == "zone\nn"
+
+
+def test_note_without_text_leaves_the_canvas(window):
+    view, scene = window.view, window.scene
+    QTest.mouseMove(view.viewport(), view.mapFromScene(QPointF(100, 50)))
+    QTest.keyClick(view, Qt.Key.Key_N)
+    blank = scene.focusItem()
+    QTest.keyClicks(view, "  ")
+    click(window, QPointF(-300, 150))
+    assert blank.scene() is None and scene.focusItem() is None
+    assert not scene.notes and not scene.undos and not window.modified
+
+    note = write(window, QPointF(100, 50), "Keep")
+    click(window, note.sceneBoundingRect().center(), double=True)
+    assert scene.focusItem() is note and note.textCursor().selectedText() == "Keep"
+    QTest.keyClick(view, Qt.Key.Key_Delete)
+    assert scene.notes == [note]
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    assert not scene.notes and note.scene() is None
+    scene.undo()
+    assert scene.notes == [note] and note.toPlainText() == "Keep" and note.scene() is scene
+
+
+def test_note_button_places_a_note_at_the_next_click(window):
+    view, scene = window.view, window.scene
+    assert view.note_button.geometry().bottom() < view.tie_button.geometry().top()
+    QTest.mouseClick(view.note_button, LEFT)
+    assert view.note_button.isChecked()
+    assert view.viewport().cursor().shape() == Qt.CursorShape.IBeamCursor
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    assert not view.note_button.isChecked()
+    QTest.mouseClick(view.note_button, LEFT)
+    QTest.mouseClick(view.tie_button, LEFT)
+    assert view.tie_button.isChecked() and not view.note_button.isChecked()
+    QTest.mouseClick(view.note_button, LEFT)
+    assert view.note_button.isChecked() and not view.tie_button.isChecked()
+    QTest.mouseClick(view.viewport(), LEFT, pos=view.mapFromScene(QPointF(-100, -75)))
+    note = scene.focusItem()
+    assert isinstance(note, Note) and note.pos() == QPointF(-100, -75)
+    assert not view.note_button.isChecked()
+    QTest.keyClicks(view, "Here")
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+    assert [note.look["text"] for note in scene.notes] == ["Here"]
+
+    QTest.mouseMove(window.player)
+    QTest.keyClick(view, Qt.Key.Key_N)
+    assert view.note_button.isChecked() and scene.focusItem() is None and len(scene.notes) == 1
+    QTest.keyClick(view, Qt.Key.Key_Escape)
+
+    node = scene.add(Relay, QPointF(0, 100))
+    field = scene.node_items[node].fields[node, "value"][0]
+    field.window().graphicsProxyWidget().setFocus()
+    field.setFocus()
+    QTest.mouseMove(view.viewport(), view.mapFromScene(QPointF(-200, -200)))
+    QTest.keyClick(view, Qt.Key.Key_N)
+    assert "n" in field.text() and len(scene.items()) == len(scene.notes) + 5
+    assert not view.note_button.isChecked()
+
+
+def test_note_moves_scales_recolors_and_reopens(window, tmp_path, monkeypatch):
+    view, scene = window.view, window.scene
+    note = write(window, QPointF(0, 0), "Stage one")
+    center = note.sceneBoundingRect().center()
+    drag(view, center, center + QPointF(60, 35))
+    assert note.pos() == QPointF(50, 25)
+    scene.undo()
+    assert note.pos() == QPointF(0, 0)
+    scene.redo()
+
+    assert not note.corner.isVisible()
+    click(window, note.sceneBoundingRect().center())
+    assert note.isSelected() and note.corner.isVisible()
+    box = note.boundingRect()
+    grip = note.corner.mapToScene(QPointF(-5, -5))
+    drag(view, grip, grip + QPointF(box.width(), box.height()))
+    assert note.look["size"] == pytest.approx(2 * NOTE["size"], rel=0.1)
+    assert note.boundingRect().width() == pytest.approx(2 * box.width(), rel=0.1)
+    grip = note.corner.mapToScene(QPointF(-5, -5))
+    drag(view, grip, note.pos())
+    assert note.look["size"] == SIZES[0]
+    scene.undo()
+    assert note.look["size"] == pytest.approx(2 * NOTE["size"], rel=0.1)
+    assert note.font().pointSizeF() == note.look["size"]
+
+    monkeypatch.setattr(QMenu, "exec", lambda menu, *args: menu.actions()[0].trigger())
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *args: QColor("#235789"))
+    point = view.mapFromScene(note.sceneBoundingRect().center())
+    menu = QContextMenuEvent(
+        QContextMenuEvent.Reason.Mouse, point, view.viewport().mapToGlobal(point)
+    )
+    QCoreApplication.sendEvent(view.viewport(), menu)
+    assert note.look["color"] == "#235789" and note.defaultTextColor() == QColor("#235789")
+
+    click(window, note.sceneBoundingRect().center(), double=True)
+    QTest.keyClicks(view, "Stage two")
+    path = tmp_path / "notes.dag"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(path), ""))
+    window.save_as()
+    assert scene.focusItem() is None and note.look["text"] == "Stage two"
+    saved = scene.dump()
+    assert json.loads(path.read_text())["notes"] == saved["notes"]
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(path), ""))
+    window.open()
+    scene = window.scene
+    (reopened,) = scene.notes
+    assert scene.dump() == saved and reopened.toPlainText() == "Stage two"
+    assert reopened.pos() == QPointF(50, 25) and reopened.defaultTextColor() == QColor("#235789")
+    click(window, reopened.sceneBoundingRect().center())
+    QTest.keyClick(view, Qt.Key.Key_Delete)
+    assert not scene.notes and reopened.scene() is None
+    QTest.keyClick(view, Qt.Key.Key_Z, CTRL)
+    assert scene.dump() == saved
+
+
+def test_notes_copy_with_the_selection_and_stay_at_their_level(window):
+    view, scene = window.view, window.scene
+    first = scene.add(Relay, QPointF(0, 100))
+    second = scene.add(Relay, QPointF(300, 100))
+    scene.graph.connect(first, "out", second, "value")
+    scene.rewire()
+    label = write(window, QPointF(0, 25), "Relays")
+    other = write(window, QPointF(-300, -150), "Apart")
+
+    QTest.keyClick(view, Qt.Key.Key_A, CTRL)
+    assert label.isSelected() and other.isSelected()
+    other.setSelected(False)
+    scene.copy()
+    scene.paste()
+    copy = scene.notes[-1]
+    assert len(scene.notes) == 3 and len(scene.graph.nodes) == 4
+    assert copy.isSelected() and copy.pos() == QPointF(50, 75) and copy.look == label.look
+    assert copy.look is not label.look
+    scene.undo()
+    assert scene.notes == [label, other] and copy.scene() is None
+
+    scene.clearSelection()
+    for item in (scene.node_items[first], scene.node_items[second], label):
+        item.setSelected(True)
+    scene.chip()
+    chip = scene.selectedItems()[0].node
+    assert isinstance(chip, Chip) and label.level is chip and other.level is None
+    assert not label.isVisible() and other.isVisible()
+    saved = scene.dump()
+    assert [(note["text"], note.get("chip")) for note in saved["notes"]] == [
+        ("Relays", 0),
+        ("Apart", None),
+    ]
+    scene.enter(chip)
+    assert label.isVisible() and not other.isVisible()
+    inside = write(window, QPointF(300, 25), "Inside")
+    assert inside.level is chip
+    scene.enter(None)
+    assert not inside.isVisible()
+
+    restored = Scene.from_data(PLUGINS, json.loads(json.dumps(scene.dump())))
+    assert restored.dump() == scene.dump()
+    assert [note.isVisible() for note in restored.notes] == [False, True, False]
+
+    scene.save(chip, "Pair")
+    stored = json.loads((library.CHIPS / "Pair.dag").read_text())
+    assert [note["text"] for note in stored["notes"]] == ["Relays", "Inside"]
+    assert all("chip" not in note for note in stored["notes"])
+    scene.fetch("Pair", QPointF(0, 300))
+    fetched = scene.selectedItems()[0].node
+    assert [note.look["text"] for note in scene.notes if note.level is fetched] == [
+        "Relays",
+        "Inside",
+    ]
+
+    scene.clearSelection()
+    scene.node_items[chip].setSelected(True)
+    scene.delete()
+    assert label.scene() is None and inside.scene() is None
+    assert [note.look["text"] for note in scene.notes] == ["Apart", "Relays", "Inside"]
+    scene.undo()
+    assert label.level is chip and inside.level is chip and len(scene.notes) == 5
+    scene.undo()
+    assert len(scene.notes) == 3
+    scene.undo()
+    assert scene.notes == [label, other] and inside.scene() is None
+    scene.undo()
+    assert label.level is None and label.isVisible() and scene.notes == [label, other]
+
+
+def test_canvas_file_requires_text_in_each_note(app):
+    scene = Scene(PLUGINS)
+    data = {"nodes": [], "links": [], "chips": [], "notes": [{**NOTE, "position": [0, 0]}]}
+    with pytest.raises(ValueError, match="A note requires text"):
+        scene.insert(data, QPointF())
+    data["notes"] = [{**NOTE, "text": "Kept", "position": [0, 0]}, {"text": "Bare"}]
+    with pytest.raises(KeyError):
+        scene.insert(data, QPointF())
+    assert not scene.notes and not scene.items() and not scene.undos
+
+
+def test_canvas_of_notes_asks_before_it_closes(app, monkeypatch):
+    window = Window(PLUGINS)
+    window.show()
+    window.view.setFocus()
+    app.processEvents()
+    write(window, QPointF(0, 0), "Only a note")
+    asked = []
+    monkeypatch.setattr(
+        "labdag.ui.window.QMessageBox.question",
+        lambda *args: asked.append(args[2]) or args[3].__class__.Discard,
+    )
+    window.close()
+    assert asked == ["Save this canvas?"]

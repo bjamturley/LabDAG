@@ -85,12 +85,12 @@ def numeric_positions(values):
 
 def sample_ticks(places, valid, spacing):
     """Picks samples in X order with enough space between their labels."""
-    indices = np.flatnonzero(valid)
-    indices = indices[np.argsort(places[indices], kind="stable")]
-    ordered = places[indices]
+    indexes = np.flatnonzero(valid)
+    indexes = indexes[np.argsort(places[indexes], kind="stable")]
+    ordered = places[indexes]
     i = 0
-    while i < len(indices):
-        yield indices[i]
+    while i < len(indexes):
+        yield indexes[i]
         i = max(i + 1, ordered.searchsorted(ordered[i] + spacing))
 
 
@@ -197,9 +197,9 @@ def paint_chart(painter, rect, palette, axes, series, bars, dots, share_scale, b
     spacing = LABEL * (right - left) / frame.width()
     if not numbered and not shared:
         shown = max(int(frame.width() // LABEL), 1)
-        indices = range(0, size, -(-size // shown))
+        indexes = range(0, size, -(-size // shown))
     elif len(axes) > 1:
-        indices = list(sample_ticks(places, valid, spacing))
+        indexes = list(sample_ticks(places, valid, spacing))
     for row, (name, values) in enumerate(axes):
         top = frame.bottom() + row * AXIS_HEIGHT
         painter.setPen(text)
@@ -209,14 +209,14 @@ def paint_chart(painter, rect, palette, axes, series, bars, dots, share_scale, b
             marks = [(tick, f"{tick:g}") for tick in ticks(left, right)]
         else:
             positions, finite = rows[row]
-            tick_indices = (
-                indices if positions is places else sample_ticks(positions, finite, spacing)
+            tick_indexes = (
+                indexes if positions is places else sample_ticks(positions, finite, spacing)
             )
             if not len(values):
                 values = range(size)
             marks = [
                 (positions[i], form(values[i]) if i < len(values) else str(i))
-                for i in tick_indices
+                for i in tick_indexes
                 if row == 0 or i < len(values)
             ]
         for place, label in marks:

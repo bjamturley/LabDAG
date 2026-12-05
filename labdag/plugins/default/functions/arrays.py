@@ -117,7 +117,7 @@ class Iterator(ld.Node):
 class Get(ld.Node):
     """Read a list item, array row, table row, or record field.
 
-    Negative indices count from the end. Field offers the text names of a record.
+    Negative indexes count from the end. Field offers the text names of a record.
     """
 
     KIND = "labdag.get"
@@ -156,7 +156,7 @@ class Slice(ld.Node):
     def update(self, ports):
         if self.array is not None:
             values = sequence(self.array)
-            first, _, _ = slice(int(self.first), None).indices(len(values))
+            first, _, _ = slice(int(self.first), None).indexes(len(values))
             self.out = values[first : first + max(int(self.count), 0)]
 
 

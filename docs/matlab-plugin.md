@@ -14,7 +14,7 @@ end
 
 Drop the file, connect `Array.out` to the first argument, and add a second result row. Wire the results to two columns on Save CSV. Label them `peak` and `sample`. For the block `[-2, 5, -7, 4]`, one trigger produces one CSV row with peak `7` and sample `3`. MATLAB counts samples from one. [Save CSV](../labdag/plugins/default/outputs.py)
 
-For local peaks, connect the same array to `Peaks.signal` under **Functions → Signals**. For this block, `heights` sends `[7]` and `indices` sends `[2]`. LabDAG counts samples from zero. `Level.peak` gives the largest absolute amplitude anywhere in the block, including either endpoint.
+For local peaks, connect the same array to `Peaks.signal` under **Functions → Signals**. For this block, `heights` sends `[7]` and `indexes` sends `[2]`. LabDAG counts samples from zero. `Level.peak` gives the largest absolute amplitude anywhere in the block, including either endpoint.
 
 ## Local setup
 

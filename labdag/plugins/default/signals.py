@@ -181,7 +181,7 @@ def channel_samples(signal, channel):
 class Peaks(ld.Node):
     """Finds local maxima of the absolute samples in one channel of each block.
 
-    Indices count from zero within the block. Each peak needs a neighbor on both sides.
+    indexes count from zero within the block. Each peak needs a neighbor on both sides.
     Prominence sets the minimum rise above the surrounding baseline in sample units.
     Distance sets the minimum separation in samples.
     """
@@ -191,17 +191,17 @@ class Peaks(ld.Node):
     channel = ld.In(ld.Number, 0, low=0)
     prominence = ld.In(ld.Number, 0.0, low=0)
     distance = ld.In(ld.Number, 1, low=1)
-    indices = ld.Out(ld.Array)
+    indexes = ld.Out(ld.Array)
     heights = ld.Out(ld.Array)
 
     def update(self, ports):
         if self.signal is None:
             return
         data = np.abs(channel_samples(self.signal, self.channel))
-        indices, _ = scipy.signal.find_peaks(
+        indexes, _ = scipy.signal.find_peaks(
             data, prominence=self.prominence, distance=self.distance
         )
-        self.indices, self.heights = indices, data[indices]
+        self.indexes, self.heights = indexes, data[indexes]
 
 
 class Level(ld.Node):

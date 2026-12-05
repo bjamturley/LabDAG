@@ -88,6 +88,7 @@ graph.pause()
 | Wire | Drag between ports to connect. Drag a wire off its input to reroute or disconnect it. Drop a new wire on the canvas to search the nodes that take it. |
 | Inspect a value | Hover a port or a wire to read its type and latest value. Double-click it to open a live preview. |
 | Bundle wires | Hold `Z` and drag across wires to add a zip tie |
+| Label the canvas | Press `N` to add a note at the pointer. Right-click it to recolor it, and drag its corner to scale it. |
 | Edit a node | Double-click or right-click its header to rename or recolor it |
 
 Copy, paste, duplicate (`Ctrl+D`), undo, and redo use the standard shortcuts.

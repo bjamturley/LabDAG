@@ -191,7 +191,7 @@ class Window(QWidget):
             return True
         if self.file:
             return self.write(self.file)
-        if not self.scene.graph.nodes:
+        if not self.scene.graph.nodes and not self.scene.notes:
             return True
         buttons = QMessageBox.StandardButton
         answer = QMessageBox.question(

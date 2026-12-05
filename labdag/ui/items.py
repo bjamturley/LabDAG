@@ -1,4 +1,4 @@
-"""The canvas items that show a node or a chip with its ports."""
+"""The canvas items that show a node or a chip with its ports, and the notes."""
 
 import re
 from functools import partial
@@ -17,6 +17,7 @@ from PyQt6.QtGui import (
     QPainterPath,
     QPen,
     QPolygonF,
+    QTextCursor,
 )
 from PyQt6.QtWidgets import (
     QApplication,
@@ -27,12 +28,14 @@ from PyQt6.QtWidgets import (
     QGraphicsItem,
     QGraphicsPathItem,
     QGraphicsProxyWidget,
+    QGraphicsTextItem,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMenu,
     QStackedWidget,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
@@ -50,6 +53,10 @@ from labdag.ui.widgets import FAILED, Viewer, beside, editor, icon, icon_button,
 from labdag.wires import Wire
 
 PORT_RADIUS = 7
+# The look of a new note: its text, the color of the text, and its point size.
+NOTE = {"text": "", "color": "#404040", "size": 14}
+# The smallest and the largest point size of the text of a note.
+SIZES = (6, 400)
 PANEL = """
 QLineEdit:disabled, QComboBox:disabled { color: palette(text); }
 QLineEdit:read-only { background: palette(window); }
@@ -695,4 +702,123 @@ class NodeItem(QGraphicsItem):
         ):
             self.scene().trace(self)
             self.scene().edited.emit()
+        return super().itemChange(change, value)
+
+
+class Note(QGraphicsTextItem):
+    """A text that labels the canvas, behind the nodes and the wires.
+
+    A drag moves the note. A double click opens the text for an edit, which Escape or a click
+    elsewhere ends. A right click offers the color of the text. While the note is selected, a
+    drag of its corner scales the text.
+    """
+
+    def __init__(self, position, level, look):
+        super().__init__(look["text"])
+        # The chip whose inside holds the note, if any.
+        self.level, self.look = level, look
+        self.setPos(position)
+        self.setZValue(-2)
+        flags = QGraphicsItem.GraphicsItemFlag
+        self.setFlags(flags.ItemIsSelectable | flags.ItemIsMovable | flags.ItemSendsGeometryChanges)
+        self.setCursor(Qt.CursorShape.SizeAllCursor)
+        self.corner = Corner(self)
+        self.corner.hide()
+        self.document().documentLayout().documentSizeChanged.connect(self.frame)
+        self.dress()
+
+    # The corner reads the size of the note, and gives the size that the note takes.
+    resize_target = property(lambda self: self)
+
+    def size(self):
+        return self.boundingRect().size().toSize()
+
+    def resize(self, size):
+        """Scales the text until the note reaches a size."""
+        box = self.boundingRect()
+        scale = max(size.width() / box.width(), size.height() / box.height())
+        self.look["size"] = round(min(max(self.look["size"] * scale, SIZES[0]), SIZES[1]), 1)
+        self.dress()
+        self.scene().edited.emit()
+
+    def dress(self):
+        """Gives the text the color and the point size of the look."""
+        font = self.font()
+        font.setPointSizeF(self.look["size"])
+        self.setFont(font)
+        self.setDefaultTextColor(QColor(self.look["color"]))
+
+    def frame(self, size):
+        """Keeps the corner outside the text as the text grows."""
+        self.corner.setPos(size.width() + 14, size.height() + 14)
+
+    def edit(self):
+        """Opens the text for an edit, selects it all, and brings the note above the nodes."""
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
+        self.setCursor(Qt.CursorShape.IBeamCursor)
+        self.setZValue(3)
+        self.setFocus()
+        cursor = self.textCursor()
+        cursor.select(QTextCursor.SelectionType.Document)
+        self.setTextCursor(cursor)
+
+    def finish(self) -> str:
+        """Ends the edit, and returns the text without the space around it."""
+        text = self.toPlainText().strip()
+        self.setPlainText(text)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
+        self.setCursor(Qt.CursorShape.SizeAllCursor)
+        self.setZValue(-2)
+        return text
+
+    def recolor(self):
+        """Asks the user for the color of the text."""
+        start = QColor(self.look["color"])
+        color = QColorDialog.getColor(start, QApplication.activeWindow(), "Note Color")
+        if color.isValid():
+            with self.scene().edit():
+                self.look["color"] = color.name()
+            self.dress()
+            self.scene().edited.emit()
+
+    def paint(self, painter, option, widget):
+        chosen = self.isSelected() or self.hasFocus()
+        option.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
+        super().paint(painter, option, widget)
+        if chosen:
+            painter.setPen(QPen(option.palette.highlight().color(), 0))
+            painter.drawRect(self.boundingRect())
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.clearFocus()
+        # The key that added the note repeats while the user holds it.
+        elif self.toPlainText() or not event.isAutoRepeat():
+            super().keyPressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if self.hasFocus():
+            super().mouseDoubleClickEvent(event)
+        else:
+            self.edit()
+
+    def contextMenuEvent(self, event):
+        """Shows the menu of the note. An open text shows the menu of its editor."""
+        if self.hasFocus():
+            super().contextMenuEvent(event)
+            return
+        menu = QMenu()
+        menu.addAction("Color…", self.recolor)
+        menu.addAction("Edit", self.edit)
+        menu.exec(event.screenPos())
+
+    def itemChange(self, change, value):
+        """Moves the note in steps of the grid while the scene snaps."""
+        changes = QGraphicsItem.GraphicsItemChange
+        if change == changes.ItemPositionChange and self.scene():
+            return self.scene().grid(value)
+        if change == changes.ItemPositionHasChanged and self.scene():
+            self.scene().edited.emit()
+        elif change == changes.ItemSelectedHasChanged:
+            self.corner.setVisible(self.isSelected())
         return super().itemChange(change, value)

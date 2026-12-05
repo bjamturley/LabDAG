@@ -24,6 +24,7 @@ from PyQt6.QtGui import (
     QFontInfo,
     QFontMetrics,
     QIcon,
+    QKeySequence,
     QPainter,
     QPen,
     QPixmap,
@@ -57,6 +58,7 @@ from PyQt6.QtWidgets import (
 )
 
 from labdag.ui.chips import configurations
+from labdag.ui.items import Note
 from labdag.ui.scene import Scene, partner
 from labdag.ui.widgets import BUTTON, FAILED, ICONS, beside, icon, icon_button
 
@@ -72,6 +74,8 @@ set_max_touchpad_sensitivity = (
 HISTORY = 50
 # The smallest and the largest scale of the view.
 ZOOM = (0.1, 4.0)
+# The key that adds a note at the pointer.
+ADD_NOTE = QKeySequence("N")
 SHELF = """
 QFrame#chipPanel { background: palette(base); border: 1px solid palette(mid); border-radius: 7px; }
 QFrame#chipRows { border-top: 1px solid palette(midlight); }
@@ -417,8 +421,9 @@ class View(QGraphicsView):
     that links join into one group.
 
     The top right corner shows the reason when the scene refuses what the user asks. The bottom
-    right holds the zip tie and grid buttons.
+    right holds the note, zip tie, and grid buttons.
     Hold Z or click the zip tie, then drag across wires to tie them together.
+    Press N to add a note at the pointer, or click the note button and then the canvas.
     """
 
     def __init__(self, scene):
@@ -458,6 +463,19 @@ class View(QGraphicsView):
         self.tie_button.clicked.connect(self.click_tie)
         self.tie_button.toggled.connect(self.allow_touchpad_drag)
         self.tie_clicked = False
+        lines = QPixmap(16, 16)
+        lines.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(lines)
+        painter.setPen(QPen(QColor("#404040"), 1.5))
+        painter.drawLines([QLineF(3, y, right, y) for y, right in ((4, 13), (8, 13), (12, 9))])
+        painter.end()
+        self.note_button = QToolButton(icon=QIcon(lines), checkable=True)
+        self.note_button.setAccessibleName("Note")
+        self.note_button.setToolTip("Note: click the canvas to add a label (N)")
+        self.note_button.setStyleSheet(self.snap.styleSheet())
+        self.note_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.note_button.clicked.connect(self.click_note)
+        self.note_button.toggled.connect(self.sync_tools)
         self.z_held = False
         self.typing_z = False
         self.stroke = None
@@ -496,6 +514,7 @@ class View(QGraphicsView):
         corner.addLayout(middle, 0, 0, top | Qt.AlignmentFlag.AlignHCenter)
         corner.addWidget(self.message, 0, 0, top | Qt.AlignmentFlag.AlignRight)
         tools = QVBoxLayout()
+        tools.addWidget(self.note_button)
         tools.addWidget(self.tie_button)
         tools.addWidget(self.snap)
         corner.addLayout(tools, 0, 0, bottom | Qt.AlignmentFlag.AlignRight)
@@ -690,8 +709,14 @@ class View(QGraphicsView):
 
     def click_tie(self, checked):
         self.tie_clicked = checked
+        self.note_button.setChecked(False)
         self.setFocus(Qt.FocusReason.MouseFocusReason)
-        self.sync_tie()
+        self.sync_tools()
+
+    def click_note(self):
+        self.tie_clicked = False
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+        self.sync_tools()
 
     def allow_touchpad_drag(self, active):
         if set_max_touchpad_sensitivity is not None and not set_max_touchpad_sensitivity(active):
@@ -709,29 +734,35 @@ class View(QGraphicsView):
                 return False
             consumed = not self.typing_z
             self.z_held = self.typing_z = False
-            self.sync_tie()
+            self.sync_tools()
             return consumed
         if event.modifiers() != Qt.KeyboardModifier.NoModifier:
             return False
-        proxy = self.scene().focusItem()
-        field = proxy.widget().focusWidget() if isinstance(proxy, QGraphicsProxyWidget) else None
+        focus = self.scene().focusItem()
+        field = focus.widget().focusWidget() if isinstance(focus, QGraphicsProxyWidget) else None
         self.z_held = True
         spot = self.viewport().mapFromGlobal(QCursor.pos())
-        over_canvas = self.viewport().rect().contains(spot) and self.itemAt(spot) is not proxy
-        self.typing_z = (
-            self.hasFocus()
-            and isinstance(field, QLineEdit | QPlainTextEdit)
-            and not field.isReadOnly()
-            and not over_canvas
+        over_canvas = self.viewport().rect().contains(spot) and self.itemAt(spot) is not focus
+        # A note has the focus while the user edits its text.
+        self.typing_z = self.hasFocus() and (
+            isinstance(focus, Note)
+            or (
+                isinstance(field, QLineEdit | QPlainTextEdit)
+                and not field.isReadOnly()
+                and not over_canvas
+            )
         )
-        self.sync_tie()
+        self.sync_tools()
         return not self.typing_z
 
-    def sync_tie(self):
+    def sync_tools(self):
+        """Checks the zip tie button while its tool works. Shows the cursor of the armed tool."""
         active = self.tie_clicked or (self.z_held and not self.typing_z) or self.stroke is not None
         self.tie_button.setChecked(active)
         if active:
             self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+        elif self.note_button.isChecked():
+            self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
         else:
             self.viewport().unsetCursor()
 
@@ -740,14 +771,29 @@ class View(QGraphicsView):
         self.hits.clear()
         self.z_held = self.typing_z = False
         self.tie_clicked = False
-        self.sync_tie()
+        self.note_button.setChecked(False)
+        self.sync_tools()
         self.viewport().update()
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape and self.tie_button.isChecked():
+        """Adds a note at the pointer on N, once the scene left the key alone.
+
+        With the pointer away from the canvas, N checks the note button instead.
+        """
+        armed = self.tie_button.isChecked() or self.note_button.isChecked()
+        if event.key() == Qt.Key.Key_Escape and armed:
             self.cancel_stroke()
+            return
+        super().keyPressEvent(event)
+        if event.isAccepted() or event.isAutoRepeat() or event.keyCombination() != ADD_NOTE[0]:
+            return
+        event.accept()
+        self.setFocus()
+        spot = self.viewport().mapFromGlobal(QCursor.pos())
+        if self.childAt(self.viewport().mapTo(self, spot)) is self.viewport():
+            self.scene().note(self.mapToScene(spot))
         else:
-            super().keyPressEvent(event)
+            self.note_button.setChecked(True)
 
     def mousePressEvent(self, event):
         spot = event.position().toPoint()
@@ -759,8 +805,12 @@ class View(QGraphicsView):
             self.stroke = QLineF(point, point)
             self.typing_z = False
             self.scene().setFocusItem(None)
-            self.sync_tie()
+            self.sync_tools()
             self.viewport().update()
+            return
+        if event.button() == Qt.MouseButton.LeftButton and self.note_button.isChecked():
+            self.note_button.setChecked(False)
+            self.scene().note(self.mapToScene(spot))
             return
         held = event.modifiers() & Qt.KeyboardModifier.ControlModifier
         modes = QGraphicsView.DragMode
@@ -792,7 +842,7 @@ class View(QGraphicsView):
             self.stroke = None
             self.hits.clear()
             self.tie_clicked = False
-            self.sync_tie()
+            self.sync_tools()
             self.viewport().update()
         else:
             super().mouseReleaseEvent(event)

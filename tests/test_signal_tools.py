@@ -204,13 +204,13 @@ def test_spectrum_reports_frequency_and_power_per_channel(frames):
     assert not graph.failing
 
 
-def test_peaks_reports_absolute_heights_and_indices_within_each_block():
+def test_peaks_reports_absolute_heights_and_indexes_within_each_block():
     graph = Graph()
     node = graph.add(signals.Peaks)
     node.signal = np.array([-2, 5, -7, 4])
     graph.play()
     graph.flush()
-    np.testing.assert_array_equal(node.sent["indices"], [2])
+    np.testing.assert_array_equal(node.sent["indexes"], [2])
     np.testing.assert_array_equal(node.sent["heights"], [7])
     data = np.array([0, 4, 0, -7, 0, 0, 1, 0, 3, 0])
     node.signal = Signal(np.column_stack([np.zeros_like(data), data]), 8000)
@@ -218,11 +218,11 @@ def test_peaks_reports_absolute_heights_and_indices_within_each_block():
     node.distance = 3
     node.prominence = 2
     graph.flush()
-    np.testing.assert_array_equal(node.sent["indices"], [3, 8])
+    np.testing.assert_array_equal(node.sent["indexes"], [3, 8])
     np.testing.assert_array_equal(node.sent["heights"], [7, 3])
     node.signal = np.empty((0, 2))
     graph.flush()
-    assert node.sent["indices"].size == node.sent["heights"].size == 0
+    assert node.sent["indexes"].size == node.sent["heights"].size == 0
     assert not graph.failing
 
 

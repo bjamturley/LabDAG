@@ -50,7 +50,7 @@ from labdag.graph import (
 from labdag.loader import ORDER
 from labdag.preview import form
 from labdag.ui.chips import Chip, chip_file, configurations, store
-from labdag.ui.items import PORT_RADIUS, NodeItem, Port, title
+from labdag.ui.items import NOTE, PORT_RADIUS, NodeItem, Note, Port, title
 from labdag.ui.widgets import Inspector, Viewer
 from labdag.wires import Wire, ZipTie
 
@@ -102,6 +102,9 @@ class Scene(QGraphicsScene):
     has no levels, so a link joins two nodes at any level. What the scene does to a node, it
     does to a chip with everything inside it.
     Escape returns from the inside of a chip to the top level.
+
+    A note is a text that labels one level of the canvas. The selected notes copy, leave,
+    and move into a new chip with the selected nodes.
     """
 
     woke = pyqtSignal()
@@ -166,6 +169,9 @@ class Scene(QGraphicsScene):
         # The wire of each link between two items on the canvas.
         self.wires = {}
         self.ties = []
+        # The notes that have text, at every level.
+        self.notes = []
+        self.focusItemChanged.connect(self.finish_note)
         # The wires that lead from the ports on the canvas to nodes outside the level.
         self.leads = []
         # The ports whose values changed since the canvas last showed them.
@@ -451,6 +457,9 @@ class Scene(QGraphicsScene):
     def selected_nodes(self):
         return [item.node for item in self.selectedItems() if isinstance(item, NodeItem)]
 
+    def selected_notes(self):
+        return [item for item in self.selectedItems() if isinstance(item, Note)]
+
     def joined(self) -> bool:
         """Tells whether the selection holds two items or more that links join into one group."""
         picked = self.selected_nodes()
@@ -475,18 +484,21 @@ class Scene(QGraphicsScene):
         return picked[0] if len(picked) == 1 and isinstance(picked[0], Chip) else self.level
 
     def chip(self):
-        """Moves the selected nodes and chips into a new chip, which takes their place."""
+        """Moves the selected nodes, chips, and notes into a new chip, which takes their place."""
         nodes = self.selected_nodes()
         frame = QRectF()
         for node in nodes:
             frame |= self.node_items[node].sceneBoundingRect()
         with self.edit():
-            chip = self.pack(nodes, None)
+            chip = self.pack(nodes, None, self.selected_notes())
             size = self.node_items[chip].boundingRect().size()
             self.node_items[chip].setPos(frame.center() - QPointF(size.width(), size.height()) / 2)
 
-    def pack(self, things, name) -> Chip:
-        """Moves nodes and chips on the canvas into a new chip of a name, and selects it."""
+    def pack(self, things, name, notes=()) -> Chip:
+        """Moves nodes, chips, and notes on the canvas into a new chip of a name.
+
+        Selects the chip.
+        """
         chip = Chip(name)
         with self.edit():
             self.hold(chip)
@@ -496,6 +508,8 @@ class Scene(QGraphicsScene):
                     s in contents and t in contents for s, _, t, _ in tie.links
                 ):
                     tie.level = chip
+            for note in notes:
+                note.level = chip
             for thing in things:
                 self.chips[thing] = chip
                 self.node_items[thing].hide()
@@ -563,6 +577,7 @@ class Scene(QGraphicsScene):
         """Save this chip's contents to the library under the given name."""
         self.graph.flush(through_current=True)
         held = [thing for thing, holder in self.chips.items() if holder is chip]
+        held += [note for note in self.notes if note.level is chip]
         style = self.chip_styles.get(name, {}).copy()
         if display_name is not None and display_name != name:
             style["title"] = display_name
@@ -637,10 +652,15 @@ class Scene(QGraphicsScene):
 
         The parts are the look, the place, and the chip of each node and of each chip, the
         stacks, the files, the locks, and the own value of each unwired input of each node,
-        the links, and the ties.
+        the links, the ties, and the notes.
         """
         ties = {tie: (dict(tie.links), tie.x(), tie.y(), tie.level) for tie in self.ties}
-        state = {(None, "links"): tuple(self.graph.links), (None, "ties"): ties}
+        notes = {note: (dict(note.look), note.x(), note.y(), note.level) for note in self.notes}
+        state = {
+            (None, "links"): tuple(self.graph.links),
+            (None, "ties"): ties,
+            (None, "notes"): notes,
+        }
         for thing, look in self.looks.items():
             position = self.position(thing)
             state[thing, "look"] = dict(look)
@@ -773,6 +793,19 @@ class Scene(QGraphicsScene):
                 if tie.scene() is not self:
                     self.addItem(tie)
             self.ties = list(ties)
+        if (None, "notes") in target:
+            notes = target[None, "notes"]
+            for note in self.notes:
+                if note not in notes:
+                    self.removeItem(note)
+            for note, (look, x, y, level) in notes.items():
+                note.look, note.level = dict(look), level
+                note.setPlainText(look["text"])
+                note.dress()
+                note.setPos(x, y)
+                if note.scene() is not self:
+                    self.addItem(note)
+            self.notes = list(notes)
         if self.level is not None and self.level not in self.looks:
             self.enter(None)
         for thing in rebuilt:
@@ -813,7 +846,10 @@ class Scene(QGraphicsScene):
                     self.graph.restore_file(node, port)
 
     def discard(self, things):
-        """Takes nodes and chips off the canvas, with the links of the nodes."""
+        """Takes nodes and chips off the canvas, with the links of the nodes.
+
+        The notes inside the chips leave with them.
+        """
         self.graph.remove(*(thing for thing in things if isinstance(thing, Node)))
         for thing in things:
             del self.looks[thing]
@@ -823,12 +859,15 @@ class Scene(QGraphicsScene):
                 if item is self.front_item:
                     self.front_item = None
                 self.removeItem(item)
+        for note in [note for note in self.notes if note.level in things]:
+            self.remove_note(note)
 
     def delete(self):
-        """Removes the selected nodes, their links, and the selected ties."""
+        """Removes the selected nodes, their links, and the selected ties and notes."""
         things = self.within(self.selected_nodes())
         ties = [item for item in self.selectedItems() if isinstance(item, ZipTie)]
-        if not things and not ties:
+        notes = self.selected_notes()
+        if not things and not ties and not notes:
             return
         with self.edit():
             try:
@@ -838,6 +877,8 @@ class Scene(QGraphicsScene):
                 return
             for tie in ties:
                 self.remove_tie(tie)
+            for note in notes:
+                self.remove_note(note)
         self.rewire()
         self.edited.emit()
 
@@ -935,6 +976,7 @@ class Scene(QGraphicsScene):
         port by the type it carries, and enables the editor of each input that has no link. An
         empty text field names the type that its row carries. Draws a wire for each link
         between two items, and a short dotted wire from a port to a node outside the level.
+        Shows the notes of the level.
         """
         here = [item for item in self.node_items.values() if item.isVisible()]
         for item in here:
@@ -960,6 +1002,8 @@ class Scene(QGraphicsScene):
         self.prune_ties()
         for tie in self.ties:
             tie.setVisible(tie.level is self.level and not self.wires.keys().isdisjoint(tie.links))
+        for note in self.notes:
+            note.setVisible(note.level is self.level)
         self.trace()
 
     def prune_ties(self):
@@ -1039,6 +1083,37 @@ class Scene(QGraphicsScene):
                 continue
             wire.draw(wire.source.scenePos() + QPointF(LEAD * wire.source.direction, 0))
 
+    def note(self, position):
+        """Adds a note at a place, and opens it for its text."""
+        self.clearSelection()
+        note = Note(self.grid(position), self.level, dict(NOTE))
+        self.addItem(note)
+        note.edit()
+
+    def finish_note(self, _, left, reason):
+        """Ends the edit of the note that lost the focus, and keeps its text.
+
+        A note joins the canvas with its first text, and leaves the canvas without text.
+        """
+        if not isinstance(left, Note) or reason == Qt.FocusReason.PopupFocusReason:
+            return
+        text = left.finish()
+        if text == left.look["text"]:
+            if not text:
+                self.removeItem(left)
+            return
+        with self.edit():
+            left.look["text"] = text
+            if not text:
+                self.remove_note(left)
+            elif left not in self.notes:
+                self.notes.append(left)
+        self.edited.emit()
+
+    def remove_note(self, note):
+        self.notes.remove(note)
+        self.removeItem(note)
+
     def refresh(self):
         """Shows what changed: values in their fields, pulses on wires, and figures."""
         stale, self.stale = self.stale, set()
@@ -1079,10 +1154,10 @@ class Scene(QGraphicsScene):
         """Describes the graph, the chips, and the position and the look of each node and of
         each chip, as JSON data.
 
-        Given nodes and chips, describes those, everything inside those chips, and the links
-        between the nodes. Each named chip keeps the name of its library configuration. Each node
-        and each chip inside a described chip has the number of that chip. Given the folder of
-        its file, the description names each file below that folder from there.
+        Given nodes, chips, and notes, describes those, everything inside those chips, and the
+        links between the nodes. Each named chip keeps the name of its library configuration.
+        Each node, chip, and note inside a described chip has the number of that chip. Given the
+        folder of its file, the description names each file below that folder from there.
         """
         kept = self.looks if things is None else dict.fromkeys(self.within(things))
         nodes = [node for node in self.graph.nodes if node in kept]
@@ -1104,6 +1179,12 @@ class Scene(QGraphicsScene):
                 if tie.level in chip_index:
                     saved["chip"] = chip_index[tie.level]
                 data.setdefault("ties", []).append(saved)
+        for note in self.notes:
+            if things is None or note in things or note.level in chip_index:
+                saved = {**note.look, "position": [note.x(), note.y()]}
+                if note.level in chip_index:
+                    saved["chip"] = chip_index[note.level]
+                data.setdefault("notes", []).append(saved)
         described = zip([*nodes, *chips], [*data["nodes"], *data["chips"]], strict=True)
         for thing, saved in described:
             position = self.position(thing)
@@ -1113,11 +1194,12 @@ class Scene(QGraphicsScene):
         return data
 
     def insert(self, data: dict, shift: QPointF, *, chip_name=None, folder=None) -> list:
-        """Adds the nodes, the chips, and the links that data describes.
+        """Adds the nodes, the chips, the links, and the notes that data describes.
 
-        Each node and each chip that the data puts in no chip lands at the level that the
-        canvas shows, at its position in the data, moved by `shift`. Returns those. Given the
-        folder of the file that holds the data, finds the files that the data names from there.
+        Each node, chip, and note that the data puts in no chip lands at the level that the
+        canvas shows, at its position in the data, moved by `shift`. Returns those nodes and
+        chips. Given the folder of the file that holds the data, finds the files that the data
+        names from there.
         """
         chips = [Chip(saved["name"]) for saved in data["chips"]]
         offset = QPointF() if chip_name is not None else shift
@@ -1152,9 +1234,15 @@ class Scene(QGraphicsScene):
             if len(lanes) < 2:
                 raise ValueError("A zip tie requires at least two wires.")
             ties.append((level, pos, lanes))
+        notes = []
+        for saved in data.get("notes", []):
+            if not saved["text"]:
+                raise ValueError("A note requires text.")
+            notes.append((*layout(saved), {key: saved[key] for key in NOTE}))
         first_node = len(self.graph.nodes)
         existing = set(self.looks)
         first_tie = len(self.ties)
+        first_note = len(self.notes)
         front = self.front_item
         selected = self.selectedItems()
         outermost = self.begin()
@@ -1175,8 +1263,13 @@ class Scene(QGraphicsScene):
                 tie = ZipTie(pos, level, {links[i]: order for i, order in lanes.items()})
                 self.ties.append(tie)
                 self.addItem(tie)
+            for level, pos, look in notes:
+                note = Note(pos, level, look)
+                self.notes.append(note)
+                self.addItem(note)
             if chip_name is not None:
-                chip = self.pack(roots, chip_name)
+                loose = [note for note in self.notes[first_note:] if note.level is self.level]
+                chip = self.pack(roots, chip_name, loose)
                 self.node_items[chip].setPos(shift)
                 return [chip]
             self.rewire()
@@ -1184,6 +1277,8 @@ class Scene(QGraphicsScene):
             self.graph.remove(*self.graph.nodes[first_node:])
             for tie in self.ties[first_tie:]:
                 self.remove_tie(tie)
+            for note in self.notes[first_note:]:
+                self.remove_note(note)
             for thing in self.looks.keys() - existing:
                 if item := self.node_items.pop(thing, None):
                     self.removeItem(item)
@@ -1216,10 +1311,11 @@ class Scene(QGraphicsScene):
         return scene
 
     def copy(self):
-        """Puts a description of the selected nodes, and of the links between them, on the
-        clipboard, as JSON text.
+        """Puts a description of the selected nodes and notes, and of the links between the
+        nodes, on the clipboard, as JSON text.
         """
-        text = json.dumps(self.dump(self.selected_nodes(), self.level))
+        picked = [*self.selected_nodes(), *self.selected_notes()]
+        text = json.dumps(self.dump(picked, self.level))
         QApplication.clipboard().setText(text)
 
     def cut(self):
@@ -1227,16 +1323,17 @@ class Scene(QGraphicsScene):
         self.delete()
 
     def duplicate(self):
-        """Adds a copy of the selected nodes, and leaves the clipboard as it is."""
-        self.paste(json.dumps(self.dump(self.selected_nodes(), self.level)))
+        """Adds a copy of the selected nodes and notes, and leaves the clipboard as it is."""
+        picked = [*self.selected_nodes(), *self.selected_notes()]
+        self.paste(json.dumps(self.dump(picked, self.level)))
 
     def select_all(self):
-        for item in self.node_items.values():
+        for item in [*self.node_items.values(), *self.notes]:
             item.setSelected(item.isVisible())
 
     def paste(self, text=None):
-        """Adds the nodes that the clipboard describes, two grid steps down and right, and
-        selects them. Given a description, adds its nodes.
+        """Adds the nodes and the notes that the clipboard describes, two grid steps down and
+        right, and selects them. Given a description, adds what it describes.
         """
         try:
             data = json.loads(QApplication.clipboard().text() if text is None else text)
@@ -1244,6 +1341,7 @@ class Scene(QGraphicsScene):
             return
         if not isinstance(data, dict) or "nodes" not in data:
             return
+        first_note = len(self.notes)
         try:
             copies = self.insert(data, QPointF(2 * GRID, 2 * GRID))
         except Exception as error:
@@ -1253,6 +1351,8 @@ class Scene(QGraphicsScene):
         self.clearSelection()
         for node in copies:
             self.node_items[node].setSelected(True)
+        for note in self.notes[first_note:]:
+            note.setSelected(True)
 
     def file_node(self, path):
         """Match a folder by its contents or a file by a test, its suffix, or its media type."""

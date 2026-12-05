@@ -269,7 +269,7 @@ class TableSelection(TablePreview, Node):
         return {"column"} if self.scope == "Row" else {"row"}
 
     def positions(self, cells):
-        """Return a permutation for a sort, or replace rejected indices with None for a filter."""
+        """Return a permutation for a sort, or replace rejected indexes with None for a filter."""
         raise NotImplementedError
 
     def update(self, ports):

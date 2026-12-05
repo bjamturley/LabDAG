@@ -159,7 +159,7 @@ class Mesh:
         vertices = numeric_rows(self.vertices, "Vertices").astype(float)
         faces = numeric_rows(self.faces, "Faces")
         if faces.dtype.kind == "f" and not np.equal(faces, np.floor(faces)).all():
-            raise ValueError("Face indices must be whole numbers.")
+            raise ValueError("Face indexes must be whole numbers.")
         if (faces < 0).any() or (faces >= len(vertices)).any():
             raise ValueError("A face index falls outside the vertex list.")
         faces = faces.astype(np.intp)
