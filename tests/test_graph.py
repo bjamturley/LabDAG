@@ -1105,13 +1105,17 @@ def test_posted_work_runs_on_the_graph_thread_and_stops_with_its_node():
 
 
 def test_background_work_hands_its_result_to_the_graph_thread_and_reports_a_failure():
+    def reciprocal(value):
+        if value == 0:
+            raise ValueError("value must be nonzero")
+        return 1 / value
+
     class Inverse(ld.Node):
         value = ld.In(ld.Number)
         out = ld.Out(ld.Number)
 
         def update(self, ports):
-            value = self.value
-            self.background(lambda: 1 / value, self.done)
+            self.background(partial(reciprocal, self.value), self.done)
 
         def done(self, result):
             self.out = result
@@ -1120,7 +1124,7 @@ def test_background_work_hands_its_result_to_the_graph_thread_and_reports_a_fail
     graph = playing(failed=errors.append)
     inverse = graph.add(Inverse)
     settle(graph, lambda: errors)
-    assert errors == ["Inverse: division by zero"] and errors[0].node is inverse
+    assert errors == ["Inverse: value must be nonzero"] and errors[0].node is inverse
     inverse.value = 4.0
     settle(graph, lambda: inverse.sent.get("out") == 0.25)
     assert not graph.failing
