@@ -18,7 +18,7 @@ For local peaks, connect the same array to `Peaks.signal` under **Functions → 
 
 ## Local setup
 
-Choose a Python version that both LabDAG and your MATLAB release support. Run `uv sync` in the project, then install the matching MATLAB Engine for Python into that environment. For example, in PowerShell, replace the path below with your local MATLAB installation folder. Use `--no-sync` to keep that release-specific package when you launch LabDAG. [MathWorks installation guide](https://www.mathworks.com/help/matlab/matlab_external/install-the-matlab-engine-for-python.html)
+Choose a Python version that both LabDAG and your MATLAB release support. Run `uv sync` in the project, then install the matching MATLAB Engine for Python into that environment. For example, in PowerShell, replace the path below with your local MATLAB installation folder. Use `--no-sync` to keep that release-specific package when you launch LabDAG, then click `+` beside the component menu and install MATLAB. [MathWorks installation guide](https://www.mathworks.com/help/matlab/matlab_external/install-the-matlab-engine-for-python.html)
 
 ```powershell
 uv pip install "C:\Program Files\MATLAB\<release>\extern\engines\python"

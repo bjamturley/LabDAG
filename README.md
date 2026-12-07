@@ -25,7 +25,9 @@ uv sync
 uv run labdag
 ```
 
-Add `--extra basler`, `--extra mne`, or `--extra mouselite` to `uv sync` to install an optional integration. Pass a `.dag` file to open it at launch:
+Plugins can also be managed in editor. Click `+` beside the component menu to install extra plugins and LabDAG will handle its dependencies (via `uv sync --extra mne`, for example). 
+
+Pass a `.dag` file to open it at launch:
 
 ```bash
 uv run labdag experiment.dag

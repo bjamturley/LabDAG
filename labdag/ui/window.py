@@ -27,8 +27,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from labdag.loader import ORDER
+from labdag.loader import ORDER, load
 from labdag.ui.chips import BUNDLED, in_library, store
+from labdag.ui.plugins import PluginManager, installed
 from labdag.ui.scene import Scene
 from labdag.ui.view import NodeSearch, View
 from labdag.ui.widgets import BUTTON, beside, icon, icon_button
@@ -48,12 +49,14 @@ class Window(QWidget):
     From left to right, the bar holds the button that plays and pauses the graph, the menu of
     components, which adds a component at the center of the view, the file menu, Open, and
     New Canvas. The component menu shows the default categories on one line and the other plugins
-    below a rule. A plugin that failed to load has a menu that holds the reason.
-    The graph starts paused, and pauses when a file opens.
+    below a rule, beside the button that opens the plugin manager. A plugin that failed to load
+    has a menu that holds the reason. The graph starts paused, and pauses when a file opens.
     """
 
     def __init__(self, plugins, failed=None):
         super().__init__()
+        self.failed = failed or {}
+        self.manager = None
         self.scene = Scene(plugins)
         self.saver = QTimer(self, interval=SETTLE, singleShot=True, timeout=self.autosave)
         self.scene.edited.connect(self.schedule_save)
@@ -64,23 +67,18 @@ class Window(QWidget):
         self.player = QToolButton(checkable=True)
         self.player.toggled.connect(self.play)
         self.play(False)
-        defaults, others = QMenuBar(), QMenuBar()
-        self.scene.fill(defaults, True)
-        self.scene.fill(others, False)
-        for place, reason in (failed or {}).items():
-            names = [name.capitalize() if name.islower() else name for name in place.split(".")]
-            line = defaults if place.partition(".")[0] in ORDER else others
-            line.addMenu(" / ".join(names)).addAction(reason).setEnabled(False)
+        self.defaults, self.others = QMenuBar(), QMenuBar()
+        plus = icon_button("plus", "Manage plugins")
+        plus.clicked.connect(self.manage_plugins)
         components = QVBoxLayout()
         components.setSpacing(2)
-        components.addWidget(defaults, 0, Qt.AlignmentFlag.AlignHCenter)
-        if others.actions():
-            rule = QFrame()
-            rule.setFixedHeight(1)
-            rule.setStyleSheet("background: #d0d0d0;")
-            components.addWidget(rule)
-            components.addWidget(others, 0, Qt.AlignmentFlag.AlignHCenter)
-        for line in (defaults, others):
+        components.addWidget(self.defaults, 0, Qt.AlignmentFlag.AlignHCenter)
+        rule = QFrame()
+        rule.setFixedHeight(1)
+        rule.setStyleSheet("background: #d0d0d0;")
+        components.addWidget(rule)
+        components.addWidget(beside(self.others, plus), 0, Qt.AlignmentFlag.AlignHCenter)
+        for line in (self.defaults, self.others):
             line.triggered.connect(
                 lambda action: self.scene.add(
                     action.data(),
@@ -88,8 +86,10 @@ class Window(QWidget):
                     centered=True,
                 )
             )
-        self.search = self.view.search = NodeSearch(self.view, (defaults, others))
-        self.addAction("Find a node…", self.search.open).setShortcut(QKeySequence.StandardKey.Find)
+        self.search = None
+        self.fill_menus()
+        find = self.addAction("Find a node…", lambda: self.search.open())
+        find.setShortcut(QKeySequence.StandardKey.Find)
         files = QMenu(self)
         open_action = files.addAction(icon("open"), "Open…", self.open)
         open_action.setShortcut(QKeySequence.StandardKey.Open)
@@ -110,7 +110,7 @@ class Window(QWidget):
         disk.setMenu(files)
         new = icon_button("plus", "New canvas")
         new.clicked.connect(self.new_canvas)
-        for button in (self.player, disk, opener, new):
+        for button in (self.player, disk, opener, new, plus):
             button.setStyleSheet(BUTTON)
 
         bar = QGridLayout()
@@ -122,6 +122,37 @@ class Window(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(bar)
         layout.addWidget(self.view)
+
+    def fill_menus(self):
+        """Lists the plugins of the scene in the component menus and the node search."""
+        for line in (self.defaults, self.others):
+            line.clear()
+        self.scene.fill(self.defaults, True)
+        self.scene.fill(self.others, False)
+        for place, reason in self.failed.items():
+            names = [name.capitalize() if name.islower() else name for name in place.split(".")]
+            line = self.defaults if place.partition(".")[0] in ORDER else self.others
+            line.addMenu(" / ".join(names)).addAction(reason).setEnabled(False)
+        if self.search is not None:
+            self.search.deleteLater()
+        self.search = self.view.search = NodeSearch(self.view, (self.defaults, self.others))
+
+    def manage_plugins(self):
+        """Opens the plugin manager, which loads the plugins again after a change."""
+        if self.manager is None:
+            self.manager = PluginManager(self, self.failed)
+            self.manager.changed.connect(self.reload_plugins)
+            self.manager.finished.connect(self.manager.deleteLater)
+            self.manager.destroyed.connect(lambda: setattr(self, "manager", None))
+        self.manager.show()
+        self.manager.raise_()
+        self.manager.activateWindow()
+
+    def reload_plugins(self):
+        """Loads the installed plugins again and lists them in the menus."""
+        self.failed.clear()
+        self.scene.plugins = load(failed=self.failed, enabled=installed())
+        self.fill_menus()
 
     def report(self, kind, error, trace):
         """Logs and shows an error that no other code handled."""

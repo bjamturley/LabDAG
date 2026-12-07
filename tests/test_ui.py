@@ -1435,8 +1435,10 @@ def test_menu_shows_the_other_plugins_on_a_second_line(app):
     assert [values.text(), functions.text()] == ["Values", "Functions"]
     assert [action.text() for action in functions.menu().actions()] == ["Graphics", "Signals"]
     assert [action.text() for action in others.actions()] == ["Ponemah"]
-    assert defaults.geometry().bottom() < others.geometry().top()
-    assert len(Window({"values": [Number]}).findChildren(QMenuBar)) == 1
+    assert defaults.geometry().bottom() < others.mapTo(window, others.rect().topLeft()).y()
+    # The second line stays for the button that manages plugins.
+    _, empty = Window({"values": [Number]}).findChildren(QMenuBar)
+    assert empty.actions() == []
 
 
 def test_nested_plugin_menus_create_and_reuse_parents(app):

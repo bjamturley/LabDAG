@@ -1604,6 +1604,67 @@ def test_loader_skips_private_modules_and_records_why_a_plugin_failed(tmp_path):
     }
 
 
+def test_loader_loads_the_optional_plugins_that_enabled_names(tmp_path, monkeypatch):
+    assert not {"basler", "MATLAB", "MNE", "MouseLite", "ponemah"} & set(load(enabled=set()))
+    assert {"values", "outputs", "ponemah"} <= set(load(enabled={"ponemah"}))
+    write_plugins(
+        tmp_path / "lab_rig", values=NODE.format(name="Scale"), rig=NODE.format(name="Probe")
+    )
+    points = [SimpleNamespace(name="sensors", value="lab_rig.rig")]
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(loader, "entry_points", lambda group: points)
+    assert set(load(tmp_path / "lab_rig", enabled=set())) == {"values"}
+    assert set(load(tmp_path / "lab_rig", enabled={"rig", "sensors"})) == {
+        "values",
+        "rig",
+        "sensors",
+    }
+
+
+def test_optional_lists_bundled_and_registered_plugins(tmp_path, monkeypatch):
+    plugins = {plugin.name: plugin for plugin in loader.optional()}
+    assert list(plugins) == ["basler", "matlab", "mne", "mouselite", "ponemah"]
+    assert [plugin.title for plugin in plugins.values()] == [
+        "Basler",
+        "MATLAB",
+        "MNE",
+        "MouseLite",
+        "Ponemah",
+    ]
+    assert plugins["mne"].extra == "mne" and plugins["mne"].packages == ("mne", "scikit-learn")
+    assert plugins["mne"].summary.startswith("Read, clean, epoch")
+    assert plugins["ponemah"].extra is None and plugins["ponemah"].packages == ()
+    monkeypatch.setattr(loader, "is_installed", lambda package: package == "mne")
+    assert plugins["mne"].missing == ["scikit-learn"]
+    write_plugins(
+        tmp_path / "lab_rig",
+        values=NODE.format(name="Scale"),
+        _base="",
+        gauges='"""Gauges of the rig.\n\nMore."""\nMENU = "Rig Gauges"\n',
+    )
+    points = [SimpleNamespace(name="sensors", value="lab_rig.gauges")]
+    monkeypatch.setattr(loader, "entry_points", lambda group: points)
+    found = loader.optional(tmp_path / "lab_rig")
+    assert [(p.name, p.title, p.summary, p.extra) for p in found] == [
+        ("gauges", "Rig Gauges", "Gauges of the rig.", None),
+        ("sensors", "Sensors", "", None),
+    ]
+
+
+def test_install_command_syncs_the_present_extras_in_a_uv_checkout(monkeypatch):
+    monkeypatch.setattr(loader.shutil, "which", lambda name: "/bin/uv")
+    monkeypatch.setattr(
+        loader, "extras", lambda: {"basler": ("pypylon",), "mne": ("mne", "scikit-learn")}
+    )
+    monkeypatch.setattr(loader, "is_installed", lambda package: package == "pypylon")
+    command, folder = loader.install_command("mne")
+    assert command == ["/bin/uv", "sync", "--extra", "basler", "--extra", "mne"]
+    assert folder == str(loader.BUNDLED.parents[1])
+    monkeypatch.setattr(loader.shutil, "which", lambda name: None)
+    command, folder = loader.install_command("mne")
+    assert command == [sys.executable, "-m", "pip", "install", "labdag[mne]"] and folder is None
+
+
 def test_loader_finds_the_plugins_that_distributions_register(tmp_path, monkeypatch):
     package = tmp_path / "site" / "lab_sensor"
     package.parent.mkdir()

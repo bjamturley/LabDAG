@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import QApplication
 
 from labdag.loader import load
 from labdag.ui import Window, icon
+from labdag.ui.plugins import installed
 
 # The time between two collections of unreachable objects, in milliseconds.
 COLLECT = 2000
@@ -25,7 +26,7 @@ def main():
     app.setApplicationName("LabDAG")
     app.setWindowIcon(icon("app/node-dog"))
     failed = {}
-    window = Window(load(failed=failed), failed)
+    window = Window(load(failed=failed, enabled=installed()), failed)
     # Qt ends the process on an error that reaches it from a slot, unless a hook takes the error.
     sys.excepthook = window.report
     # Python starts a collection on the thread that allocates next. One that finalizes a canvas

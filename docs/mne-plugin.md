@@ -2,6 +2,8 @@
 
 The MNE plugin reads, cleans, epochs, and averages EEG and MEG recordings with [MNE-Python](https://mne.tools). Three wire types carry MNE's own objects: `Recording`, `Epochs`, and `Evoked`. Each node shows MNE's plot of the value it sends. A change to any field reruns the nodes that follow it. Ports take seconds, hertz, and microvolts.
 
+Click `+` beside the component menu and install MNE. The editor fetches MNE-Python and adds the `MNE` menu. To install the libraries ahead of time instead, launch with the extra:
+
 ```bash
 uv run --extra mne labdag
 ```
