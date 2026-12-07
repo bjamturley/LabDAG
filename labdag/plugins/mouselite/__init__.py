@@ -18,6 +18,8 @@ from labdag.images import Image, ImagePreview, ImageType, draw_label, drawing_ap
 
 MENU = "MouseLite"
 UNBOUND = "Unbound"
+# The statuses of a session that sent no frame yet.
+STARTING = ("Starting tracker", "Downloading model")
 
 
 @dataclass(frozen=True)
@@ -45,19 +47,20 @@ class InferenceWorker:
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
 
-    def track(self, frame):
+    def track(self, frame, status):
         try:
             pickle.dump(frame, self.process.stdin, protocol=pickle.HIGHEST_PROTOCOL)
             self.process.stdin.flush()
-            result = pickle.load(self.process.stdout)
+            while isinstance(result := pickle.load(self.process.stdout), str):
+                status(result)
         except (OSError, EOFError) as error:
             code = self.process.poll()
             detail = f" (exit code {code})" if code is not None else ""
             raise RuntimeError(
                 f"MouseLite worker disconnected{detail}. Pause and play the graph to retry."
             ) from error
-        if isinstance(result, str):
-            raise RuntimeError(result)
+        if isinstance(result, RuntimeError):
+            raise result
         return result
 
     def stop(self):
@@ -146,9 +149,7 @@ class MouseLite(ImagePreview, ld.Node):
         self.settings = None
         self.touch()
         if self.image is not None and (
-            self.failed_session
-            or self.sent.get("status") == "Starting tracker"
-            or not self.wired("image")
+            self.failed_session or self.sent.get("status") in STARTING or not self.wired("image")
         ):
             # A new frame queued before the first flush takes precedence over the retained image.
             self.graph.queue(
@@ -194,7 +195,7 @@ class MouseLite(ImagePreview, ld.Node):
         limit = self.max_mice
         settings = model, tracker, limit, self.graph.sources(self, "image")
         if self.settings != settings:
-            if self.busy and self.sent.get("status") == "Starting tracker":
+            if self.busy and self.sent.get("status") in STARTING:
                 self.stop_worker()
             self.epoch += 1
             self.pending = None
@@ -245,8 +246,12 @@ class MouseLite(ImagePreview, ld.Node):
                 self.fail(error)
             self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="MouseLite")
         self.busy = True
-        future = self.executor.submit(self.worker.track, frame)
+        status = partial(self.show, self.worker)
+        future = self.executor.submit(self.worker.track, frame, status)
         future.add_done_callback(partial(self.completed, self.worker, frame))
+
+    def show(self, worker, status):
+        self.post(setattr, self, "status", status, active=lambda: self.worker is worker)
 
     def completed(self, worker, frame, future):
         self.post(self.receive, frame, future, active=lambda: self.worker is worker)

@@ -23,6 +23,8 @@ class Wire(QGraphicsPathItem):
         self.setZValue(-1)
         self.sections = []
         self.flow = None
+        # Whether a value arrived during the current lap of the dashes.
+        self.fresh = False
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemSceneChange and self.flow is not None:
@@ -89,17 +91,33 @@ class Wire(QGraphicsPathItem):
         return None
 
     def pulse(self):
-        """Runs dashes along the wire for a moment, to show that it carries a value."""
+        """Runs dashes along the wire, to show that it carries a value.
+
+        The dashes run in laps, and stop after a lap without a new value.
+        """
         if self.flow is None:
-            self.flow = QVariantAnimation(
-                self.scene(), startValue=3.0 * sum(DASHES), endValue=0.0, duration=450
-            )
-            self.flow.valueChanged.connect(self.dash)
-            self.flow.finished.connect(self.finish_pulse)
-            self.flow.start(QVariantAnimation.DeletionPolicy.DeleteWhenStopped)
+            self.lap()
+        else:
+            self.fresh = True
+
+    def lap(self):
+        self.flow = QVariantAnimation(
+            self.scene(), startValue=3.0 * sum(DASHES), endValue=0.0, duration=450
+        )
+        self.flow.valueChanged.connect(self.dash)
+        self.flow.finished.connect(self.finish_lap)
+        self.flow.start(QVariantAnimation.DeletionPolicy.DeleteWhenStopped)
+
+    def finish_lap(self):
+        if self.fresh:
+            self.fresh = False
+            self.lap()
+        else:
+            self.finish_pulse()
 
     def finish_pulse(self):
         self.flow = None
+        self.fresh = False
         self.setPen(self.solid)
 
     def dash(self, offset):

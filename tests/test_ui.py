@@ -50,9 +50,10 @@ from labdag.plugins.default.figures import Chart
 from labdag.plugins.default.functions import Convert, Operation, Python, Round
 from labdag.plugins.default.functions.arrays import Get, Iterator
 from labdag.plugins.default.functions.geometry import Grow, Shrink
+from labdag.plugins.default.functions.graphics import Invert, Overlay, Resize
+from labdag.plugins.default.functions.signals import Gain
 from labdag.plugins.default.functions.table import Filter, Sort
 from labdag.plugins.default.geometry import Box, Ellipse, Line, Point, Shape
-from labdag.plugins.default.graphics import Invert, Overlay, Resize
 from labdag.plugins.default.objects import (
     Array,
     Bundle,
@@ -64,7 +65,6 @@ from labdag.plugins.default.objects import (
     Video,
 )
 from labdag.plugins.default.outputs import Email, Notification, SaveVideo, Speakers
-from labdag.plugins.default.signals import Gain
 from labdag.plugins.default.system import Date, Datetime, Time
 from labdag.plugins.default.system.camera import Camera
 from labdag.plugins.default.system.recording import Microphone
@@ -1702,6 +1702,16 @@ def test_active_wire_pulse_stops_on_rewire_and_scene_disposal(app, dispose):
     wire.pulse()
     wire.flow.setCurrentTime(wire.flow.duration())
     assert wire.flow is None and wire.pen() == wire.solid
+
+    wire.pulse()
+    flow = wire.flow
+    wire.pulse()
+    flow.setCurrentTime(flow.duration())
+    assert wire.flow not in (None, flow)
+    assert wire.pen().style() == Qt.PenStyle.CustomDashLine
+    wire.flow.setCurrentTime(flow.duration())
+    assert wire.flow is None and wire.pen() == wire.solid
+
     wire.pulse()
     flow = wire.flow
     if dispose == "clear":

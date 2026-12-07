@@ -8,7 +8,7 @@ import pytest
 from scipy import signal
 
 from labdag.graph import Graph
-from labdag.plugins.default import signals
+from labdag.plugins.default.functions import signals
 from labdag.plugins.default.system.recording import Microphone
 from labdag.signals import Signal, SignalType
 

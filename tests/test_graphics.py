@@ -6,7 +6,8 @@ import labdag as ld
 from labdag.geometry import Box, Ellipse, Line, Point, Shape
 from labdag.graph import Graph
 from labdag.images import Image, ImageType, pixels
-from labdag.plugins.default import graphics, objects
+from labdag.plugins.default import objects
+from labdag.plugins.default.functions import graphics
 from labdag.video import ImageBuffer, Video, VideoType
 
 

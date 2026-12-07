@@ -1604,19 +1604,19 @@ def test_loader_skips_private_modules_and_records_why_a_plugin_failed(tmp_path):
     }
 
 
-def test_loader_loads_the_optional_plugins_that_enabled_names(tmp_path, monkeypatch):
-    assert not {"basler", "MATLAB", "MNE", "MouseLite", "ponemah"} & set(load(enabled=set()))
-    assert {"values", "outputs", "ponemah"} <= set(load(enabled={"ponemah"}))
-    write_plugins(
-        tmp_path / "lab_rig", values=NODE.format(name="Scale"), rig=NODE.format(name="Probe")
-    )
-    points = [SimpleNamespace(name="sensors", value="lab_rig.rig")]
+def test_loader_loads_the_default_folder_and_the_plugins_that_enabled_names(tmp_path, monkeypatch):
+    built_in = set(load(enabled=set()))
+    assert {menu.partition(".")[0] for menu in built_in} == set(loader.ORDER)
+    assert set(load(enabled={"ponemah"})) == built_in | {"ponemah"}
+    write_plugins(tmp_path / "lab_rig", values=NODE.format(name="Probe"))
+    write_plugins(tmp_path / "lab_rig" / "default", scale=NODE.format(name="Scale"))
+    points = [SimpleNamespace(name="sensors", value="lab_rig.values")]
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setattr(loader, "entry_points", lambda group: points)
-    assert set(load(tmp_path / "lab_rig", enabled=set())) == {"values"}
-    assert set(load(tmp_path / "lab_rig", enabled={"rig", "sensors"})) == {
+    assert set(load(tmp_path / "lab_rig", enabled=set())) == {"scale"}
+    assert set(load(tmp_path / "lab_rig", enabled={"values", "sensors"})) == {
+        "scale",
         "values",
-        "rig",
         "sensors",
     }
 
@@ -1638,16 +1638,16 @@ def test_optional_lists_bundled_and_registered_plugins(tmp_path, monkeypatch):
     assert plugins["mne"].missing == ["scikit-learn"]
     write_plugins(
         tmp_path / "lab_rig",
-        values=NODE.format(name="Scale"),
         _base="",
         gauges='"""Gauges of the rig.\n\nMore."""\nMENU = "Rig Gauges"\n',
     )
-    points = [SimpleNamespace(name="sensors", value="lab_rig.gauges")]
+    write_plugins(tmp_path / "lab_rig" / "default", __init__="", scale=NODE.format(name="Scale"))
+    points = [SimpleNamespace(name="sensors", value="lab_sensors")]
     monkeypatch.setattr(loader, "entry_points", lambda group: points)
     found = loader.optional(tmp_path / "lab_rig")
-    assert [(p.name, p.title, p.summary, p.extra) for p in found] == [
-        ("gauges", "Rig Gauges", "Gauges of the rig.", None),
-        ("sensors", "Sensors", "", None),
+    assert [(p.name, p.module, p.title, p.summary, p.extra) for p in found] == [
+        ("gauges", "lab_rig.gauges", "Rig Gauges", "Gauges of the rig.", None),
+        ("sensors", "lab_sensors", "Sensors", "", None),
     ]
 
 

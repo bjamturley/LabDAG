@@ -12,7 +12,7 @@ from labdag.geometry import Box, Point, Shape
 from labdag.images import Image, pixels
 
 
-def load_pipeline(frame, model):
+def load_pipeline(frame, model, status):
     try:
         from mouselite import models
     except ModuleNotFoundError as error:
@@ -20,13 +20,20 @@ def load_pipeline(frame, model):
             raise
         raise RuntimeError("Install MouseLite with 'uv sync --extra mouselite'.") from error
 
+    from huggingface_hub import hf_hub_download
+
     from mouselite.pipeline import Pipeline
     from mouselite.tracker import get_tracker
 
     if model is None:
         kind, size, custom_weights = frame.model
+        kind, size = kind.lower(), size.lower()
+        if not custom_weights:
+            file = models.WEIGHTS[kind].format(size=size)
+            if hf_hub_download(models.HF_REPO_ID, file, dry_run=True).will_download:
+                status("Downloading model")
         weights = custom_weights or models.MOUSELITE
-        model = models.build_model(kind.lower(), size.lower(), weights).inference(compile=False)
+        model = models.build_model(kind, size, weights).inference(compile=False)
     return Pipeline(model, get_tracker(frame.tracker), every=1)
 
 
@@ -59,11 +66,11 @@ class Tracker:
     def __init__(self):
         self.pipeline = self.model = self.tracker = self.session = None
 
-    def track(self, frame):
+    def track(self, frame, status):
         if self.pipeline is None or (frame.model, frame.tracker) != (self.model, self.tracker):
             model = self.pipeline.model if self.pipeline and self.model == frame.model else None
             self.pipeline = None
-            self.pipeline = load_pipeline(frame, model)
+            self.pipeline = load_pipeline(frame, model, status)
             self.model, self.tracker = frame.model, frame.tracker
         elif self.session != frame.session:
             self.pipeline.reset()
@@ -80,19 +87,24 @@ def main():
     # Reserve the result pipe for frames. Model libraries can write diagnostics to stdout.
     with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as results:
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+
+        def send(message):
+            pickle.dump(message, results, protocol=pickle.HIGHEST_PROTOCOL)
+            results.flush()
+
         tracker = Tracker()
         while True:
             try:
                 frame = pickle.load(sys.stdin.buffer)
             except EOFError:
                 return
+            # The worker answers a frame with its statuses as text, then its result or its error.
             try:
-                result = tracker.track(frame)
+                result = tracker.track(frame, send)
             except Exception as error:
                 logging.exception("MouseLite inference failed")
-                result = str(error) or type(error).__name__
-            pickle.dump(result, results, protocol=pickle.HIGHEST_PROTOCOL)
-            results.flush()
+                result = RuntimeError(str(error) or type(error).__name__)
+            send(result)
 
 
 if __name__ == "__main__":

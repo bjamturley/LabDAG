@@ -6,9 +6,9 @@ from labdag import geometry as geo
 from labdag.graph import Graph
 from labdag.plugins.default import objects
 from labdag.plugins.default.functions import Convert, Operation, conversion_choices
+from labdag.plugins.default.functions.signals import Gain
 from labdag.plugins.default.functions.table import Column
 from labdag.plugins.default.geometry import Point as PointNode
-from labdag.plugins.default.signals import Gain
 from labdag.signals import Signal, SignalType
 from labdag.tables import Table, TableType
 

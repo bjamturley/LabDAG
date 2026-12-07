@@ -8,8 +8,8 @@ import soundfile as sf
 import labdag as ld
 from labdag.graph import Graph
 from labdag.plugins.default.functions.arrays import Mean
+from labdag.plugins.default.functions.signals import Gain
 from labdag.plugins.default.objects import Signal as SignalNode
-from labdag.plugins.default.signals import Gain
 from labdag.signals import Signal, SignalType
 
 

@@ -107,7 +107,7 @@ The built-in nodes use the same plugin API as custom nodes.
 | Logic | `IF` and the Boolean gates |
 | System, Networking | Camera, microphone, serial port, console, dates and times, TCP, UDP, HTTP, and webhooks |
 | Figures | Line, bar, and scatter plots, histograms, and heatmaps |
-| Outputs | Speakers, notifications, email, and savers for CSV, SQLite, audio, images, video, and raw values |
+| Outputs | Speakers, notifications, email, and savers for tables, audio, images, video, and raw values. `Save Table` appends new rows to a CSV, SQLite, or XLSX file, or replaces the file when overwrite is on. `Save Video` streams incoming images into one MP4 at a fixed frame rate until a pause, disconnect, or path change. With an image buffer, it writes the buffered frames on a save trigger. |
 
 ## Third-Party Plugins
 

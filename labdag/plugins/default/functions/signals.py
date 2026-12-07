@@ -8,7 +8,6 @@ import scipy
 import labdag as ld
 from labdag.signals import SAMPLE_RATE, Signal, SignalType, rate
 
-MENU = "functions.signals"
 FILTER_TYPES = {
     "Low pass": "lowpass",
     "High pass": "highpass",

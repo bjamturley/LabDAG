@@ -12,7 +12,7 @@ from labdag.geometry import Box, Point, Shape
 from labdag.graph import Graph
 from labdag.images import Image, pixels
 from labdag.plugins import mouselite
-from labdag.plugins.default.graphics import Mask, Overlay
+from labdag.plugins.default.functions.graphics import Mask, Overlay
 from labdag.plugins.default.objects import Video as VideoNode
 from labdag.plugins.mouselite import _worker
 from labdag.ui import Scene
@@ -99,7 +99,7 @@ def tracking(monkeypatch, local_worker):
     pipeline = Pipeline()
     loads, frames, errors = [], [], []
 
-    def load(frame, model):
+    def load(frame, model, status):
         loads.append((frame.model, frame.tracker, model))
         return pipeline
 
@@ -360,7 +360,7 @@ def test_optional_dependency_failure_retries_on_play(monkeypatch, local_worker, 
     graph.set_file(node, "image", str(path))
     wait_for(graph, lambda: bool(failures))
     assert "uv sync --extra mouselite" in failures[0] and "annotated" not in node.sent
-    monkeypatch.setattr(_worker, "load_pipeline", lambda frame, model: Pipeline())
+    monkeypatch.setattr(_worker, "load_pipeline", lambda frame, model, status: Pipeline())
     graph.pause()
     graph.play()
     wait_for(graph, lambda: "annotated" in node.sent)
@@ -407,8 +407,56 @@ def test_play_retries_stalled_startup_and_worker_exit_leaves_graph_running(monke
         graph.pause()
 
 
+def test_model_download_shows_as_the_status(monkeypatch, tmp_path):
+    package = tmp_path / "mouselite"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "pipeline.py").write_text("Pipeline = None\n", encoding="utf-8")
+    (package / "tracker.py").write_text("get_tracker = None\n", encoding="utf-8")
+    (package / "models.py").write_text(
+        "import time\n"
+        "HF_REPO_ID, MOUSELITE = 'repo', 'mouselite'\n"
+        "WEIGHTS = {'detection': 'det-{size}.pth'}\n"
+        "def build_model(kind, size, weights):\n"
+        "    if size == 'small':\n"
+        "        raise RuntimeError('No model')\n"
+        "    time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "huggingface_hub.py").write_text(
+        "from types import SimpleNamespace\n"
+        "def hf_hub_download(repo, file, dry_run):\n"
+        "    return SimpleNamespace(will_download=(repo, file) == ('repo', 'det-nano.pth'))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    statuses, errors = [], []
+    graph = Graph(failed=errors.append)
+    node = graph.add(mouselite.MouseLite)
+    graph.changed = lambda owner, port: port == "status" and statuses.append(node.sent[port])
+    graph.play()
+    try:
+        node.image = image(1)
+        wait_for(graph, lambda: statuses[-1:] == ["Downloading model"], seconds=20)
+        download = node.worker.process
+        node.size = "Small"
+        node.image = image(2)
+        wait_for(graph, lambda: bool(errors), seconds=20)
+        assert download.poll() is not None
+        assert statuses == [
+            "Waiting for image",
+            "Starting tracker",
+            "Downloading model",
+            "Waiting for image",
+            "Starting tracker",
+            "Error: No model",
+        ]
+    finally:
+        graph.pause()
+
+
 def test_editor_binds_a_visible_track_and_switches_model_ports(app, monkeypatch, local_worker):
-    monkeypatch.setattr(_worker, "load_pipeline", lambda frame, model: Pipeline())
+    monkeypatch.setattr(_worker, "load_pipeline", lambda frame, model, status: Pipeline())
     scene = Scene({"mouselite": [mouselite.MouseLite]})
     scene.add(mouselite.MouseLite, QPointF())
     graph = scene.graph

@@ -20,7 +20,6 @@ from labdag.geometry import BoxType, GeometryInput, Line, Point, Shape, ShapeTyp
 from labdag.images import Image, ImageType
 from labdag.video import GraphicsNode, Video
 
-MENU = "functions.graphics"
 SMOOTH = Qt.TransformationMode.SmoothTransformation
 
 

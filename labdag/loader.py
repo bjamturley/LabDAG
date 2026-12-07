@@ -19,11 +19,15 @@ log = logging.getLogger(__name__)
 
 BUNDLED = Path(__file__).resolve().with_name("plugins")
 
+# The folder of a plugin folder that holds the built-in plugins, which always load. Each
+# module or package beside it is an optional plugin.
+DEFAULT = "default"
+
 # The entry point group in which a distribution registers a plugin module or package. The name
 # of the entry point is the place of the plugin in the menu.
 GROUP = "labdag.plugins"
 
-# The plugins that come first, in order. The others follow by name.
+# The menus of the built-in plugins, in order. The other menus follow by name.
 ORDER = (
     "values",
     "objects",
@@ -44,14 +48,16 @@ DISTRIBUTION = "labdag"
 
 @dataclass(frozen=True)
 class Plugin:
-    """An optional plugin: a bundled one outside the default categories, or a registered one.
+    """An optional plugin: a module or package beside the default folder, or a registered one.
 
     `name` is the place of the plugin in the menu and the name that `load` takes in `enabled`.
-    `extra` names the extra of LabDAG that holds the libraries of a bundled plugin, if it has
-    one, and `packages` the distributions of that extra.
+    `module` is the import name of the plugin. `extra` names the extra of LabDAG that holds
+    the libraries of a bundled plugin, if it has one, and `packages` the distributions of
+    that extra.
     """
 
     name: str
+    module: str
     title: str
     summary: str
     extra: str | None = None
@@ -102,30 +108,37 @@ def describe(path: Path) -> tuple[str | None, str]:
     return menu, summary
 
 
+def package_name(folder: Path) -> str:
+    """The import name of a plugin folder."""
+    return "labdag.plugins" if folder.resolve() == BUNDLED else folder.name
+
+
 def optional(folder: Path = BUNDLED) -> list[Plugin]:
     """Lists the plugins that a user can turn on.
 
-    The bundled plugins outside the default categories come first, by name, then the plugins
+    The modules and packages beside the default folder come first, by name, then the plugins
     that installed distributions register.
     """
     found = []
+    package = package_name(folder)
     available = extras() if folder.resolve() == BUNDLED else {}
     for module in sorted(pkgutil.iter_modules([str(folder)]), key=lambda module: module.name):
         name = module.name
-        if name in ORDER or name.startswith("_"):
+        if name == DEFAULT or name.startswith("_"):
             continue
         path = folder / name / "__init__.py" if module.ispkg else folder / f"{name}.py"
         menu, summary = describe(path)
         title = menu or (name.capitalize() if name.islower() else name)
         extra = name if name in available else None
-        found.append(Plugin(name, title, summary, extra, available.get(name, ())))
+        packages = available.get(name, ())
+        found.append(Plugin(name, f"{package}.{name}", title, summary, extra, packages))
     for point in entry_points(group=GROUP):
         name = point.name
         title = name.capitalize() if name.islower() else name
         summary = ""
         if (dist := getattr(point, "dist", None)) is not None:
             summary = dist.metadata.get("Summary") or ""
-        found.append(Plugin(name, title, summary))
+        found.append(Plugin(name, point.value, title, summary))
     return found
 
 
@@ -153,12 +166,10 @@ def modules(folder: Path, package: str, menu: str = "") -> Iterator[tuple[str, s
     """Names each module and package under a folder, with its place in the menu.
 
     A package holds its modules as a menu below its own, so its place is "<package>.<module>".
-    A plain folder adds no menu. A module whose name starts with an underscore stays out, for
-    the base classes and helpers of a plugin.
+    A module whose name starts with an underscore stays out, for the base classes and helpers
+    of a plugin.
     """
-    names = set()
     for module in pkgutil.iter_modules([str(folder)]):
-        names.add(module.name)
         if module.name.startswith("_"):
             continue
         name = f"{package}.{module.name}"
@@ -166,9 +177,6 @@ def modules(folder: Path, package: str, menu: str = "") -> Iterator[tuple[str, s
         yield name, place
         if module.ispkg:
             yield from modules(folder / module.name, name, place + ".")
-    for child in sorted(folder.iterdir()):
-        if child.name not in names and not child.name.startswith(("_", ".")) and child.is_dir():
-            yield from modules(child, f"{package}.{child.name}", menu)
 
 
 def claim(module, owners: dict[str, tuple[DataType, str]], plugin: str):
@@ -191,17 +199,14 @@ def load(
 ) -> dict[str, list[type[Node]]]:
     """Imports each plugin and returns the Node classes it defines, by menu place.
 
-    The default folder holds the bundled plugins. Installed distributions can also
-    register plugins. A module or node class can set `MENU` to choose its menu path.
-    The plugins follow `ORDER`. Given `failed`, records why a plugin did not load by menu place.
-    Given `enabled`, the names of the optional plugins to load, as `optional` lists them, the
-    plugins outside `ORDER` that it leaves out stay out. Without it, every plugin loads.
+    The `default` folder below `folder` holds the built-in plugins, which always load. An
+    optional plugin, as `optional` lists them, loads when `enabled` names it. Without
+    `enabled`, every plugin loads. A module or node class can set `MENU` to choose its menu
+    path. The menus follow `ORDER`. Given `failed`, records why a plugin did not load by menu
+    place.
     """
-    if folder.resolve() == BUNDLED:
-        package = "labdag.plugins"
-    else:
+    if folder.resolve() != BUNDLED:
         sys.path.insert(0, str(folder.parent))
-        package = folder.name
     owners = {}
     for name, module in list(sys.modules.items()):
         if (
@@ -212,11 +217,6 @@ def load(
             claim(module, owners, "labdag")
     plugins = {}
     kinds = {}
-
-    def report(name, place, error):
-        log.exception("Plugin %s failed to load", name)
-        if failed is not None:
-            failed[place] = str(error)
 
     def add_module(name, place, plugin):
         nonlocal kinds, owners
@@ -235,7 +235,9 @@ def load(
         except Exception as error:
             CONVERTIBLE.clear()
             CONVERTIBLE.update(converters)
-            report(name, place, error)
+            log.exception("Plugin %s failed to load", name)
+            if failed is not None:
+                failed[place] = str(error)
             return None
         menu = getattr(module, "MENU", place)
         plugins.setdefault(menu, [])
@@ -243,24 +245,16 @@ def load(
             plugins.setdefault(getattr(cls, "MENU", menu), []).append(cls)
         return module
 
-    def wanted(place):
-        top = place.partition(".")[0]
-        return enabled is None or top in ORDER or top in enabled
-
-    for name, place in modules(folder, package):
-        plugin = ".".join(name.split(".")[:3]) if package == "labdag.plugins" else package
-        if wanted(place):
-            add_module(name, place, plugin)
-    for point in entry_points(group=GROUP):
-        if not wanted(point.name):
+    built_in = f"{package_name(folder)}.{DEFAULT}"
+    for name, place in modules(folder / DEFAULT, built_in):
+        add_module(name, place, built_in)
+    for plugin in optional(folder):
+        if enabled is not None and plugin.name not in enabled:
             continue
-        module = add_module(point.value, point.name, point.value)
-        try:
-            for path in getattr(module, "__path__", ()):
-                for name, place in modules(Path(path), point.value, point.name + "."):
-                    add_module(name, place, point.value)
-        except Exception as error:
-            report(point.value, point.name, error)
+        module = add_module(plugin.module, plugin.name, plugin.module)
+        for path in getattr(module, "__path__", ()):
+            for name, place in modules(Path(path), plugin.module, plugin.name + "."):
+                add_module(name, place, plugin.module)
 
     # A module can already be in the import cache when the loader accepts its types.
     CONVERTIBLE.update(

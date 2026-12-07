@@ -14,7 +14,7 @@ from labdag.graph import Graph
 from labdag.images import Image
 from labdag.plugins.default import geometry as nodes
 from labdag.plugins.default.functions.geometry import Center, Distance, Project
-from labdag.plugins.default.graphics import Mask
+from labdag.plugins.default.functions.graphics import Mask
 from labdag.ui import Scene, Window
 
 

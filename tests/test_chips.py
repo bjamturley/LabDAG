@@ -17,8 +17,8 @@ import labdag as ld
 from labdag.loader import load
 from labdag.plugins.default.functions import Convert
 from labdag.plugins.default.functions.arrays import Length
+from labdag.plugins.default.functions.signals import Gain
 from labdag.plugins.default.objects import Array
-from labdag.plugins.default.signals import Gain
 from labdag.ui import Chip, Scene, Window
 from labdag.ui import chips as library
 from labdag.ui.scene import LEAD
