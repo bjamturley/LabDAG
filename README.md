@@ -184,7 +184,7 @@ class SensorStream(ld.Node):
 
 ### Slow Work and Figures
 
-`update()` runs on the graph thread. Hand work that outlasts a frame to `self.background(work, done)`: `work` runs on a worker thread, and `done` takes its result on the graph thread.
+`update()` runs on the graph thread. Hand work that outlasts a frame to `self.background(work, done)`: `work` runs on a worker thread, and `done` takes its result on the graph thread. An `Iterator` upstream waits for that result before it sends its next item.
 
 Override `figure()` to return a `QWidget` and `draw(figure)` to update it after each `update()`. [Plot example](labdag/plugins/default/_figure.py)
 

@@ -1133,6 +1133,77 @@ def test_background_work_hands_its_result_to_the_graph_thread_and_reports_a_fail
     assert inverse._worker is None
 
 
+class Steps(ld.Node):
+    """Sends each item of its list on a turn of its own."""
+
+    items = ld.In(ld.List)
+    out = ld.Out(ld.Any)
+
+    def update(self, ports):
+        for item in self.items or []:
+            self.out = item
+            yield
+
+
+class Slow(ld.Node):
+    """Doubles each value on its worker thread once the gate opens. Keeps only the newest job."""
+
+    value = ld.In(ld.Number, None)
+    out = ld.Out(ld.Number)
+
+    def __init__(self, graph):
+        super().__init__(graph)
+        self.gate = threading.Event()
+
+    def update(self, ports):
+        if self.value is not None:
+            self.background(partial(self.double, self.value), self.done, latest=True)
+
+    def double(self, value):
+        self.gate.wait(5)
+        return value * 2
+
+    def done(self, result):
+        self.out = result
+
+
+def test_update_that_yields_waits_for_background_work_downstream():
+    graph = playing(failed=pytest.fail)
+    steps, slow, log = graph.add(Steps), graph.add(Slow), graph.add(Log)
+    graph.connect(steps, "out", slow, "value")
+    graph.connect(slow, "out", log, "value")
+    steps.items = [1.0, 2.0, 3.0]
+    graph.flush()
+    assert slow.value == 1.0 and graph.held
+    slow.gate.set()
+    settle(graph, lambda: len(log.seen) == 3)
+    assert log.seen == [2.0, 4.0, 6.0] and not graph.turns and not graph.held
+
+
+def test_held_update_gives_way_to_a_pause_new_inputs_and_a_removed_worker():
+    graph = playing(failed=pytest.fail)
+    steps, slow = graph.add(Steps), graph.add(Slow)
+    graph.connect(steps, "out", slow, "value")
+    try:
+        steps.items = [1.0, 2.0]
+        graph.flush()
+        assert graph.held
+        graph.pause()
+        assert not graph.held and not graph.turns
+        graph.play()
+        steps.items = [3.0, 4.0]
+        graph.flush()
+        assert slow.value == 3.0 and graph.held
+        steps.items = [5.0, 6.0]
+        graph.flush()
+        assert slow.value == 5.0 and graph.held
+        graph.remove(slow)
+        graph.flush()
+        assert not graph.turns and not graph.held
+    finally:
+        slow.gate.set()
+
+
 def test_node_sets_the_choices_of_its_own_dropdown():
     class Pick(ld.Node):
         choice = ld.In(ld.Text, "a", choices=("a",))

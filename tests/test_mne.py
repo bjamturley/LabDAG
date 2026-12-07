@@ -357,3 +357,17 @@ def test_iterator_runs_the_pipeline_once_per_file(graph, files):
     for _ in range(10):
         graph.flush()
     assert peaks.sent["out"] == pytest.approx([6, 6, 6], abs=0.6)
+
+
+def test_iterator_waits_for_the_ica_fit_of_each_file(graph, files):
+    paths, _, _, ica, _, average, measure = chain(
+        graph, List, Iterator, m.Recording, m.ICA, m.Epoch, m.Average, m.Measure
+    )
+    peaks = graph.add(List)
+    graph.connect(measure, "peak", peaks, "append")
+    ica.components = 3
+    average.condition = "target"
+    paths.value = files
+    graph.play()
+    wait_for(graph, lambda: len(peaks.sent.get("out") or ()) == len(files))
+    assert peaks.sent["out"] == pytest.approx([6, 6, 6], abs=0.6)

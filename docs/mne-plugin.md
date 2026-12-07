@@ -32,7 +32,7 @@ Place these nodes between `Recording` and `Epoch`.
 
 - To plot a waveform, wire `Samples.samples` to Y in a `LinePlot` series and `Samples.time` to X in an axis row.
 - To choose trials, wire `Events` through the table nodes into `Epoch.events`. To use a CSV file with `time` and `label` columns, open it in `Table` and wire `Table.out` to `Epoch.events`.
-- Run every file in a folder: wire `Directory → Iterator → Recording.path`, and wire `Measure.mean` to `List.append` at the end. The list collects one value per recording for the statistics nodes.
+- Run every file in a folder: wire `Directory → Iterator → Recording.path`, and wire `Measure.mean` to `List.append` at the end. The list collects one value per recording for the statistics nodes. The `Iterator` waits for each `ICA` fit before it sends the next path.
 - Keep a scalp map: wire `Topomap.out` to `Save Image`.
 
 ## Nodes

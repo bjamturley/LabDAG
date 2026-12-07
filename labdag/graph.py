@@ -362,14 +362,6 @@ class Entry:
         descriptor.__set__(self.node, value)
 
 
-def finish(done, result, failed):
-    """Hands the result of background work to the node, or raises the failure of the work."""
-    if failed:
-        raise result
-    if done is not None:
-        done(result)
-
-
 class Node:
     """A component on the graph. A subclass declares its ports and stacks as class attributes."""
 
@@ -382,9 +374,8 @@ class Node:
     }
     # The run of the node, from its start to its stop.
     _run = None
-    # The thread that runs the background work of the node, and the jobs it has yet to finish.
+    # The thread that runs the background work of the node.
     _worker = None
-    _jobs = ()
 
     def __init_subclass__(cls):
         declared = {
@@ -421,6 +412,9 @@ class Node:
         self.sent = {}
         # The type of the last value each Any output sent.
         self.sent_types = {}
+        # Each job of background work whose result has yet to reach the thread of the graph, by
+        # a token of the job.
+        self._jobs = {}
 
     def start(self):
         """Runs when the graph starts to play, or when the node joins a graph that plays.
@@ -432,8 +426,9 @@ class Node:
         """Runs when inputs receive values or a stack changes. `ports` names them.
 
         Also runs once for a new node. An update that yields continues after the graph handled
-        what it sent, and after the work that waited in the queue. It ends at the yield if the
-        node stops or its inputs change first, and those inputs start a new update.
+        what it sent, after the work that waited in the queue, and after the background work of
+        the nodes downstream handed over its results. It ends at the yield if the node stops or
+        its inputs change first, and those inputs start a new update.
         """
 
     def stop(self):
@@ -503,28 +498,38 @@ class Node:
     def background(self, work: Callable, done: Callable | None = None, *, latest: bool = False):
         """Runs `work()` on a worker thread of the node, one job after another.
 
-        `done` then takes the result on the thread of the graph. A failure of the work reports
-        as a failure of the node. With `latest`, the job replaces the jobs that wait. A node
-        that stops drops the jobs that wait and the results on their way.
+        Call it on the thread of the graph. `done` then takes the result on that thread. A
+        failure of the work reports as a failure of the node. With `latest`, the job replaces the
+        jobs that wait. A node that stops drops the jobs that wait and the results on their way.
+        An update upstream that yields waits until the result of each job reached the graph.
         """
         if self._worker is None:
             self._worker = ThreadPoolExecutor(1, thread_name_prefix=type(self).__name__)
-        self._jobs = [job for job in self._jobs if not job.done()]
         if latest:
-            for job in self._jobs:
-                job.cancel()
+            for token, job in list(self._jobs.items()):
+                if job.cancel():
+                    del self._jobs[token]
         elif len(self._jobs) >= BACKLOG:
             raise ValueError("The job queue is full.")
-        run = self._run
+        run, token = self._run, object()
+
+        def settle(result, failed):
+            """Hands the result to the node, or raises the failure of the work."""
+            self._jobs.pop(token, None)
+            self.graph.release()
+            if failed:
+                raise result
+            if done is not None:
+                done(result)
 
         def job():
             try:
                 result, failed = work(), False
             except Exception as error:
                 result, failed = error, True
-            self.post(finish, done, result, failed, active=lambda: self._run is run)
+            self.post(settle, result, failed, active=lambda: self._run is run)
 
-        self._jobs.append(self._worker.submit(job))
+        self._jobs[token] = self._worker.submit(job)
 
 
 class ObjectNode(Node):
@@ -661,6 +666,8 @@ class Graph:
         self.turns: dict[Node, Generator] = {}
         # Within one delivery, downstream updates and emissions finish before upstream ones.
         self.stack: list[tuple[Node, Generator] | Callable] = []
+        # The stacks whose latest update waits for background work downstream of its node.
+        self.held: list[list] = []
         # The outputs that already sent a value this turn, and their later emissions in order.
         self.sent_now: set[tuple[Node, str]] = set()
         self.forwarded = []
@@ -696,6 +703,7 @@ class Graph:
         self.playing = False
         self.generation += 1
         self.stack.clear()
+        self.held.clear()
         self.forwarded.clear()
         self.triggers.clear()
         with self.lock:
@@ -706,6 +714,7 @@ class Graph:
     def begin(self, node: Node):
         """Starts a run of a node."""
         node._run = object()
+        node._jobs.clear()
         self.call(node.start)
 
     def end(self, node: Node):
@@ -714,6 +723,9 @@ class Graph:
         if node._worker is not None:
             node._worker.shutdown(wait=False, cancel_futures=True)
             node._worker = None
+        if node._jobs:
+            node._jobs.clear()
+            self.release()
         if node in self.turns:
             self.call(self.turns.pop(node).close, node=node)
         self.call(node.stop)
@@ -1075,16 +1087,45 @@ class Graph:
         """Continues the latest update that waits in a stack, unless it ended since.
 
         An update whose node received inputs since ends here, and those inputs start a new one.
+        The stack waits while a node downstream of the update has background work under way.
         """
         self.stack = stack
-        node, turn = stack.pop()
+        node, turn = stack[-1]
         if self.turns.get(node) is not turn:
-            return
-        if node in self.dirty:
+            stack.pop()
+        elif node in self.dirty:
+            stack.pop()
             del self.turns[node]
             self.call(turn.close, node=node)
+        elif self.working_below(node):
+            self.held.append(stack)
+            self.stack = []
         else:
+            stack.pop()
             self.advance(node, turn)
+
+    def working_below(self, node: Node) -> bool:
+        """Tells whether a node downstream of a node has background work under way."""
+        if not any(other._jobs for other in self.rank):
+            return False
+        seen, sources = {node}, [node]
+        while sources:
+            source = sources.pop()
+            for out in source.outputs:
+                for link in self.outgoing.get((source, out), ()):
+                    target = link[2]
+                    if target._jobs:
+                        return True
+                    if target not in seen:
+                        seen.add(target)
+                        sources.append(target)
+        return False
+
+    def release(self):
+        """Has each stack that waits for background work check that work again."""
+        held, self.held = self.held, []
+        for stack in held:
+            self.queue(partial(self.resume, stack))
 
     def flush(self, seconds: float | None = None, *, through_current: bool = False):
         """Runs queued values through the graph, for at most a number of seconds if given.
@@ -1302,6 +1343,9 @@ class Graph:
                 self.triggers[node, name] += 1
             elif name is not None:
                 ports.add(name)
+            # An update that waits for background work ends at once on new inputs.
+            if any(stack[-1][0] is node for stack in self.held):
+                self.release()
             if self.flushing is None:
                 self.wake()
 
@@ -1415,6 +1459,8 @@ class Graph:
                 self.deliver(target, port, False)
         if removed:
             self.nodes[:] = [node for node in self.nodes if node not in removed]
+        # The work that a held update waits for may no longer lie downstream of it.
+        self.release()
         for node in rank:
             if type(node).relinked is not Node.relinked:
                 self.call(node.relinked)
