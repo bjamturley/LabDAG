@@ -15,6 +15,7 @@ from labdag.signals import Signal as SignalValue
 from labdag.tables import (
     SQLITE_SUFFIXES,
     TABLE_SUFFIXES,
+    LogColumn,
     Name,
     TablePreview,
     TableType,
@@ -219,12 +220,11 @@ class Table(TablePreview, ld.ObjectNode):
         history, columns = {}, {}
         entries = self.columns
         for entry, name in zip(entries, distinct_names(column_labels(entries)), strict=True):
-            cells = self.history.get(entry.prefix)
-            if cells is None:
-                cells = [None] * self.row_count
+            log = self.history.get(entry.prefix) or LogColumn(self.row_count)
             if append:
-                cells.append(entry.value)
-            history[entry.prefix] = columns[name] = cells
+                log.append(entry.value)
+            history[entry.prefix] = log
+            columns[name] = log.snapshot()
         if tuple(history) != tuple(self.history):
             self.log_token = object() if not self.row_count else None
         self.history = history

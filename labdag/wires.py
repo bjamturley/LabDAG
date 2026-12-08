@@ -1,12 +1,20 @@
 """Canvas items for wires and the zip ties that guide their paths."""
 
+import time
 from itertools import pairwise
 
-from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt, QVariantAnimation
+from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainterPath, QPainterPathStroker, QPen
 from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPathItem
 
-DASHES = [4, 3]
+# The lengths of a dash and of a gap on a wire that carries a value, in widths of the wire.
+DASHES = [5, 2]
+# The seconds that the dashes run after a value.
+LAP = 0.45
+# The widths of the wire that the dashes move in a second.
+SPEED = 3 * sum(DASHES) / LAP
+# The widest wire, in device pixels, that takes a line of one pixel. Qt draws that line fast.
+THIN = 1.5
 SPACING = 5
 # The width of the band along a wire that takes the pointer.
 REACH = 8
@@ -22,15 +30,27 @@ class Wire(QGraphicsPathItem):
         self.setPen(self.solid)
         self.setZValue(-1)
         self.sections = []
-        self.flow = None
-        # Whether a value arrived during the current lap of the dashes.
-        self.fresh = False
+        # The time at which the dashes stop, and their offset while they run.
+        self.flow_end = 0.0
+        self.dash = None
 
-    def itemChange(self, change, value):
-        if change == QGraphicsItem.GraphicsItemChange.ItemSceneChange and self.flow is not None:
-            self.flow.stop()
-            self.finish_pulse()
-        return super().itemChange(change, value)
+    def paint(self, painter, option, widget=None):
+        start = time.perf_counter()
+        pen = self.pen()
+        width = pen.widthF() * painter.deviceTransform().m11()
+        # The dashes of a line of one pixel count pixels.
+        unit = 1.0
+        if width <= THIN:
+            pen.setWidth(0)
+            unit = width
+        if self.dash is not None:
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+            pen.setDashPattern([length * unit for length in DASHES])
+            pen.setDashOffset(self.dash * unit)
+        painter.setPen(pen)
+        painter.drawPath(self.path())
+        if self.dash is not None:
+            self.scene().stroked += time.perf_counter() - start
 
     def shape(self):
         band = QPainterPathStroker()
@@ -90,41 +110,15 @@ class Wire(QGraphicsPathItem):
                         return order, point
         return None
 
-    def pulse(self):
-        """Runs dashes along the wire, to show that it carries a value.
+    def pulse(self, now):
+        """Runs dashes along the wire for a lap from a time, to show that it carries a value."""
+        self.flow_end = now + LAP
 
-        The dashes run in laps, and stop after a lap without a new value.
-        """
-        if self.flow is None:
-            self.lap()
-        else:
-            self.fresh = True
-
-    def lap(self):
-        self.flow = QVariantAnimation(
-            self.scene(), startValue=3.0 * sum(DASHES), endValue=0.0, duration=450
-        )
-        self.flow.valueChanged.connect(self.dash)
-        self.flow.finished.connect(self.finish_lap)
-        self.flow.start(QVariantAnimation.DeletionPolicy.DeleteWhenStopped)
-
-    def finish_lap(self):
-        if self.fresh:
-            self.fresh = False
-            self.lap()
-        else:
-            self.finish_pulse()
-
-    def finish_pulse(self):
-        self.flow = None
-        self.fresh = False
-        self.setPen(self.solid)
-
-    def dash(self, offset):
-        pen = QPen(self.solid)
-        pen.setDashPattern(DASHES)
-        pen.setDashOffset(offset)
-        self.setPen(pen)
+    def flow(self, now) -> bool:
+        """Moves the dashes to their place at a time. Returns False once their lap ended."""
+        running = now < self.flow_end
+        self.dash = -now * SPEED % sum(DASHES) if running else None
+        return running
 
 
 class ZipTie(QGraphicsPathItem):

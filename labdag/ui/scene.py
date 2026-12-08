@@ -13,8 +13,11 @@ from math import isfinite
 from pathlib import Path as FilePath
 
 from PyQt6.QtCore import (
+    QCoreApplication,
+    QEvent,
     QLineF,
     QMimeDatabase,
+    QObject,
     QPointF,
     QRectF,
     Qt,
@@ -26,6 +29,7 @@ from PyQt6.QtGui import (
     QKeySequence,
     QPainter,
     QPen,
+    QRegion,
     QTransform,
 )
 from PyQt6.QtWidgets import (
@@ -61,8 +65,12 @@ GRID = 25
 LEAD = 50
 # The longest that the graph runs before the window handles its own events again, in seconds.
 SLICE = 0.02
-# The time between two refreshes of the values on the canvas, in milliseconds.
+# The shortest time between two refreshes of the values on the canvas, in milliseconds.
 REFRESH = 33
+# The shortest time between two steps of the dashes on the wires, in milliseconds.
+FLOW = 33
+# The largest share of the time of the window that the dashes take.
+FLOW_SHARE = 0.1
 # The number of edits that the canvas takes back.
 UNDOS = 100
 # The opacity of a handle that takes no link with the wire that the user drags.
@@ -88,6 +96,12 @@ def differences(before: dict, after: dict) -> dict:
     return changes
 
 
+class WakeSignal(QObject):
+    """Carries worker notifications until the last worker releases the graph."""
+
+    requested = pyqtSignal()
+
+
 class Scene(QGraphicsScene):
     """Shows a graph as node items and wires, and edits it.
 
@@ -107,7 +121,6 @@ class Scene(QGraphicsScene):
     and move into a new chip with the selected nodes.
     """
 
-    woke = pyqtSignal()
     edited = pyqtSignal()
     # Carries the reason when the scene refuses what the user asks.
     failed = pyqtSignal(str)
@@ -137,13 +150,15 @@ class Scene(QGraphicsScene):
         self.file_previews = []
         self.graph = Graph(
             self.wake,
-            lambda node, port: self.stale.add((node, port)),
-            lambda link: self.lit.add(link),
-            lambda node: self.drawn.add(node),
+            lambda node, port: self.notice(self.stale, (node, port)),
+            lambda link: self.notice(self.lit, link),
+            lambda node: self.notice(self.drawn, node),
             self.report,
             edited=self.edited.emit,
         )
-        self.woke.connect(self.run, Qt.ConnectionType.QueuedConnection)
+        self.destroyed.connect(self.graph.close)
+        self.wake_signal = WakeSignal()
+        self.wake_signal.requested.connect(self.run, Qt.ConnectionType.QueuedConnection)
         # Set while a call of `run` waits in the event queue.
         self.waking = threading.Event()
         # Whether a node moves in steps of the grid.
@@ -194,25 +209,45 @@ class Scene(QGraphicsScene):
         self.dragging = False
         # The time of the latest value that the user gave an input.
         self.sent_at = 0.0
-        self.refresher = QTimer(self, interval=REFRESH, timeout=self.refresh)
-        self.refresher.start()
+        # The time of the latest refresh, and the timer that runs the next one.
+        self.refreshed = 0.0
+        self.refresher = QTimer(self, singleShot=True, timeout=self.refresh)
+        # The wires whose dashes run, and the timer that moves the dashes.
+        self.flowing = set()
+        self.flows = QTimer(self, singleShot=True, timeout=self.flow)
+        # The seconds that the dashes took to paint since their latest step.
+        self.stroked = 0.0
+        # The part of each viewport that the nodes and their handles cover, with its transform.
+        self.covers = {}
 
     def wake(self):
         """Asks for one call of `run`, from any thread."""
         if not self.waking.is_set():
             self.waking.set()
-            self.woke.emit()
+            self.wake_signal.requested.emit()
 
     def run(self):
         """Runs the graph for a slice of time, then lets the window handle its own events."""
         self.waking.clear()
         self.graph.flush(SLICE)
 
+    def notice(self, changes, change):
+        """Keeps a change that the graph reports for the refresh that shows it."""
+        changes.add(change)
+        self.refresh_soon()
+
+    def refresh_soon(self):
+        """Asks for a refresh, at once or `REFRESH` milliseconds after the latest one."""
+        if not self.refresher.isActive():
+            since = (time.perf_counter() - self.refreshed) * 1000
+            self.refresher.start(max(0, round(REFRESH - since)))
+
     def report(self, message):
         """Shows a failure. The message of a node's failure starts with the title of the node."""
         text = str(message)
         if isinstance(message, Failure):
             text = self.title(message.node) + text.removeprefix(type(message.node).__name__)
+            self.refresh_soon()
         self.failed.emit(text)
 
     def latest(self, node, port):
@@ -565,7 +600,7 @@ class Scene(QGraphicsScene):
                 self.graph.set_file(node, port, path)
         except ValueError as error:
             self.failed.emit(str(error))
-            self.stale.add((node, port))
+            self.notice(self.stale, (node, port))
         else:
             if node.inputs[port].type.is_union:
                 self.rewire()
@@ -987,6 +1022,7 @@ class Scene(QGraphicsScene):
         for wire in [*self.wires.values(), *self.leads]:
             self.removeItem(wire)
         self.wires, self.leads = {}, []
+        self.flowing.clear()
         for link in self.graph.links:
             source, target = self.handle(*link[:2]), self.handle(*link[2:])
             if source and target and source.parentItem() is not target.parentItem():
@@ -1041,6 +1077,7 @@ class Scene(QGraphicsScene):
 
     def trace(self, moved=None):
         """Draws wires that touch the moved item, or all wires when their routes change."""
+        self.covers.clear()
 
         def touches(wire):
             return (
@@ -1114,8 +1151,10 @@ class Scene(QGraphicsScene):
 
     def refresh(self):
         """Shows what changed: values in their fields, pulses on wires, and figures."""
+        self.refreshed = time.perf_counter()
         stale, self.stale = self.stale, set()
         conditional = set()
+        shown = set()
         for node, port in stale:
             item = self.node_items.get(node)
             interactive = item and item.figure and item.figure.property("canvasInput")
@@ -1127,15 +1166,19 @@ class Scene(QGraphicsScene):
                     conditional.add(item)
                 if item and (node, port) in item.fields:
                     item.fields[node, port][1](node.values.get(port, node.sent.get(port)))
+                    shown.add(item)
         if any(item.visibility_changed() for item in conditional):
             self.rewire()
         lit, self.lit = self.lit, set()
         for link in lit & self.wires.keys():
-            self.wires[link].pulse()
+            self.wires[link].pulse(self.refreshed)
+            self.flowing.add(self.wires[link])
         drawn, self.drawn = self.drawn, set()
         for node in drawn & self.node_items.keys():
-            if self.node_items[node].figure:
-                self.graph.call(node.draw, self.node_items[node].figure)
+            item = self.node_items[node]
+            if item.figure:
+                self.graph.call(node.draw, item.figure)
+                shown.add(item)
         troubled = {thing for node, _ in self.graph.failing for thing in (node, *self.path(node))}
         for thing in troubled ^ self.troubled:
             if item := self.node_items.get(thing):
@@ -1147,6 +1190,75 @@ class Scene(QGraphicsScene):
             and (self.inspector.node, self.inspector.port) in stale
         ):
             self.inspector.refresh()
+        # Each panel hands its changes to the canvas now, so that one paint shows them all.
+        for item in shown:
+            QCoreApplication.sendPostedEvents(item.proxy.widget(), QEvent.Type.UpdateRequest)
+        # The dashes step with this refresh when their next step falls before the next refresh.
+        if self.flowing and self.flows.remainingTime() <= REFRESH:
+            self.flow()
+
+    def flow(self):
+        """Moves the dashes on the wires that carry values, and paints those wires again.
+
+        The nodes and their handles keep their paint, as the wires run behind them. The wires
+        take a paint of their own, as their many small areas slow the paint of a panel. The
+        next step waits longer after dashes that took long to paint.
+        """
+        now = time.perf_counter()
+        wires = self.flowing
+        self.flowing = {wire for wire in wires if wire.flow(now)}
+        # A wire whose dashes stop takes a whole paint, with its ends beside the nodes.
+        for wire in wires - self.flowing:
+            wire.update()
+        # The canvas paints its changed items first. Qt loses the place that a moved item left
+        # when another paint comes before that one.
+        QCoreApplication.sendPostedEvents(self, QEvent.Type.MetaCall)
+        for view in self.views():
+            to_view = view.viewportTransform()
+            region = QRegion()
+            for wire in self.flowing:
+                bounds = to_view.mapRect(wire.sceneBoundingRect()).toAlignedRect()
+                region += bounds.adjusted(-2, -2, 2, 2)
+            view.viewport().repaint(region - self.cover(view, to_view))
+        if self.flowing:
+            self.flows.start(max(FLOW, round(self.stroked * 1000 / FLOW_SHARE)))
+        else:
+            self.flows.stop()
+        self.stroked = 0.0
+
+    def clear(self):
+        """Drops references to canvas items before Qt deletes them."""
+        self.clearFocus()
+        self.flows.stop()
+        self.refresher.stop()
+        self.flowing.clear()
+        self.covers.clear()
+        self.wires.clear()
+        self.leads.clear()
+        self.ties.clear()
+        self.notes.clear()
+        self.unplaced.update((node, item.pos()) for node, item in self.node_items.items())
+        self.node_items.clear()
+        self.file_previews.clear()
+        self.front_item = None
+        super().clear()
+
+    def cover(self, view, to_view):
+        """Finds the part of a viewport that the nodes and their handles cover.
+
+        Qt paints an item when the area to paint comes within two pixels of it, so the part
+        reaches two pixels past each item.
+        """
+        transform, region = self.covers.get(view, (None, None))
+        if transform != to_view:
+            region = QRegion()
+            for item in self.node_items.values():
+                for part in (item, *item.ports.values()):
+                    if part.isVisible():
+                        bounds = to_view.mapRect(part.sceneBoundingRect()).toAlignedRect()
+                        region += bounds.adjusted(-2, -2, 2, 2)
+            self.covers[view] = to_view, region
+        return region
 
     def dump(self, things=None, level=None, folder=None) -> dict:
         """Describes the graph, the chips, and the position and the look of each node and of

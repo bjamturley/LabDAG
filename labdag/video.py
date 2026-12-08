@@ -1,5 +1,6 @@
 """Buffered images, video playback, and frame processing."""
 
+import math
 import threading
 from dataclasses import dataclass, replace
 from functools import partial
@@ -46,13 +47,13 @@ def check_frame_rate(fps):
 
 
 class Mp4Recording:
-    """Encodes a snapshot or a stream of images to MP4 on a worker thread."""
+    """Encodes a stream of images to MP4 on a worker thread."""
 
-    def __init__(self, path, fps, frames, failed, *, snapshot=False):
-        if not path:
-            raise ValueError("Missing file path.")
-        check_frame_rate(fps)
+    def __init__(self, path, codec, fps, frames, failed):
+        if not 0 < fps < math.inf:
+            raise ValueError("Frame rate must be positive and finite.")
         self.path = path
+        self.codec = codec
         self.fps = fps
         self.size = frames[0].size()
         if self.size.isEmpty() or any(image.size() != self.size for image in frames):
@@ -60,8 +61,6 @@ class Mp4Recording:
                 "All frames in a video must have the same dimensions and contain pixels."
             )
         self.incoming = Queue(maxsize=4)
-        if snapshot:
-            self.incoming.put(None)
         images = chain(iter(frames), iter(self.incoming.get, None))
         self.thread = threading.Thread(target=self.run, args=(images, failed))
         self.thread.start()
@@ -103,9 +102,10 @@ class Mp4Recording:
         session.setVideoFrameInput(source)
         session.setRecorder(recorder)
         format = QMediaFormat(QMediaFormat.FileFormat.MPEG4)
-        format.setVideoCodec(QMediaFormat.VideoCodec.MPEG4)
+        codecs = {"H.264": QMediaFormat.VideoCodec.H264, "MPEG-4": QMediaFormat.VideoCodec.MPEG4}
+        format.setVideoCodec(codecs[self.codec])
         if not format.isSupported(QMediaFormat.ConversionMode.Encode):
-            raise ValueError("Qt Multimedia has no MPEG-4 encoder.")
+            raise ValueError(f"Qt Multimedia has no {self.codec} encoder.")
         recorder.setMediaFormat(format)
         recorder.setAutoStop(True)
 
@@ -140,7 +140,11 @@ class Mp4Recording:
             events.processEvents(QEventLoop.ProcessEventsFlag.WaitForMoreEvents)
         source.readyToSendVideoFrame.disconnect(send_frame)
         if recorder.error() != QMediaRecorder.Error.NoError:
-            raise OSError(recorder.errorString())
+            size = f"{self.size.width()}x{self.size.height()}"
+            raise OSError(
+                f"{self.codec} encoding of {size} frames at {self.fps:g} fps failed: "
+                f"{recorder.errorString()}"
+            )
         if not ended:
             raise OSError("The encoder stopped before the end of the video.")
         if not file.commit():
@@ -235,6 +239,8 @@ class GraphicsNode(ImagePreview, Node):
     player = None
     timer = None
     current_frame = None
+    # The newest frame of the player that waits for an update, with its position in seconds.
+    arrived = None
     transform = None
 
     def hidden_ports(self):
@@ -256,11 +262,11 @@ class GraphicsNode(ImagePreview, Node):
         clip = self.current_frame
         # A wire can send the same frame twice, or send a clear for an empty buffer.
         delivered = "value" in ports and self.player is None and self.timer is None
-        new_frame = clip is not previous or delivered or "frame" in ports
+        new_frame = clip is not previous or delivered
         if clip is None or self.transform is None:
             if new_frame:
                 self.out = clip
-        elif new_frame or not ports or ports - {"value", "loop", "tick"}:
+        elif new_frame or not ports or ports - {"value", "loop", "tick", "frame"}:
             if isinstance(clip, Video):
                 image = self.transform(clip.image)
                 self.out = replace(clip, image=image) if image is not None else None
@@ -288,11 +294,16 @@ class GraphicsNode(ImagePreview, Node):
         if self.player is not None and self.source is clip:
             if "loop" in ports:
                 self.player.setLoops(-1 if self.loop else 1)
+            if self.arrived is not None:
+                (frame, position), self.arrived = self.arrived, None
+                image = frame.toImage()
+                if not image.isNull():
+                    self.current_frame = Video(clip.path, Image(image), position)
             return
         self.stop()
         self.current_frame = None
 
-        from PyQt6.QtMultimedia import QMediaPlayer, QVideoSink
+        from PyQt6.QtMultimedia import QMediaPlayer, QVideoFrame, QVideoSink
 
         self.source = clip
         self.player = player = QMediaPlayer()
@@ -304,13 +315,13 @@ class GraphicsNode(ImagePreview, Node):
 
         def capture(frame):
             if current() and frame.isValid():
-                image = frame.toImage()
-                if not image.isNull():
-                    timestamp = frame.startTime()
-                    position = timestamp / 1e6 if timestamp >= 0 else player.position() / 1000
-                    # A frame that arrives before the node updated replaces the one that waits.
-                    self.current_frame = Video(clip.path, Image(image), position)
-                    self.touch("frame")
+                timestamp = frame.startTime()
+                position = timestamp / 1e6 if timestamp >= 0 else player.position() / 1000
+                # A frame that arrives before the node updated replaces the one that waits, so
+                # the update reads the pixels of the newest frame alone. The copy keeps those
+                # pixels after the slot returns.
+                self.arrived = QVideoFrame(frame), position
+                self.touch("frame")
 
         self.capture = capture
         sink.videoFrameChanged.connect(capture)
@@ -362,7 +373,7 @@ class GraphicsNode(ImagePreview, Node):
             player.videoSink().videoFrameChanged.disconnect(self.capture)
             player.errorOccurred.disconnect(self.media_error)
             player.stop()
-            self.source = self.capture = None
+            self.source = self.capture = self.arrived = None
 
     def draw(self, figure):
         clip = self.sent.get("out")

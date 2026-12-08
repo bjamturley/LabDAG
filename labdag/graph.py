@@ -31,6 +31,10 @@ VERSION = 2
 CONVERTIBLE = {}
 
 
+def ignore(*args):
+    pass
+
+
 @dataclass(frozen=True)
 class DataType:
     """A kind of data that a port carries, identified by its name.
@@ -495,13 +499,21 @@ class Node:
 
         return self.graph.queue(partial(action, *args), self, active=current, block=block)
 
-    def background(self, work: Callable, done: Callable | None = None, *, latest: bool = False):
+    def background(
+        self,
+        work: Callable,
+        done: Callable | None = None,
+        *,
+        latest: bool = False,
+        active: Callable[[], bool] | None = None,
+    ):
         """Runs `work()` on a worker thread of the node, one job after another.
 
         Call it on the thread of the graph. `done` then takes the result on that thread. A
         failure of the work reports as a failure of the node. With `latest`, the job replaces the
         jobs that wait. A node that stops drops the jobs that wait and the results on their way.
         An update upstream that yields waits until the result of each job reached the graph.
+        If `active` returns false at completion, discard both the result and any error.
         """
         if self._worker is None:
             self._worker = ThreadPoolExecutor(1, thread_name_prefix=type(self).__name__)
@@ -517,6 +529,8 @@ class Node:
             """Hands the result to the node, or raises the failure of the work."""
             self._jobs.pop(token, None)
             self.graph.release()
+            if active is not None and not active():
+                return
             if failed:
                 raise result
             if done is not None:
@@ -634,12 +648,12 @@ class Graph:
 
     def __init__(
         self,
-        wake: Callable[[], None] = lambda: None,
-        changed: Callable[[Node, str], None] = lambda node, port: None,
-        carried: Callable[[Link], None] = lambda link: None,
-        updated: Callable[[Node], None] = lambda node: None,
-        failed: Callable[[str], None] = lambda message: None,
-        edited: Callable[[], None] = lambda: None,
+        wake: Callable[[], None] = ignore,
+        changed: Callable[[Node, str], None] = ignore,
+        carried: Callable[[Link], None] = ignore,
+        updated: Callable[[Node], None] = ignore,
+        failed: Callable[[str], None] = ignore,
+        edited: Callable[[], None] = ignore,
     ):
         self.wake = wake
         # Called when the latest value of a port changes.
@@ -652,6 +666,7 @@ class Graph:
         # A node calls this when it edits its saved configuration during execution.
         self.edited = edited
         self.playing = False
+        self.closed = False
         self.generation = 0
         self.nodes: list[Node] = []
         self.links: list[Link] = []
@@ -668,6 +683,9 @@ class Graph:
         self.stack: list[tuple[Node, Generator] | Callable] = []
         # The stacks whose latest update waits for background work downstream of its node.
         self.held: list[list] = []
+        # Nodes that compute an update asynchronously, and the descendants that wait for them.
+        self.unfinished: set[Node] = set()
+        self.blocked: set[Node] = set()
         # The outputs that already sent a value this turn, and their later emissions in order.
         self.sent_now: set[tuple[Node, str]] = set()
         self.forwarded = []
@@ -683,18 +701,25 @@ class Graph:
         self.dirty: dict[Node, set[str]] = {}
         # The thread inside `flush`.
         self.flushing = None
-        # The message of each failure that lasts, by its node and the name of the work.
+        # The message of each failure that lasts, by its node and the name of the work or of the
+        # input that fails.
         self.failing: dict[tuple[Node, str], str] = {}
 
     def play(self):
         """Starts every node, then runs the updates that waited."""
-        if self.playing:
+        if self.playing or self.closed:
             return
         self.flush()
         self.playing = True
         for node in self.nodes:
             self.begin(node)
         self.wake()
+
+    def close(self):
+        """Detaches the editor and stops the graph, including callbacks from its workers."""
+        self.closed = True
+        self.wake = self.changed = self.carried = self.updated = self.failed = self.edited = ignore
+        self.pause()
 
     def pause(self):
         """Stops every node. Each keeps its values."""
@@ -1055,12 +1080,15 @@ class Graph:
         if not block or threading.get_ident() != self.owner:
             while (
                 self.playing
+                and not self.closed
                 and node in self.rank
                 and self.pending.qsize() + self.deferred.qsize() >= BACKLOG
             ):
                 if not block or (active is not None and not active()):
                     return False
                 time.sleep(0.001)
+        if self.closed:
+            return False
         if node is not None:
             action = partial(self.call, action, node=node)
         work = action if active is None else lambda: active() and action()
@@ -1108,24 +1136,43 @@ class Graph:
         """Tells whether a node downstream of a node has background work under way."""
         if not any(other._jobs for other in self.rank):
             return False
-        seen, sources = {node}, [node]
+        return any(target._jobs for target in self.descendants([node]))
+
+    def descendants(self, nodes):
+        """Yields each node that an output of the given nodes reaches."""
+        seen, sources = set(), list(nodes)
         while sources:
             source = sources.pop()
             for out in source.outputs:
                 for link in self.outgoing.get((source, out), ()):
                     target = link[2]
-                    if target._jobs:
-                        return True
                     if target not in seen:
                         seen.add(target)
                         sources.append(target)
-        return False
+                        yield target
 
     def release(self):
         """Has each stack that waits for background work check that work again."""
         held, self.held = self.held, []
         for stack in held:
             self.queue(partial(self.resume, stack))
+
+    def wait_for_update(self, node, waiting):
+        """Holds a node's descendants until its asynchronous update supplies its outputs."""
+        if waiting == (node in self.unfinished):
+            return
+        if waiting:
+            self.unfinished.add(node)
+        else:
+            self.unfinished.remove(node)
+        self.update_blocked()
+
+    def update_blocked(self):
+        blocked = set(self.descendants(self.unfinished))
+        released = self.blocked - blocked
+        self.blocked = blocked
+        if self.playing and self.flushing is None and not self.dirty.keys().isdisjoint(released):
+            self.wake()
 
     def flush(self, seconds: float | None = None, *, through_current: bool = False):
         """Runs queued values through the graph, for at most a number of seconds if given.
@@ -1134,15 +1181,19 @@ class Graph:
         of it. With `through_current`, later arrivals wait for the next flush.
         Calls `wake` if work remains.
         """
+        if self.closed:
+            return
         deadline = None if seconds is None else time.monotonic() + seconds
         for _ in range(self.deferred.qsize()):
             self.pending.put(self.deferred.get())
         remaining = self.pending.qsize() if through_current else None
         self.flushing = threading.get_ident()
+        idle = False
         try:
             while deadline is None or time.monotonic() < deadline:
                 # A node whose update waits at a yield takes its next inputs at its next turn.
-                ready = self.dirty.keys() - self.turns.keys() if self.turns else self.dirty
+                available = self.dirty.keys() - self.blocked if self.blocked else self.dirty.keys()
+                ready = available - self.turns.keys() if self.turns else available
                 if self.playing and ready:
                     node = min(ready, key=self.rank.__getitem__)
                     self.sent_now.clear()
@@ -1152,11 +1203,21 @@ class Graph:
                         self.advance(node, turn)
                     else:
                         self.updated(node)
-                elif self.falls:
-                    while self.falls:
-                        self.deliver(*self.falls.popleft(), False)
-                elif self.playing and self.triggers and not self.dirty:
-                    for key, count in list(self.triggers.items()):
+                elif self.falls and any(node not in self.blocked for node, _ in self.falls):
+                    falls, self.falls = self.falls, deque()
+                    for node, port in falls:
+                        if node in self.blocked:
+                            self.falls.append((node, port))
+                        else:
+                            self.deliver(node, port, False)
+                elif (
+                    self.playing
+                    and self.triggers
+                    and not available
+                    and (pulses := [key for key in self.triggers if key[0] not in self.blocked])
+                ):
+                    for key in pulses:
+                        count = self.triggers[key]
                         self.touch(*key)
                         if count == 1:
                             del self.triggers[key]
@@ -1174,19 +1235,15 @@ class Graph:
                     if remaining is not None:
                         remaining -= 1
                 else:
+                    idle = True
                     break
                 if self.forwarded:
                     self.stack.extend(reversed(self.forwarded))
                     self.forwarded.clear()
         finally:
             self.flushing = None
-            if (
-                self.falls
-                or self.stack
-                or not self.pending.empty()
-                or not self.deferred.empty()
-                or (self.playing and (self.dirty or self.triggers))
-            ):
+            scheduled = self.falls or self.stack or (self.playing and (self.dirty or self.triggers))
+            if (not idle and scheduled) or not self.pending.empty() or not self.deferred.empty():
                 self.wake()
 
     def dump(self, nodes: list[Node] | None = None, folder=None) -> dict:
@@ -1312,7 +1369,7 @@ class Graph:
                 if target.values[port] is not False:
                     self.deliver(target, port, False)
             elif self.accepts_delivery(link, kind, value):
-                self.deliver(target, port, value, kind)
+                self.deliver(target, port, value, kind, wired=True)
 
     def pulse_input(self, node, port):
         """A Bool input follows pulses when its source carries Trigger values."""
@@ -1331,9 +1388,28 @@ class Graph:
             if takes.accepts(kind):
                 return True
             name = kind.name
-        message = f"{type(target).__name__}.{port}: {name} -> {takes.name} input mismatch"
-        self.failed(Failure(message, target))
+        error = ValueError(f"{port}: {name} -> {takes.name} input mismatch")
+        return self.refuse(target, port, error)
+
+    def refuse(self, node, port, error, *, wired=True):
+        """Reports a rejected value. A wire repeats a message only after the failure changes."""
+        key = node, f"{port} input"
+        detail = error if isinstance(error, ValueError) else f"{port}: {error}"
+        message = f"{type(node).__name__}.{detail}"
+        if wired:
+            if self.failing.get(key) == message:
+                return False
+            self.failing[key] = message
+        if isinstance(error, ValueError):
+            log.warning("%s", message)
+        else:
+            log.exception("%s.%s failed to take a value", type(node).__name__, port)
+        self.failed(Failure(message, node))
         return False
+
+    def clear_input_failure(self, node, port):
+        if self.failing.pop((node, f"{port} input"), None) is not None:
+            self.updated(node)
 
     def touch(self, node: Node, name: str | None = None):
         """Marks a node for an update, which receives the name."""
@@ -1349,8 +1425,14 @@ class Graph:
             if self.flushing is None:
                 self.wake()
 
-    def deliver(self, node: Node, port: str, value: object, kind: DataType = Any) -> bool:
-        """Gives an input a value. A Trigger input fires if the value turns true."""
+    def deliver(
+        self, node: Node, port: str, value: object, kind: DataType = Any, *, wired=False
+    ) -> bool:
+        """Gives an input a value. A Trigger input fires if the value turns true.
+
+        A wire reports a failure of its input once, until the input takes a value or fails
+        another way.
+        """
         if node not in self.rank or port not in node.inputs:
             return False
         if value is not None:
@@ -1361,15 +1443,10 @@ class Graph:
                     value = source.casts[received](value)
         try:
             value = node.inputs[port].receive(value)
-        except ValueError as error:
-            message = f"{type(node).__name__}.{error}"
-            log.warning("%s", message)
-            self.failed(Failure(message, node))
-            return False
         except Exception as error:
-            log.exception("%s.%s failed to take a value", type(node).__name__, port)
-            self.failed(Failure(f"{type(node).__name__}.{port}: {error}", node))
-            return False
+            return self.refuse(node, port, error, wired=wired)
+        if self.failing:
+            self.failing.pop((node, f"{port} input"), None)
         previous, node.values[port] = node.values[port], value
         self.changed(node, port)
         if node.inputs[port].type != Trigger or (value and not previous):
@@ -1406,14 +1483,17 @@ class Graph:
                 self.replays.pop((target, name), None)
                 continue
             if target.inputs[name].type != Trigger:
-                if self.deliver(target, name, value, kind):
+                if self.deliver(target, name, value, kind, wired=True):
                     self.replays.pop((target, name), None)
                     if pulse and target.inputs[name].type == Bool:
                         self.falls.append((target, name))
                 self.carried(link)
-            elif pulse or (value and not previous):
-                self.touch(target, name)
-                self.carried(link)
+            else:
+                if self.failing:
+                    self.clear_input_failure(target, name)
+                if pulse or (value and not previous):
+                    self.touch(target, name)
+                    self.carried(link)
 
     def relink(self, links: list[Link], added: Iterable[Node] = (), *, removed=()):
         """Adopts a list of links and ranks the nodes.
@@ -1449,7 +1529,15 @@ class Graph:
             if not takes.accepts(sends):
                 raise ValueError(f"{sends.name} -> {takes.name} input mismatch")
         self.rank, self.links = rank, links
+        previous = self._incoming
         self._incoming, self.outgoing = incoming, outgoing
+        # An input whose wires change reports its next failure.
+        for target, port in previous.keys() | incoming.keys():
+            if previous.get((target, port)) != incoming.get((target, port)):
+                self.clear_input_failure(target, port)
+        if self.unfinished:
+            self.unfinished.difference_update(removed)
+            self.update_blocked()
         for target, port in incoming:
             if (
                 target.values[port] is not False

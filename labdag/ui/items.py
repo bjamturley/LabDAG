@@ -17,6 +17,7 @@ from PyQt6.QtGui import (
     QPainterPath,
     QPen,
     QPolygonF,
+    QRegion,
     QTextCursor,
 )
 from PyQt6.QtWidgets import (
@@ -217,6 +218,28 @@ class Corner(QGraphicsPathItem):
         self.parentItem().resize(self.size + QSize(int(moved.x()), int(moved.y())))
 
 
+class Panel(QGraphicsProxyWidget):
+    """Shows the panel of a node on the canvas."""
+
+    def paint(self, painter, option, widget=None):
+        """Renders the part of the panel inside the area that the view paints again.
+
+        Qt offers the bounds of that whole area, so one figure that changes on another node
+        would render every widget of the panel.
+        """
+        exposed = getattr(widget.parent(), "exposed", None) if widget is not None else None
+        if exposed is None:
+            super().paint(painter, option, widget)
+            return
+        rect = self.rect()
+        to_view = painter.worldTransform()
+        area = exposed.intersected(to_view.mapRect(rect).toAlignedRect())
+        rect &= to_view.inverted()[0].mapRect(QRectF(area.boundingRect()))
+        rect = rect.toAlignedRect()
+        if not rect.isEmpty():
+            self.widget().render(painter, rect.topLeft(), QRegion(rect))
+
+
 def scopes(owner):
     """Lists the ports of a node outside its stacks, then those of each stack entry.
 
@@ -331,7 +354,7 @@ class NodeItem(QGraphicsItem):
                 self.resize_target.setFixedSize(QSize(*look["size"]))
         self.panel.ensurePolished()
         self.fit_panel()
-        self.proxy = QGraphicsProxyWidget(self)
+        self.proxy = Panel(self)
         self.proxy.setWidget(self.panel)
         self.ports = {port: Port(self, *port) for port in self.anchors}
         # The point on each side where the wires of a minimized node meet.

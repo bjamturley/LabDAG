@@ -107,7 +107,7 @@ The built-in nodes use the same plugin API as custom nodes.
 | Logic | `IF` and the Boolean gates |
 | System, Networking | Camera, microphone, serial port, console, dates and times, TCP, UDP, HTTP, and webhooks |
 | Figures | Line, bar, and scatter plots, histograms, and heatmaps |
-| Outputs | Speakers, notifications, email, and savers for tables, audio, images, video, and raw values. `Save Table` appends new rows to a CSV, SQLite, or XLSX file, or replaces the file when overwrite is on. `Save Video` streams incoming images into one MP4 at a fixed frame rate until a pause, disconnect, or path change. With an image buffer, it writes the buffered frames on a save trigger. |
+| Outputs | Speakers, notifications, email, and savers for tables, audio, images, video, and raw values. `Save Table` appends new rows to a CSV, SQLite, or XLSX file. `Save Video` streams incoming images, or the new frames of an image buffer, until a pause, disconnect, or path change. |
 
 ## Third-Party Plugins
 
@@ -115,7 +115,7 @@ The built-in nodes use the same plugin API as custom nodes.
 - `MATLAB Function`: Calls a local `.m` function on a trigger. [MATLAB setup and peak example](docs/matlab-plugin.md)
 - `Ponemah`: Streams live physiology parameters from DSI Ponemah over TCP.
 - `BaslerCamera`: Captures continuous or triggered frames through `pypylon` (`--extra basler`).
-- `MouseLite`: Runs live or offline mouse detection, segmentation, pose estimation, and multi-animal tracking (`--extra mouselite`).
+- `MouseLite`: Runs live or offline mouse detection, segmentation, pose estimation, and multi-animal tracking (`--extra mouselite`). The model runs on an NVIDIA or Apple GPU when the machine has one, and on the CPU otherwise. On Windows, `uv sync` installs the torch build for NVIDIA GPUs, and a pip install gets the CPU build.
 
 ## Writing a Custom Plugin
 

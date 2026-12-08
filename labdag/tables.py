@@ -16,6 +16,8 @@ from labdag.preview import form
 DELIMITERS = {".csv": ",", ".tsv": "\t"}
 SQLITE_SUFFIXES = (".sqlite", ".sqlite3", ".db")
 TABLE_SUFFIXES = (*DELIMITERS, *SQLITE_SUFFIXES)
+# The types of the cells that a column of numbers holds.
+NUMBERS = (int, float, complex, np.number)
 
 
 def column(values):
@@ -26,13 +28,60 @@ def column(values):
         return values
     values = list(values)
     filled = [v for v in values if v is not None]
-    if filled and all(isinstance(v, (int, float, complex, np.number)) for v in filled):
+    if filled and all(isinstance(v, NUMBERS) for v in filled):
         if len(filled) == len(values):
             return np.asarray(values)
         return np.asarray([np.nan if v is None else v for v in values])
     cells = np.empty(len(values), dtype=object)
     cells[:] = values
     return cells
+
+
+class LogColumn:
+    """Grows a column by one cell at a time. Starts with a count of empty cells.
+
+    The column equals the one that `column` builds from the cells. A cell joins the array in
+    place when the array keeps its type. Any other cell builds the array again.
+    """
+
+    def __init__(self, count):
+        self.cells = [None] * count
+        self.array = column(self.cells)
+        # Whether every cell is empty.
+        self.blank = True
+        # Whether a cell holds a value that is neither a number nor empty.
+        self.mixed = False
+
+    def append(self, value):
+        self.cells.append(value)
+        count = len(self.cells)
+        number = isinstance(value, NUMBERS)
+        cell = value
+        if self.mixed or (self.blank and value is None):
+            fits = True
+        elif (number or value is None) and self.array.dtype.kind != "O":
+            cell = np.nan if value is None else value
+            try:
+                fits = np.result_type(self.array, np.asarray(cell)) == self.array.dtype
+            except np.exceptions.DTypePromotionError:
+                fits = False
+        else:
+            fits = False
+        self.blank = self.blank and value is None
+        self.mixed = self.mixed or not (number or value is None)
+        if not fits:
+            self.array = column(self.cells)
+            return
+        if count > len(self.array):
+            room = np.empty(max(16, count), self.array.dtype)
+            self.array = np.concatenate([self.array, room])
+        self.array[count - 1] = cell
+
+    def snapshot(self):
+        """Gives the cells as an array that keeps its values while the column grows."""
+        cells = self.array[: len(self.cells)]
+        cells.flags.writeable = False
+        return cells
 
 
 def labeled_columns():

@@ -404,7 +404,8 @@ def test_any_output_checks_live_and_replayed_values_and_recovers_on_a_bool():
     source.out = True
     graph.flush()
     assert counter.count == 1 and both.a
-    assert len(errors) == 4 and errors[-1] == "Arrays.value: Bool -> Array input mismatch"
+    assert len(errors) == 3 and errors[-1] == "Arrays.value: Bool -> Array input mismatch"
+    assert set(graph.failing) == {(arrays, "value input")}
 
 
 @pytest.mark.parametrize(
@@ -983,6 +984,46 @@ def test_custom_input_that_raises_rejects_the_value():
     assert errors == ["Sink.value: bad receive"] and sink.value == 0.0
 
 
+def test_wire_reports_a_refused_value_once_until_the_input_takes_one(caplog):
+    class Positive(ld.In):
+        def receive(self, value):
+            if value < 0:
+                raise ValueError(f"{self.name} expects a positive number.")
+            return value
+
+    class Sink(ld.Node):
+        KIND = "test.sink"
+        value = Positive(ld.Number)
+
+    errors = []
+    graph = playing(failed=errors.append)
+    source, sink = graph.add(Source), graph.add(Sink)
+    graph.connect(source, "out", sink, "value")
+    for value in (-1.0, -2.0, -3.0):
+        source.out = value
+        graph.flush()
+    assert errors == ["Sink.value expects a positive number."] and len(caplog.records) == 1
+    assert errors[0].node is sink and (sink, "value input") in graph.failing
+
+    source.out = 4.0
+    graph.flush()
+    assert sink.value == 4.0 and not graph.failing
+    source.out = -1.0
+    graph.flush()
+    assert len(errors) == 2
+
+    for _ in range(2):
+        sink.value = -5.0
+        graph.flush()
+    assert len(errors) == 4 and sink.value == 4.0
+
+    graph.disconnect(source, "out", sink, "value")
+    assert not graph.failing
+    graph.connect(source, "out", sink, "value")
+    graph.flush()
+    assert len(errors) == 5
+
+
 class Log(ld.Node):
     value = ld.In(ld.Any)
 
@@ -993,6 +1034,25 @@ class Log(ld.Node):
     def update(self, ports):
         if "value" in ports:
             self.seen.append(self.value)
+
+
+def test_wire_reports_each_change_between_type_and_value_errors():
+    class Stream(ld.Node):
+        out = ld.Out(ld.Any)
+
+    class Sink(ld.Node):
+        value = ld.In(ld.Number, low=0)
+
+    errors = []
+    graph = playing(failed=errors.append)
+    stream, sink = graph.add(Stream), graph.add(Sink)
+    graph.connect(stream, "out", sink, "value")
+    for value in (-1, "a", "b", -1, 3):
+        stream.out = value
+        graph.flush()
+    assert len(errors) == 3 and errors[0] == errors[2]
+    assert errors[1] == "Sink.value: Text -> Number input mismatch"
+    assert sink.value == 3 and not graph.failing
 
 
 def test_each_value_from_one_update_gets_a_downstream_turn_in_order():

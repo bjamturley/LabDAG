@@ -1,16 +1,20 @@
 import json
+import threading
 import time
+import weakref
 from itertools import pairwise
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from PyQt6.QtCore import QCoreApplication, QEvent
 
 import labdag as ld
 from labdag.graph import Graph
 from labdag.plugins.default.functions.arrays import Iterator
 from labdag.plugins.default.objects import List
 from labdag.tables import Table
+from labdag.ui import Scene
 
 mne = pytest.importorskip("mne")
 import labdag.plugins.mne as m  # noqa: E402
@@ -69,6 +73,141 @@ def wait_for(graph, condition, timeout=30):
         time.sleep(0.002)
 
 
+def settle(graph):
+    """Runs the graph until the worker threads handed over their results."""
+    graph.flush()
+    wait_for(graph, lambda: not any(node._jobs for node in graph.nodes))
+
+
+def test_contrast_waits_for_both_crops_from_each_recording(graph, monkeypatch):
+    class Source(ld.Node):
+        out = ld.Out(m.EvokedType)
+
+    source, _, relay = chain(graph, Source, m.Crop, m.Crop)
+    slow, contrast = graph.add(m.Crop), graph.add(m.Contrast)
+    graph.connect(source, "out", slow, "data")
+    graph.connect(relay, "out", contrast, "a")
+    graph.connect(slow, "out", contrast, "b")
+    sent = []
+    graph.changed = lambda node, port: (
+        sent.append(node.sent[port].data[0, 0]) if node is contrast and port == "out" else None
+    )
+    info = mne.create_info(["Cz"], RATE, "eeg")
+    graph.play()
+    source.out = mne.EvokedArray(np.ones((1, 10)), info)
+    settle(graph)
+
+    gate = threading.Event()
+    compute = slow.compute
+
+    def delayed(work, *args):
+        def wait():
+            assert gate.wait(5)
+            return work(*args)
+
+        compute(wait)
+
+    monkeypatch.setattr(slow, "compute", delayed)
+    try:
+        source.out = mne.EvokedArray(np.full((1, 10), 2.0), info)
+        wait_for(graph, lambda: relay.sent["out"].data[0, 0] == 2)
+        assert sent == [0]
+    finally:
+        gate.set()
+    settle(graph)
+    assert sent == [0, 0]
+
+
+@pytest.mark.parametrize("action", ["resume", "clear", "clear before error"])
+def test_first_read_obeys_pause_and_path_changes(graph, monkeypatch, action):
+    entered, release = threading.Event(), threading.Event()
+    reads = []
+    raw = recording()
+
+    def read(path, preload):
+        reads.append(path)
+        entered.set()
+        assert release.wait(5)
+        if action == "clear before error":
+            raise ValueError("abandoned read")
+        return raw
+
+    monkeypatch.setattr(mne.io, "read_raw", read)
+    node = graph.add(m.Recording)
+    graph.play()
+    node.path = "first.fif"
+    graph.flush()
+    try:
+        assert entered.wait(5)
+        if action == "resume":
+            graph.pause()
+            graph.play()
+        else:
+            node.path = ""
+        graph.flush()
+    finally:
+        release.set()
+    settle(graph)
+    if action == "resume":
+        assert reads == ["first.fif", "first.fif"] and node.sent["out"] is raw
+    else:
+        assert reads == ["first.fif"] and node.sent.get("out") is None
+    assert not graph.failing and not graph.blocked
+
+
+def test_plot_queue_releases_old_values_and_survives_scene_disposal(app, graph, monkeypatch):
+    scene = Scene({})
+    old, current = scene.graph.add(m.Recording), graph.add(m.Recording)
+    old_view, view = old.figure(), current.figure()
+    entered, release = threading.Event(), threading.Event()
+    seen = []
+    image = m.Image.from_array(np.zeros((2, 2, 3), dtype=np.uint8))
+
+    def picture(plot, shape):
+        seen.append(plot.args[0])
+        if len(seen) == 1:
+            entered.set()
+            assert release.wait(5)
+        return image
+
+    monkeypatch.setattr(m, "picture", picture)
+    old.sent["out"] = object()
+    old.draw(old_view)
+    try:
+        assert entered.wait(5)
+        current.sent["out"] = np.arange(4)
+        obsolete = weakref.ref(current.sent["out"])
+        current.draw(view)
+        current.sent["out"] = object()
+        current.draw(view)
+        assert obsolete() is None
+        scene.deleteLater()
+        QCoreApplication.sendPostedEvents(scene, QEvent.Type.DeferredDelete)
+        assert scene.graph.closed
+    finally:
+        release.set()
+    wait_for(graph, lambda: current.image is image)
+    assert seen == [old.sent["out"], current.sent["out"]]
+
+
+def test_failed_plot_marks_its_node_until_a_new_plot_succeeds(app, graph, monkeypatch):
+    errors = []
+    graph.failed = errors.append
+    node = graph.add(m.Montage)
+    view = node.figure()
+    graph.updated = lambda updated: graph.call(updated.draw, view)
+    image = m.Image.from_array(np.zeros((2, 2, 3), dtype=np.uint8))
+    picture = Mock(side_effect=[image, ValueError("missing positions"), image])
+    monkeypatch.setattr(m, "picture", picture)
+    for count in range(1, 4):
+        node.sent["out"] = object()
+        graph.call(node.draw, view)
+        wait_for(graph, lambda: not node.rendering)
+        assert view.image is image
+        assert ((node, "draw") in graph.failing) == (count == 2)
+    assert errors == ["Montage: missing positions"]
+
+
 def test_erp_flows_along_data_wires_and_survives_a_save(graph, files):
     load, filt, epoch, target = chain(graph, m.Recording, m.Filter, m.Epoch, m.Average)
     standard, contrast, measure = (graph.add(cls) for cls in (m.Average, m.Contrast, m.Measure))
@@ -80,7 +219,7 @@ def test_erp_flows_along_data_wires_and_survives_a_save(graph, files):
     filt.low, filt.high = 0.5, 30
     target.condition, standard.condition, measure.channel = "target", "standard", "Cz"
     graph.play()
-    graph.flush()
+    settle(graph)
 
     assert all(node.inputs[port].type != ld.Trigger for *_, node, port in graph.links)
     assert target.inputs["condition"].choices == ("", "standard", "target")
@@ -95,14 +234,14 @@ def test_erp_flows_along_data_wires_and_survives_a_save(graph, files):
     assert measure.sent["mean"] > 2 * wide
     peak = measure.sent["peak"]
     filt.high = 3
-    graph.flush()
+    settle(graph)
     assert measure.sent["peak"] < 0.8 * peak
 
     saved = json.loads(json.dumps(graph.dump()))
     restored = Graph(failed=pytest.fail)
     nodes = restored.load(saved, [m.Recording, m.Filter, m.Epoch, m.Average, m.Contrast, m.Measure])
     restored.play()
-    restored.flush()
+    settle(restored)
     assert nodes[-1].sent["peak"] == measure.sent["peak"]
     restored.pause()
 
@@ -161,7 +300,7 @@ def test_cleaning_nodes_change_a_copy(graph):
     marked.channels[0].name, marked.interpolate = "Fp1", False
     rebuilt.channels[0].name = "Fp1"
     filt.low, filt.notch = 1, 60
-    graph.flush()
+    settle(graph)
 
     results = {cls: node.sent["out"] for cls, node in nodes.items()}
     assert results[m.Resample].info["sfreq"] == 100 and len(results[m.Resample].times) == 6000
@@ -177,7 +316,7 @@ def test_cleaning_nodes_change_a_copy(graph):
     assert raw.info["bads"] == ["Oz"] and np.array_equal(raw.get_data(), before)
 
     nodes[m.Crop].begin = nodes[m.Crop].end = None
-    graph.flush()
+    settle(graph)
     assert len(nodes[m.Crop].sent["out"].times) == len(raw.times)
 
 
@@ -187,7 +326,7 @@ def test_events_table_chooses_the_trials(graph, files):
     graph.connect(load, "out", epoch, "recording")
     load.path = files[0]
     graph.play()
-    graph.flush()
+    settle(graph)
     table = events.sent["out"]
     assert list(table.columns) == ["time", "label"] and len(table) == 58
     assert table["time"][:2].tolist() == [1, 2]
@@ -196,14 +335,14 @@ def test_events_table_chooses_the_trials(graph, files):
 
     epoch.events = Table({"time": [5.0, 9.0, 13.0], "label": [1, 1, 2]})
     epoch.before, epoch.after, epoch.baseline = 0.1, 0.3, False
-    graph.flush()
+    settle(graph)
     trials = epoch.sent["out"]
     assert trials.event_id == {"1": 1, "2": 2}
     assert trials.events[:, 0].tolist() == [1250, 2250, 3250]
     assert (trials.tmin, trials.tmax, trials.baseline) == (-0.1, 0.3, None)
 
     epoch.events, epoch.after, epoch.reject = None, 0.5, 9.5
-    graph.flush()
+    settle(graph)
     assert 0 < len(epoch.sent["out"]) < 58
 
 
@@ -255,7 +394,7 @@ def test_ica_fits_in_the_background_and_excludes_without_a_new_fit(graph):
     traces = fit.get_sources(raw).get_data()
     eye = int(np.argmax([abs(np.corrcoef(trace, blink)[0, 1]) for trace in traces]))
     ica.exclude[0].component = eye
-    graph.flush()
+    settle(graph)
     cleaned, mixed = (
         abs(np.corrcoef(data.get_data("Fp1")[0], blink)[0, 1]) for data in (ica.sent["out"], raw)
     )
@@ -298,7 +437,7 @@ def test_samples_and_spectrum_send_microvolts(graph):
     one.channel = "Cz"
     graph.play()
     source.out = raw
-    graph.flush()
+    settle(graph)
     assert one.sent["samples"].shape == (5000,)
     assert one.sent["samples"].max() == pytest.approx(10, abs=0.1)
     assert every.sent["samples"].shape == (2, 5000) and one.sent["time"][-1] == times[-1]
@@ -319,12 +458,19 @@ def test_nodes_draw_mne_figures(app, graph, files):
     topomap.times[0].time = 0.4
     graph.play()
     wait_for(graph, lambda: ica.sent.get("out") is not None)
-    for node in (load, montage, epoch, average, topomap, ica, spectrum):
+    settle(graph)
+    drawn = []
+    graph.updated = drawn.append
+    for node in (load, montage, epoch, average, ica, spectrum):
         view = node.figure()
+        node.draw(view)
         assert view.image is None
+        wait_for(graph, lambda node=node: node in drawn)
         node.draw(view)
         assert view.image.width() > 100, type(node).__name__
-    assert topomap.sent["out"] is not None
+    view = topomap.figure()
+    topomap.draw(view)
+    assert view.image is topomap.sent["out"] and view.image.width() > 100
 
     bare = load.sent["out"].copy().set_montage(None)
     assert ica.plot(bare).get_size_inches().tolist() == [8, 8]
@@ -336,7 +482,7 @@ def test_save_writes_on_the_trigger_and_inputs_open_the_file(graph, files, tmp_p
     path = tmp_path / "trials-epo.fif"
     load.path, save.path = files[0], str(path)
     graph.play()
-    graph.flush()
+    settle(graph)
     assert not path.exists()
     save.save = True
     graph.flush()
@@ -354,8 +500,7 @@ def test_iterator_runs_the_pipeline_once_per_file(graph, files):
     average.condition = "target"
     paths.value = files
     graph.play()
-    for _ in range(10):
-        graph.flush()
+    wait_for(graph, lambda: len(peaks.sent.get("out") or ()) == len(files))
     assert peaks.sent["out"] == pytest.approx([6, 6, 6], abs=0.6)
 
 

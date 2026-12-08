@@ -42,6 +42,16 @@ def rows(table, start=0):
     return (tuple(map(cell, row)) for row in zip(*columns, strict=True))
 
 
+def csv_text(value):
+    """Gives the text of a cell in a CSV file. None and NaN leave the cell empty."""
+    blank = value is None or (isinstance(value, float) and math.isnan(value))
+    return "" if blank else str(value)
+
+
+def csv_rows(table, start=0):
+    return (tuple(map(csv_text, row)) for row in rows(table, start))
+
+
 def fingerprints(table, count, file_format):
     """Hash native columns in bulk. Object columns need their exported scalar values."""
     result = []
@@ -50,7 +60,7 @@ def fingerprints(table, count, file_format):
         if values.dtype.hasobject:
             cells = map(cell, prefix)
             if file_format == "CSV":
-                cells = ("" if v is None else str(v) for v in cells)
+                cells = map(csv_text, cells)
             data = pickle.dumps(tuple(cells), protocol=5)
         else:
             data = np.ascontiguousarray(prefix).view(np.uint8)
@@ -65,6 +75,8 @@ def replacement(path, mode, **options):
         raise OSError(file.errorString())
     with open(file.handle(), mode, closefd=False, **options) as stream:
         yield stream
+    # The commit holds the GIL. This sync lets other threads run while the disk takes the data.
+    os.fsync(file.handle())
     if not file.commit():
         raise OSError(file.errorString())
 
@@ -86,7 +98,7 @@ def verify_prefix(table, header, saved, file_format, archived):
                 f"Row {archived + count} is missing. Turn on overwrite to replace the table."
             )
         if file_format == "CSV":
-            row = tuple("" if v is None else str(v) for v in row)
+            row = tuple(map(csv_text, row))
         elif file_format == "XLSX":
             row = tuple(excel_value(v) for v in row)
             stored = tuple(excel_value(v) for v in stored)
@@ -169,7 +181,8 @@ class TableExport:
         try:
             if file_format == "SQLite":
                 if self.db is None:
-                    self.db = sqlite3.connect(path)
+                    # The thread that closes the database differs from the thread that saves.
+                    self.db = sqlite3.connect(path, check_same_thread=False)
                 with self.db as db:
                     db.execute("BEGIN IMMEDIATE")
                     version = db.execute("PRAGMA data_version").fetchone()[0]
@@ -253,7 +266,7 @@ class TableExport:
                 writer = csv.writer(stream)
                 if table.columns or len(table):
                     writer.writerow(table.columns)
-                writer.writerows(rows(table))
+                writer.writerows(csv_rows(table))
             return
         if start == len(table):
             return
@@ -278,7 +291,7 @@ class TableExport:
                     writer = csv.writer(stream)
                     if not end and (table.columns or len(table)):
                         writer.writerow(table.columns)
-                    writer.writerows(rows(table, start or 0))
+                    writer.writerows(csv_rows(table, start or 0))
             except Exception:
                 raw.truncate(end)
                 raise

@@ -28,6 +28,7 @@ from PyQt6.QtGui import (
     QPainter,
     QPen,
     QPixmap,
+    QRegion,
     QWheelEvent,
 )
 from PyQt6.QtWidgets import (
@@ -846,6 +847,11 @@ class View(QGraphicsView):
             self.viewport().update()
         else:
             super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event):
+        # The area to paint, in the viewport, for the panels of the nodes.
+        self.exposed = QRegion(event.region())
+        super().paintEvent(event)
 
     def drawForeground(self, painter, rect):
         super().drawForeground(painter, rect)

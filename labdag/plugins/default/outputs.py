@@ -10,6 +10,7 @@ from email.headerregistry import Address
 from email.message import EmailMessage
 from email.utils import formatdate
 from functools import partial
+from pathlib import Path
 
 import numpy as np
 from PyQt6.QtCore import QIODevice, QSaveFile
@@ -22,7 +23,7 @@ from labdag.images import ImageType
 from labdag.signals import SAMPLE_RATE, Signal, SignalType
 from labdag.table_export import TableExport
 from labdag.tables import TableType
-from labdag.video import ImageBufferType, Mp4Recording
+from labdag.video import ImageBuffer, ImageBufferType, Mp4Recording
 
 
 class Speaker:
@@ -230,6 +231,7 @@ class SaveTable(ld.Node):
     Clear the source Table to start a new batch and keep the rows already on disk.
     Turn on overwrite to save the whole table, including edits and deletions.
     CSV and XLSX replace the file. SQLite replaces the data table in the database.
+    A worker thread writes the rows. A pause waits until the file holds them all.
     """
 
     KIND = "labdag.save_table"
@@ -241,6 +243,12 @@ class SaveTable(ld.Node):
     def __init__(self, graph):
         super().__init__(graph)
         self.export = TableExport()
+        # One thread at a time uses the export.
+        self.lock = threading.Lock()
+
+    def start(self):
+        # The save that the worker thread runs, then the saves that wait, oldest first.
+        self.saves = deque()
 
     def update(self, ports):
         replace = self.overwrite and "overwrite" in ports
@@ -248,10 +256,45 @@ class SaveTable(ld.Node):
             return
         if not self.path:
             raise ValueError("Missing file path.")
-        self.export.save(self.table, self.path, self.format, self.overwrite)
+        save = self.table, self.path, self.format, self.overwrite
+        last = self.saves[-1] if len(self.saves) > 1 else None
+        # A later snapshot of a batch holds the rows of an earlier one, and takes its place.
+        if last and last[1:] == save[1:] and last[0].log_position == self.table.log_position:
+            self.saves[-1] = save
+        else:
+            self.saves.append(save)
+            if len(self.saves) == 1:
+                self.write()
+
+    def write(self):
+        self.background(partial(self.save, self.saves), self.wrote)
+
+    def save(self, saves):
+        """Runs the oldest of the saves on the worker thread, and returns its failure."""
+        with self.lock:
+            try:
+                if saves:
+                    self.export.save(*saves[0])
+            except Exception as error:
+                return error
+        return None
+
+    def wrote(self, error):
+        self.saves.popleft()
+        if self.saves:
+            self.write()
+        if error is not None:
+            raise error
 
     def stop(self):
-        self.export.close()
+        with self.lock:
+            try:
+                for save in self.saves:
+                    self.export.save(*save)
+            finally:
+                # A save that starts late on the worker thread finds no work.
+                self.saves.clear()
+                self.export.close()
 
 
 class SaveAudio(ld.Node):
@@ -349,57 +392,64 @@ class SaveImage(ld.Node):
 
 
 class SaveVideo(ld.Node):
-    """Records incoming images to MP4 or saves a snapshot of an image buffer.
+    """Records incoming images, or the new frames of an image buffer, to one MP4 file.
 
-    Set fps to match the image source. A pause, disconnect, or path change finishes the recording.
-    With a buffer, save writes the frames it holds at its own frame rate.
-    Each completed recording replaces the file at path.
+    Images play at fps. A buffer plays at its own frame rate. A pause, disconnect, or path
+    change finishes the recording. A recording replaces an existing file only while overwrite
+    is on. Turning overwrite on restarts the recording with every frame the input holds.
+    H.264 plays in most players. MPEG-4 also takes small frames and high frame rates.
     """
 
     KIND = "labdag.save_video"
-    image = ld.In(ImageType)
-    buffer = ld.In(ImageBufferType)
+    frames = ld.In(ImageType | ImageBufferType)
     path = ld.In(ld.Path)
+    format = ld.In(ld.Text, "H.264", choices=("H.264", "MPEG-4"))
     fps = ld.In(ld.Number, 30)
-    save = ld.In(ld.Trigger)
+    overwrite = ld.In(ld.Bool, False)
     recording = None
+    # The newest frame that a recording received.
+    last = None
 
     def hidden_ports(self):
-        if self.buffer is not None or self.wired("buffer"):
-            return {"fps"}
-        if self.image is not None or self.wired("image"):
-            return {"save"}
-        return set()
+        return {"fps"} if self.graph.input_type(self, "frames") == ImageBufferType else set()
 
     def update(self, ports):
-        if self.recording and (
-            self.recording.path != self.path or self.values[self.input_port] is None
-        ):
+        clip = self.frames
+        if self.recording and (self.recording.path != self.path or clip is None):
             self.stop()
-        if self.image is not None or self.wired("image"):
-            if self.buffer is not None or self.wired("buffer"):
-                self.stop()
-                raise ValueError("Connect either an image or an image buffer to Save Video.")
-            if "image" in ports and self.image is not None:
-                if self.recording is None:
-                    self.recording = Mp4Recording(
-                        self.path, self.fps, (self.image.copy(),), self.report
-                    )
-                    self.input_port = "image"
-                elif self.fps != self.recording.fps:
-                    raise ValueError("Choose a new path to change the frame rate.")
-                else:
-                    self.recording.send(self.image.copy())
+        restart = self.overwrite and "overwrite" in ports
+        if clip is None or ("frames" not in ports and not restart):
             return
-
-        if "save" in ports:
-            if self.buffer is None or not self.buffer.frames:
+        if isinstance(clip, ImageBuffer):
+            fps, frames = clip.fps, clip.frames
+            if not restart:
+                # Overlapping snapshots share frame objects.
+                index = len(frames)
+                while index and frames[index - 1] is not self.last:
+                    index -= 1
+                frames = frames[index:]
+        else:
+            fps, frames = self.fps, (clip.copy(),)
+        if restart:
+            if not frames:
                 raise ValueError("The image buffer is empty.")
             self.stop()
-            self.recording = Mp4Recording(
-                self.path, self.buffer.fps, self.buffer.frames, self.report, snapshot=True
+        if not frames:
+            return
+        if self.recording is None:
+            if not self.path:
+                raise ValueError("Missing file path.")
+            if not self.overwrite and Path(self.path).exists():
+                raise ValueError("The file exists. Turn on overwrite to replace it.")
+            self.recording = Mp4Recording(self.path, self.format, fps, frames, self.report)
+        elif (self.format, fps) != (self.recording.codec, self.recording.fps):
+            raise ValueError(
+                "Turn on overwrite or choose a new path to change the format or frame rate."
             )
-            self.input_port = "buffer"
+        else:
+            for image in frames:
+                self.recording.send(image)
+        self.last = frames[-1]
 
     def stop(self):
         if self.recording is not None:

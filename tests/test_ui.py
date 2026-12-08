@@ -21,7 +21,15 @@ from PyQt6.QtCore import (
     Qt,
     QTime,
 )
-from PyQt6.QtGui import QColor, QFocusEvent, QImage, QKeyEvent, QKeySequence, QWheelEvent
+from PyQt6.QtGui import (
+    QColor,
+    QFocusEvent,
+    QImage,
+    QKeyEvent,
+    QKeySequence,
+    QRegion,
+    QWheelEvent,
+)
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
     QApplication,
@@ -29,6 +37,7 @@ from PyQt6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QGraphicsView,
     QLabel,
     QLineEdit,
     QListView,
@@ -74,11 +83,12 @@ from labdag.preview import RecordView, form
 from labdag.signals import SAMPLE_RATE, SignalType
 from labdag.ui import Chip, Scene, Viewer, Window
 from labdag.ui import chips as library
+from labdag.ui.items import NodeItem, Panel, Port
 from labdag.ui.scene import DIM
 from labdag.ui.view import ZOOM
 from labdag.ui.widgets import SLIDER
 from labdag.ui.window import SETTLE
-from labdag.wires import SPACING
+from labdag.wires import SPACING, Wire
 
 
 def test_viewer_lists_the_items_of_an_array(app):
@@ -333,13 +343,13 @@ def test_camera_and_video_show_controls_for_the_selected_input_while_paused(app)
         scene.refresh()
         shown = {name for _, name in scene.node_items[camera].ports}
         assert shown & {"line", "capture"} == expected
-    for source, port, hidden in ((image, "image", "save"), (buffer, "buffer", "fps")):
-        scene.graph.connect(source, "out", save, port)
+    for source, shown in ((image, True), (buffer, False)):
+        scene.graph.connect(source, "out", save, "frames")
         scene.rewire()
-        assert (save, hidden) not in scene.node_items[save].ports
-        scene.graph.disconnect(source, "out", save, port)
+        assert ((save, "fps") in scene.node_items[save].ports) == shown
+        scene.graph.disconnect(source, "out", save, "frames")
         scene.rewire()
-        assert (save, hidden) in scene.node_items[save].ports
+        assert (save, "fps") in scene.node_items[save].ports
 
 
 def test_overlay_hides_loop_when_an_upstream_video_controls_playback(app):
@@ -1682,7 +1692,7 @@ def test_background_drop_preserves_a_wire_required_by_a_downstream_input(app):
 
 
 @pytest.mark.parametrize("dispose", ["clear", "delete"])
-def test_active_wire_pulse_stops_on_rewire_and_scene_disposal(app, dispose):
+def test_value_runs_dashes_on_its_wire_until_the_lap_ends_or_the_wires_change(app, dispose):
     scene = Scene({"values": [Bool]})
     scene.add(Bool, QPointF())
     scene.add(Bool, QPointF(300, 0))
@@ -1690,38 +1700,156 @@ def test_active_wire_pulse_stops_on_rewire_and_scene_disposal(app, dispose):
     scene.graph.connect(source, "out", sink, "value")
     scene.rewire()
     (wire,) = scene.wires.values()
-    wire.pulse()
-    flow = wire.flow
-    flow.setCurrentTime(30)
-    assert wire.pen().style() == Qt.PenStyle.CustomDashLine
+    scene.graph.play()
+    scene.graph.flush()
+    scene.refresh()
+    wire.flow_end = 0.0
+    scene.flow()
+    scene.refresher.stop()
+    assert wire.dash is None and not scene.flowing and not scene.flows.isActive()
+
+    source.value = True
+    scene.graph.flush()
+    assert scene.refresher.isActive()
+    scene.refresh()
+    assert wire.dash is not None and scene.flowing == {wire} and scene.flows.isActive()
+    lap_end = wire.flow_end
+    assert wire.flow(lap_end - 0.01) and not wire.flow(lap_end)
+
+    source.value = False
+    scene.graph.flush()
+    scene.refresh()
+    assert wire.flow_end > lap_end and wire.dash is not None
+
     scene.rewire()
-    assert flow.state() == flow.State.Stopped
-    assert wire.flow is None and wire.pen() == wire.solid
+    assert not scene.flowing and next(iter(scene.wires.values())).dash is None
 
+    source.value = True
+    scene.graph.flush()
+    scene.refresh()
     (wire,) = scene.wires.values()
-    wire.pulse()
-    wire.flow.setCurrentTime(wire.flow.duration())
-    assert wire.flow is None and wire.pen() == wire.solid
-
-    wire.pulse()
-    flow = wire.flow
-    wire.pulse()
-    flow.setCurrentTime(flow.duration())
-    assert wire.flow not in (None, flow)
-    assert wire.pen().style() == Qt.PenStyle.CustomDashLine
-    wire.flow.setCurrentTime(flow.duration())
-    assert wire.flow is None and wire.pen() == wire.solid
-
-    wire.pulse()
-    flow = wire.flow
+    flows = scene.flows
+    assert scene.flowing == {wire} and flows.isActive()
     if dispose == "clear":
         scene.clear()
-        flow.setCurrentTime(flow.duration())
-        QCoreApplication.sendPostedEvents(flow, QEvent.Type.DeferredDelete)
+        assert not flows.isActive() and not scene.flowing
+        scene.flow()
+        scene.refresh()
     else:
         scene.deleteLater()
         QCoreApplication.sendPostedEvents(scene, QEvent.Type.DeferredDelete)
-    assert sip.isdeleted(wire) and sip.isdeleted(flow)
+        assert sip.isdeleted(flows)
+    assert sip.isdeleted(wire)
+
+
+def test_standard_graphics_view_paints_node_widgets(app, monkeypatch):
+    scene = Scene({"values": [Bool]})
+    scene.add(Bool, QPointF())
+    view = QGraphicsView(scene)
+    item = next(iter(scene.node_items.values()))
+    painted = Mock(wraps=item.panel.paintEvent)
+    monkeypatch.setattr(item.panel, "paintEvent", painted)
+    view.centerOn(item)
+    view.show()
+    view.viewport().grab()
+    assert painted.called
+    view.close()
+
+
+def test_disconnecting_a_refused_wire_refreshes_the_outline(app):
+    class Level(ld.Node):
+        value = ld.In(ld.Number, 0, low=0)
+        out = ld.Out(ld.Number)
+
+    scene = Scene({"values": [Level]})
+    source = scene.add(Level, QPointF())
+    sink = scene.add(Level, QPointF(300, 0))
+    scene.graph.connect(source, "out", sink, "value")
+    scene.graph.play()
+    source.out = -1
+    scene.graph.flush()
+    scene.refresh()
+    scene.refresher.stop()
+    assert sink in scene.troubled
+    scene.graph.disconnect(source, "out", sink, "value")
+    assert scene.refresher.isActive()
+    QTest.qWait(80)
+    assert sink not in scene.troubled
+
+
+def test_dash_step_paints_the_wires_and_leaves_the_nodes(app, monkeypatch):
+    window = Window({"values": [Bool]})
+    window.resize(900, 600)
+    window.show()
+    scene = window.scene
+    scene.add(Bool, QPointF())
+    scene.add(Bool, QPointF(300, 120))
+    source, sink = scene.graph.nodes
+    scene.graph.connect(source, "out", sink, "value")
+    scene.rewire()
+    (wire,) = scene.wires.values()
+    scene.graph.play()
+    source.value = True
+    scene.graph.flush()
+    scene.refresh()
+    QTest.qWait(20)
+    painted = []
+    for kind in (NodeItem, Port, Panel, Wire):
+        paint = kind.paint
+        monkeypatch.setattr(
+            kind,
+            "paint",
+            lambda self, *args, kind=kind, paint=paint: (
+                painted.append((kind, getattr(self, "dash", None))),
+                paint(self, *args),
+            )[1],
+        )
+
+    scene.flow()
+    assert [kind for kind, _ in painted] == [Wire] and painted[0][1] is not None
+
+    painted.clear()
+    wire.flow_end = 0.0
+    scene.flow()
+    QTest.qWait(20)
+    assert (Wire, None) in painted and (NodeItem, None) in painted
+    window.close()
+
+
+def test_dash_step_after_a_move_paints_the_place_that_the_node_left(app, monkeypatch):
+    window = Window({"values": [Bool]})
+    window.resize(900, 600)
+    window.show()
+    scene, view = window.scene, window.view
+    scene.add(Bool, QPointF())
+    scene.add(Bool, QPointF(150, 50))
+    source, sink = scene.graph.nodes
+    scene.graph.connect(source, "out", sink, "value")
+    scene.rewire()
+    scene.graph.play()
+    source.value = True
+    scene.graph.flush()
+    scene.refresh()
+    QTest.qWait(20)
+    item = scene.node_items[sink]
+    left = QRegion(view.mapFromScene(item.sceneBoundingRect()).boundingRect())
+    left &= view.viewport().rect()
+    assert not left.isEmpty()
+    paint = type(view).paintEvent
+    painted = []
+    monkeypatch.setattr(
+        type(view),
+        "paintEvent",
+        lambda self, event: (painted.append(QRegion(event.region())), paint(self, event))[1],
+    )
+
+    item.setPos(item.pos() + QPointF(0, -150))
+    scene.flow()
+    QTest.qWait(20)
+    for region in painted:
+        left -= region
+    assert painted and left.isEmpty()
+    window.close()
 
 
 def test_flip_moves_ports_and_wires_and_survives_collapse_and_reload(app):

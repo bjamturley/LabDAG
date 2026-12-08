@@ -532,7 +532,7 @@ def test_graph_autosave_keeps_chip_edits_local_to_the_canvas(app, monkeypatch, t
     expanded = panel.size()
     assert view.chips.isChecked() and view.shelf.isVisible()
     view.chips.click()
-    app.processEvents()
+    QTest.qWait(20)
     assert not view.shelf.isVisible() and panel.width() == expanded.width()
     assert panel.height() < expanded.height()
     view.chips.click()

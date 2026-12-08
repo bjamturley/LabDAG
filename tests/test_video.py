@@ -1,3 +1,4 @@
+import math
 import time
 
 import pytest
@@ -10,10 +11,11 @@ from labdag.images import Image
 from labdag.plugins.default.objects import ImageBuffer, Video
 from labdag.plugins.default.outputs import SaveVideo
 from labdag.plugins.default.system.camera import Camera
+from labdag.video import Video as Clip
 
 
-def frame(level, width=32):
-    image = Image(width, 24, QImage.Format.Format_RGB32)
+def frame(level, width=64):
+    image = Image(width, 48, QImage.Format.Format_RGB32)
     image.fill(QColor(level, level, level))
     return image
 
@@ -105,27 +107,60 @@ def test_video_plays_buffer_snapshots_loops_and_tracks_live_frames(app):
     graph.pause()
 
 
-def test_save_video_snapshots_the_window_and_writes_playable_mp4(app, tmp_path):
+def test_video_reads_the_pixels_of_the_newest_frame_alone(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(QMediaPlayer, "play", lambda self: None)
+    monkeypatch.setattr(QMediaPlayer, "setSource", lambda self, source: None)
+    read = []
+    to_image = QVideoFrame.toImage
+    monkeypatch.setattr(QVideoFrame, "toImage", lambda self: read.append(self) or to_image(self))
+    graph = Graph(failed=pytest.fail)
+    video = graph.add(Video)
+    sent = []
+    graph.changed = lambda node, port: sent.append(node.sent[port]) if port == "out" else None
+    graph.play()
+    video.value = Clip(tmp_path / "clip.mp4")
+    graph.flush()
+    for level in (10, 20, 30):
+        video.capture(QVideoFrame(frame(level)))
+    assert not read
+    graph.flush()
+    assert len(read) == 1 and [clip.image for clip in sent] == [frame(30)]
+    video.capture(QVideoFrame(frame(40)))
+    graph.flush()
+    assert len(read) == 2 and [clip.image for clip in sent] == [frame(30), frame(40)]
+    graph.pause()
+    assert video.arrived is None
+
+
+def test_save_video_records_new_buffer_frames_and_restarts_on_overwrite(app, tmp_path):
     errors = []
     graph = Graph(failed=errors.append)
     buffer, save = graph.add(ImageBuffer), graph.add(SaveVideo)
-    graph.connect(buffer, "out", save, "buffer")
-    path = tmp_path / "clip.mp4"
-    save.path = str(path)
+    graph.connect(buffer, "out", save, "frames")
+    first, second = tmp_path / "first.mp4", tmp_path / "second.mp4"
+    save.path = str(first)
     buffer.capacity, buffer.fps = 3, 12.5
     graph.play()
-    for level in (0, 60, 120, 180):
+
+    def record(level):
         buffer.image = frame(level)
         graph.flush()
-    assert not path.exists()
-    save.save = True
-    buffer.image = frame(240)
+
+    for level in (0, 50, 100, 150):
+        record(level)
+    save.overwrite = True
     graph.flush()
+    record(200)
     graph.pause()
-    graph.flush()
     assert not errors
-    assert path.read_bytes()[4:8] == b"ftyp"
-    check_clip(path, [60, 120, 180], 12.5)
+    assert first.read_bytes()[4:8] == b"ftyp"
+    check_clip(first, [50, 100, 150, 200], 12.5)
+    save.path = str(second)
+    graph.play()
+    record(250)
+    graph.pause()
+    assert not errors
+    check_clip(second, [250], 12.5)
 
 
 def check_clip(path, levels, fps):
@@ -138,7 +173,10 @@ def check_clip(path, levels, fps):
     graph.play()
     try:
         graph.flush()
-        deadline = time.monotonic() + len(levels) / fps + 4
+        # The player skips frames that play faster than the test reads them.
+        rate = min(1, 25 / fps)
+        video.player.setPlaybackRate(rate)
+        deadline = time.monotonic() + len(levels) / fps / rate + 4
         while video.player.mediaStatus() != QMediaPlayer.MediaStatus.EndOfMedia:
             assert time.monotonic() < deadline, errors
             QTest.qWait(10)
@@ -152,26 +190,55 @@ def check_clip(path, levels, fps):
         graph.pause()
 
 
-def test_save_video_keeps_the_destination_on_empty_or_mixed_size_input(app, tmp_path):
+def test_save_video_writes_mpeg4_at_high_frame_rates(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(Camera, "start", lambda self: None)
+    errors = []
+    graph = Graph(failed=errors.append)
+    camera, save = graph.add(Camera), graph.add(SaveVideo)
+    graph.connect(camera, "out", save, "frames")
+    path = tmp_path / "fast.mp4"
+    save.path, save.format, save.fps = str(path), "MPEG-4", math.inf
+    graph.play()
+    camera.capture(QVideoFrame(frame(0)))
+    graph.flush()
+    assert "finite" in errors.pop()
+    save.fps = 2000
+    for level in (0, 120, 240):
+        camera.capture(QVideoFrame(frame(level)))
+        graph.flush()
+    save.format = "H.264"
+    camera.capture(QVideoFrame(frame(60)))
+    graph.flush()
+    assert "change the format" in errors.pop()
+    graph.pause()
+    assert not errors
+    assert b"mp4v" in path.read_bytes()
+    check_clip(path, [0, 120, 240], 2000)
+
+
+def test_save_video_keeps_an_existing_file_on_empty_or_mixed_size_input(app, tmp_path):
     errors = []
     graph = Graph(failed=errors.append)
     buffer, save = graph.add(ImageBuffer), graph.add(SaveVideo)
-    graph.connect(buffer, "out", save, "buffer")
+    graph.connect(buffer, "out", save, "frames")
     path = tmp_path / "previous.mp4"
     path.write_bytes(b"previous")
     save.path = str(path)
     graph.play()
-    save.save = True
+    buffer.clear = True
+    graph.flush()
+    save.overwrite = True
     graph.flush()
     assert "empty" in errors[-1]
-    buffer.image = frame(0)
-    buffer.image = frame(255, width=16)
-    save.save = False
-    save.save = True
-    graph.flush()
-    graph.pause()
+    save.overwrite = False
+    for width in (64, 32):
+        buffer.image = frame(0, width)
+        graph.flush()
+        assert "Turn on overwrite" in errors[-1]
+    save.overwrite = True
     graph.flush()
     assert "same dimensions" in errors[-1]
+    graph.pause()
     assert path.read_bytes() == b"previous"
 
 
@@ -180,7 +247,7 @@ def test_camera_records_directly_until_path_change_or_disconnect(app, tmp_path, 
     errors = []
     graph = Graph(failed=errors.append)
     camera, save = graph.add(Camera), graph.add(SaveVideo)
-    graph.connect(camera, "out", save, "image")
+    graph.connect(camera, "out", save, "frames")
     first, second = tmp_path / "first.mp4", tmp_path / "second.mp4"
     save.path, save.fps = str(first), 20
     graph.play()
@@ -193,7 +260,7 @@ def test_camera_records_directly_until_path_change_or_disconnect(app, tmp_path, 
     assert first.exists() and not second.exists()
     camera.capture(QVideoFrame(frame(240)))
     graph.flush()
-    graph.disconnect(camera, "out", save, "image")
+    graph.disconnect(camera, "out", save, "frames")
     graph.flush()
     assert second.exists()
     graph.pause()
