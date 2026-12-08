@@ -328,8 +328,8 @@ class TableSelection(TablePreview):
                 self.out = table
             return
         if self.scope == "Row":
-            number = self.require(TableSelection.row)
-            if not 1 <= number <= len(table) or number != int(number):
+            number = self.row
+            if number is None or not 1 <= number <= len(table) or number != int(number):
                 raise ValueError(f"Choose a whole row number from 1 to {len(table)}.")
             row = int(number) - 1
             cells = tuple(table[row].values())

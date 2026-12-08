@@ -37,7 +37,6 @@ MEMBERS = (
     "touch",
     "fire",
     "has_required_values",
-    "require",
     "set_stack_choices",
     "is_wired",
     "emit",
@@ -203,14 +202,11 @@ def test_required_inputs_and_explicit_triggers():
     assert isinstance(Processor.out, ld.Out)
     assert node.out is None
     assert not node.calls
-    with pytest.raises(ValueError, match=r"Processor\.value requires a value"):
-        node.require(Processor.value)
-    with pytest.raises(ValueError, match="different node"):
-        node.require(PulseSink.level)
+    assert node.value is None
     row = node.rows[0]
     node.value, row.value = 4, 2
     graph.flush()
-    assert node.require(Processor.value) == 4
+    assert node.value == 4
     assert node.out == 6
     assert row.has_changed(node.calls[-1], "value")
     node.fire("trigger")

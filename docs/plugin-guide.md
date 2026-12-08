@@ -4,7 +4,7 @@ Put a node class in a plugin module and give it a unique, stable `KIND`. The edi
 
 ## Processing node
 
-Use `is_required=True` for inputs that a calculation needs. An explicit `None` default makes the graph wait for the first value. Reading an input on an instance can return `None` before that point. Use `self.require(Class.port)` when a calculation needs the concrete value and its static type.
+Use `is_required=True` for inputs that a calculation needs. An explicit `None` default makes the graph wait for the first value. The graph calls `update` once all required inputs hold values. Read them directly as attributes inside the calculation.
 
 ```python
 import labdag as ld
@@ -19,7 +19,7 @@ class Scale(ld.Node):
     out = ld.Out(ld.Number, like="value")
 
     def update(self, ports: set[str]) -> None:
-        self.out = self.require(Scale.value) * self.require(Scale.factor)
+        self.out = self.value * self.factor
 ```
 
 Each node and stack row receives its own deep copy of an input default. For a native Qt image, wrap the default in `labdag.media.images.Image(qimage)` to supply Python's deep-copy protocol. For another native value that lacks that protocol, override `initial_value(self)` on an `ld.In` subclass and return a fresh value. Wires still pass values by reference.
@@ -50,9 +50,12 @@ class Instrument(ld.Node):
         self.sample = 0.0
 
     def start(self) -> None:
+        port = self.port
+        if port is None:
+            raise ValueError("Set the UDP port before starting the receiver.")
         self.stopped.clear()
         self.socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.socket.bind(("127.0.0.1", int(self.require(Instrument.port))))
+        self.socket.bind(("127.0.0.1", int(port)))
         self.socket.settimeout(0.1)
         self.reader = threading.Thread(target=self.read, args=(self.socket,))
         self.reader.start()
@@ -134,7 +137,7 @@ class Voltmeter(ld.Node):
     out = ld.Out(Voltage)
 
     def update(self, ports: set[str]) -> None:
-        self.out = Reading(self.require(Voltmeter.volts))
+        self.out = Reading(self.volts)
 ```
 
 Register a custom port editor with `ld.ui.register_editor(dtype, factory)`. Its factory takes the input descriptor and a callback that submits a value. It returns a widget and a callback that displays the current value.

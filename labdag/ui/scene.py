@@ -1029,7 +1029,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         port = self.itemAt(position, QTransform())
         if isinstance(port, Port):
             with self.edit():
-                self.graph.set_locked(port.node, port.node.locked ^ {port.name})
+                port.node.locked = port.node.locked ^ {port.name}
             self.rewire()
             self.update()
             self.edited.emit()

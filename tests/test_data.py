@@ -1127,7 +1127,7 @@ def test_table_scopes_handle_empty_tables_and_report_invalid_selectors(kind: typ
     assert list(node.sent["out"].columns) == ["reading"]
     assert len(node.sent["out"]) == 0
     node.table = Table({"reading": [1, 2]})
-    for row in (0, 3, 1.5):
+    for row in (None, 0, 3, 1.5):
         node.row = row
         graph.flush()
         assert errors[-1].endswith("Choose a whole row number from 1 to 2.")

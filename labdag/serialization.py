@@ -20,9 +20,9 @@ if TYPE_CHECKING:
 VERSION = 1
 
 
-def to_relative_path(path: str, folder: str | os.PathLike[str]) -> str:
+def to_relative_path(path: str, folder: str | os.PathLike[str] | None) -> str:
     """Store paths inside the graph folder with forward slashes relative to that folder."""
-    if not path:
+    if folder is None or not path:
         return path
     absolute = pathlib.Path(os.path.normpath(pathlib.Path(path).absolute()))
     try:
@@ -31,9 +31,9 @@ def to_relative_path(path: str, folder: str | os.PathLike[str]) -> str:
         return str(absolute)
 
 
-def from_relative_path(path: str, folder: str | os.PathLike[str]) -> str:
+def from_relative_path(path: str, folder: str | os.PathLike[str] | None) -> str:
     """Resolve a relative file path against the saved graph's folder."""
-    if not path or pathlib.PurePath(path).is_absolute():
+    if folder is None or not path or pathlib.PurePath(path).is_absolute():
         return path
     return os.path.normpath(pathlib.Path(folder, path).absolute())
 
@@ -43,9 +43,6 @@ def dump(graph: Graph, nodes: list[Node] | None = None, folder: str | os.PathLik
     nodes = graph.nodes if nodes is None else nodes
     node_kinds(dict.fromkeys(type(node) for node in nodes if not isinstance(node, Missing)))
     index = {node: number for number, node in enumerate(nodes)}
-
-    def place(path: str) -> str:
-        return path if folder is None else to_relative_path(path, folder)
 
     def encoded(node: Node) -> Iterator[tuple[str, object]]:
         for name, port in node.inputs.items():
@@ -59,7 +56,7 @@ def dump(graph: Graph, nodes: list[Node] | None = None, folder: str | os.PathLik
             except (TypeError, ValueError) as error:
                 raise ValueError(f"Cannot save {node.KIND}.{name}: {error}") from error
             if port.type is types.Path and isinstance(value, str):
-                value = place(value)
+                value = to_relative_path(value, folder)
             yield name, value
 
     def described(node: Node) -> dict:
@@ -76,7 +73,7 @@ def dump(graph: Graph, nodes: list[Node] | None = None, folder: str | os.PathLik
                 saved["locked"] = sorted(node.locked)
             files = node.files
         if files:
-            saved["files"] = {port: place(path) for port, path in files.items()}
+            saved["files"] = {port: to_relative_path(path, folder) for port, path in files.items()}
         return saved
 
     return {
@@ -110,9 +107,6 @@ def load(
         ends.setdefault((target, In), []).append(port)
         ends.setdefault((source, Out), []).append(out)
 
-    def place(path: str) -> str:
-        return path if folder is None else from_relative_path(path, folder)
-
     nodes = []
     absent = {}
     for number, saved in enumerate(data["nodes"]):
@@ -122,7 +116,7 @@ def load(
             inputs, outputs = ends.get((number, In), ()), ends.get((number, Out), ())
             node = Missing(graph, saved, inputs, outputs)
             if "files" in saved:
-                node.saved["files"] = {port: place(path) for port, path in saved["files"].items()}
+                node.saved["files"] = {port: from_relative_path(path, folder) for port, path in saved["files"].items()}
             nodes.append(node)
             continue
         node = graph.create(kinds[kind], saved["stacks"])
@@ -131,11 +125,11 @@ def load(
         for port, path in saved.get("files", {}).items():
             if node.inputs[port].type.load_file is None or not isinstance(path, str) or not path:
                 raise ValueError(f"Invalid file selection for {kind}.{port}.")
-            node.files[port] = place(path)
+            node.files[port] = from_relative_path(path, folder)
         for port, stored in saved["values"].items():
             value = stored
             if node.inputs[port].type == types.Path and isinstance(value, str):
-                value = place(value)
+                value = from_relative_path(value, folder)
             node.values[port] = node.inputs[port].restore(value)
     notice = f"No plugin provides {', '.join(absent)}." if absent else None
     if notice and graph.failed is raise_failure:

@@ -31,7 +31,7 @@ uv run labdag experiment.dag
 
 ## Build your first graph
 
-A graph holds nodes and the wires between them. A node computes outputs from its inputs, and a wire carries each new output value to an input. Wires run one way and never form a loop, which makes the graph a directed acyclic graph (DAG).
+A graph holds nodes and the wires between them. A node computes outputs from its inputs, and a wire carries each new output value to an input.
 
 1. Right-click the canvas and choose **Generators → Timer**.
 2. Right-click an empty spot and choose **Values → Number**.
@@ -40,7 +40,7 @@ A graph holds nodes and the wires between them. A node computes outputs from its
 
 ## Use the editor
 
-The toolbar holds the play button on the left, the component menu in the center, and the file buttons on the right. The first line of the component menu lists the built-in node categories, and the second line lists the optional plugins.
+The graph runs when the play button is pressed. It is paused by default when a new graph is opened.
 
 | Action | Control |
 | :--- | :--- |
@@ -55,19 +55,13 @@ The toolbar holds the play button on the left, the component menu in the center,
 | Bundle wires | Hold `Z` and drag across wires to tie them together. |
 | Add a note | Press `N` to place a note at the pointer. Right-click it to recolor it, and drag its corner to scale it. |
 
-Copy, cut, paste, undo, redo, and select all use the standard shortcuts, and `Ctrl+D` duplicates the selection. On macOS, press `⌘` in place of `Ctrl`.
-
 The editor refuses a wire that closes a loop or joins incompatible types and shows the reason in the upper right.
 
 ### Chips
 
 A chip packs a group of connected nodes into one reusable node. Select two or more connected nodes and click **Create Chip**. The chip shows each unwired port and each port that connects outside the chip. Right-click an unwired port to lock it and keep it off the chip. Double-click below a chip's header to edit its contents, and press `Escape` to return. Chips can hold other chips.
 
-To reuse a chip on any canvas, select it and click **Save Chip**. The **Chips** list in the upper left then offers it. LabDAG keeps saved chips in your user data folder:
-
-- Windows: `%LOCALAPPDATA%\LabDAG\chips`
-- macOS: `~/Library/Application Support/LabDAG/chips`
-- Linux: `~/.local/share/LabDAG/chips`
+To reuse a chip on any canvas, select it and click **Save Chip**.
 
 ### Files
 
@@ -109,7 +103,84 @@ uv sync --extra mne --extra mouselite
 
 MouseLite runs its model on an NVIDIA or Apple GPU when the machine has one and on the CPU otherwise. On Windows, `uv sync` installs the PyTorch build for NVIDIA GPUs, and `pip` installs the CPU build.
 
-## Run graphs from Python
+## Build your own plugin
+
+A plugin is a Python module or package that defines node classes. Every built-in node uses the same API, so the modules in [labdag/plugins/default](labdag/plugins/default) show each pattern in use.
+
+LabDAG will automatically find your new plugin in `labdag/plugins`.
+
+### Define a node
+
+```toml
+LabDAG/
+└── labdag/
+    └── plugins/
+        └── sensors.py
+```
+
+```python
+import labdag as ld
+
+
+class Calibrate(ld.Node):
+    """Convert a raw sensor reading to physical units."""
+
+    KIND = "lab_sensors.calibrate"
+    raw = ld.In(ld.Number, None, is_required=True)
+    gain = ld.In(ld.Number, 1.0, is_required=True)
+    offset = ld.In(ld.Number, 0.0, is_required=True)
+    out = ld.Out(ld.Number)
+
+    def update(self, ports: set[str]) -> None:
+        self.out = self.raw * self.gain + self.offset
+```
+
+- The docstring becomes the node's tooltip in the editor.
+- `KIND` names the class in saved canvases. Use the form `plugin.name`, and keep it when you rename or move the class.
+- `ld.In(type, default)` declares an input, and `ld.Out(type)` declares an output.
+- A `None` default leaves an input empty until a value arrives. The graph skips `update` while a required input is empty.
+- The graph calls `update(ports)` when inputs change. `ports` holds the names of the changed inputs.
+- An assignment to `self.out` sends the value along every wire from `out`.
+
+### Plugin packages
+
+If you want to register your plugin so that it can be installed separately, simply declare a `labdag.plugins` entry point in your package's `pyproject.toml`:
+
+```toml
+lab-sensors/
+├── pyproject.toml
+└── src/
+    └── lab_sensors/
+        └── __init__.py
+```
+
+```toml
+[project.entry-points."labdag.plugins"]
+sensors = "lab_sensors"
+```
+
+The entry point name `sensors` sets the menu for the plugin's nodes. Set `MENU` on a module to choose another menu for its nodes, or on a node class to choose one for that class.
+
+Install the package into the LabDAG environment in editable mode, so your code changes take effect at the next launch:
+
+```bash
+uv pip install -e path/to/lab-sensors
+uv run labdag
+```
+
+Click **+** beside the component menu and enable **Sensors**. `uv sync` removes packages that the LabDAG lockfile does not list, so install your plugin again after each `uv sync`.
+
+### Test a plugin
+
+`tests/test_contract.py` checks every node class that the loader finds, including the nodes of installed plugins. It checks docstrings, initialization, mutable state, the first update, port names, serialization, and thread cleanup.
+
+```bash
+uv run pytest tests/test_contract.py
+```
+
+The [plugin guide](docs/plugin-guide.md) shows a hardware node with a reader thread, a custom wire type with a live preview, and an interactive figure.
+
+## Run graphs from Python (headless mode)
 
 `import labdag` loads no Qt modules. The graph, the wire types, and nodes that only process data run without Qt. Nodes for figures, images, video, cameras, and serial ports use it.
 
@@ -126,17 +197,15 @@ mean = graph.add(Mean)
 samples.size = 2
 graph.connect(samples, "out", mean, "array")
 graph.play()
-try:
+
+graph.flush()
+for sample in (10, 20, 30):
+    samples.append = sample
     graph.flush()
-    for sample in (10, 20, 30):
-        samples.append = sample
-        graph.flush()
-    print(mean.out)  # 25.0
-finally:
-    graph.pause()
+print(mean.out)  # 25.0
 ```
 
-`graph.add` creates a node and returns it. `graph.connect` wires an output to an input and raises `ValueError` if the wire would close a loop or join incompatible types. Each assignment to `samples.append` queues a value, and `graph.flush()` delivers it and runs the updates downstream. Import built-in node classes from the modules in [labdag/plugins/default](labdag/plugins/default).
+`graph.add` creates a node and returns it. `graph.connect` wires an output to an input. Each assignment to `samples.append` queues a value, and `graph.flush()` delivers it and runs the updates downstream. Import built-in node classes from the modules in [labdag/plugins/default](labdag/plugins/default).
 
 ### Open a saved canvas
 
@@ -177,75 +246,12 @@ while True:
     graph.flush()
 ```
 
-## Write a plugin
-
-A plugin is a Python module or package that defines node classes. Every built-in node uses the same API, so the modules in [labdag/plugins/default](labdag/plugins/default) show each pattern in use.
-
-### Define a node
-
-```python
-import labdag as ld
-
-
-class Calibrate(ld.Node):
-    """Convert a raw sensor reading to physical units."""
-
-    KIND = "lab_sensors.calibrate"
-    raw = ld.In(ld.Number, None, is_required=True)
-    gain = ld.In(ld.Number, 1.0, is_required=True)
-    offset = ld.In(ld.Number, 0.0, is_required=True)
-    out = ld.Out(ld.Number)
-
-    def update(self, ports: set[str]) -> None:
-        raw = self.require(Calibrate.raw)
-        self.out = raw * self.require(Calibrate.gain) + self.require(Calibrate.offset)
-```
-
-- The docstring becomes the node's tooltip in the editor.
-- `KIND` names the class in saved canvases. Use the form `plugin.name`, and keep it when you rename or move the class.
-- `ld.In(type, default)` declares an input, and `ld.Out(type)` declares an output.
-- A `None` default leaves an input empty until a value arrives. The graph skips `update` while a required input is empty.
-- The graph calls `update(ports)` when inputs change. `ports` holds the names of the changed inputs.
-- `self.require(Calibrate.raw)` returns the input's value with its declared type and raises if the input is empty.
-- An assignment to `self.out` sends the value along every wire from `out`.
-
-### Register the plugin
-
-LabDAG finds plugins in `labdag/plugins` and in installed packages that declare a `labdag.plugins` entry point. Declare one in your package's `pyproject.toml`:
-
-```toml
-[project.entry-points."labdag.plugins"]
-sensors = "lab_sensors"
-```
-
-The entry point name sets the menu for the plugin's nodes. Set `MENU` on a module to choose another menu for its nodes, or on a node class to choose one for that class.
-
-Install the package into the LabDAG environment in editable mode, so your code changes take effect at the next launch:
-
-```bash
-uv pip install -e path/to/lab-sensors
-uv run labdag
-```
-
-Click **+** beside the component menu and enable **Sensors**. `uv sync` removes packages that the LabDAG lockfile does not list, so install your plugin again after each `uv sync`.
-
-### Test a plugin
-
-`tests/test_contract.py` checks every node class that the loader finds, including the nodes of installed plugins. It checks docstrings, initialization, mutable state, the first update, port names, serialization, and thread cleanup.
-
-```bash
-uv run pytest tests/test_contract.py
-```
-
-The [plugin guide](docs/plugin-guide.md) shows a hardware node with a reader thread, a custom wire type with a live preview, and an interactive figure.
-
 ## Node reference
 
 ### Ports and types
 
 - Read an input on a node for its current value. Assign to it to deliver a value, as a wire does.
 - Read an output on a node for the last value it sent, or `None` before the first. Assign to it to send a value.
-- Read a port on the class, as in `Calibrate.raw`, for the port object that `require` takes.
 - `like="value"` puts an output on the row of its `value` input. An `Any` output with `like` also sends that input's wire type.
 - `A | B` declares an input that accepts either type. The union keeps the first member's default and color and uses each member's file loader, encoder, and preview.
 - A `Trigger` port carries pulses, which are events without a value. A trigger input reads `True` during its pulse and `False` after. `node.fire("name")` sends a pulse. A `Bool` input wired to a trigger output receives both levels.
@@ -290,14 +296,3 @@ In a script, pass `row.port("value")` to `graph.connect` to wire a row.
 
 - `self.background(work, done)` runs `work()` on the node's worker thread, then calls `done(result)` on the graph thread during a later flush. Call it from the graph thread.
 - `self.post(action, *args)` queues `action(*args)` for the graph thread. Any thread can call it, so a device thread uses it to hand over data. After a pause, the graph drops callbacks from the earlier run.
-
-## Develop LabDAG
-
-CI runs these commands on Windows for each push to `main` and each pull request:
-
-```bash
-uv sync --extra mne --extra basler
-uv run ruff check
-uv run ruff format --check
-uv run pytest
-```

@@ -123,15 +123,6 @@ class Node:
         """Return whether all required inputs hold a value."""
         return all(self.values[name] is not None for name in self.required_inputs)
 
-    def require(self, port: In[Result]) -> Result:
-        """Read a populated input with its declared value type."""
-        if port is not self.port_specs.get(port.name) and port is not self.inputs.get(port.name):
-            raise ValueError(f"{port.name} belongs to a different node.")
-        value = port.__get__(self)
-        if value is None:
-            raise ValueError(f"{type(self).__name__}.{port.name} requires a value.")
-        return value
-
     def set_local(self, port: str, value: object) -> None:
         """Set an input's displayed and saved value without scheduling an update."""
         self.values[port] = self.inputs[port].receive(value)

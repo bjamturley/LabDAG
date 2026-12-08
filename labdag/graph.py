@@ -439,9 +439,6 @@ class Graph:
     def outgoing_links(self, node: Node, port: str) -> tuple[Link, ...]:
         return tuple(self._outgoing.get((node, port), ()))
 
-    def set_locked(self, node: Node, ports: Iterable[str]) -> None:
-        node.locked = set(ports)
-
     def restore_files(self, node: Node, files: dict[str, str]) -> None:
         """Restore file selections from history, including selections behind wires."""
         for port in node.files.keys() - files.keys():
