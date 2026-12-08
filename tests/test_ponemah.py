@@ -289,7 +289,7 @@ def test_ponemah_rejects_invalid_ports_and_recovers(monkeypatch, invalid):
     first.tell(True)
     graph.flush()
     assert first.address == ("localhost", 6732) and node.sent["connected"] is True
-    assert not graph.failing
+    assert not graph.failures()
     node.port = invalid
     graph.flush()
     assert first.closed.is_set() and node.stream is None and node.sent["connected"] is False

@@ -1,10 +1,15 @@
 """The widgets that show and edit the values of ports."""
 
-from pathlib import Path as FilePath
+from __future__ import annotations
+
+import pathlib
+from collections.abc import Callable
+from typing import TypeVar, cast
 
 import numpy as np
 from PyQt6.QtCore import (
     QAbstractListModel,
+    QModelIndex,
     QRect,
     QSize,
     Qt,
@@ -12,6 +17,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import (
     QColor,
     QIcon,
+    QTextDocument,
 )
 from PyQt6.QtWidgets import (
     QApplication,
@@ -31,18 +37,13 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from labdag.graph import (
-    Array,
-    Bool,
-    Color,
-    FileInput,
-    In,
-    Out,
-    Path,
-)
-from labdag.preview import FIGURE, PREVIEWS, form
+import labdag as ld
+from labdag.preview import FIGURE, form
+from labdag.types import color_text
 
-ICONS = FilePath(__file__).parent.with_name("icons")
+Value = TypeVar("Value")
+
+ICONS = pathlib.Path(__file__).parent.with_name("icons")
 # The size of the list that shows the items of an array.
 LIST = QSize(160, 220)
 # The number of steps of a slider.
@@ -57,7 +58,7 @@ QToolButton::menu-indicator { image: none; }
 """
 
 
-def beside(*widgets):
+def beside(*widgets: QWidget) -> QWidget:
     """Puts widgets side by side in one widget."""
     box = QWidget()
     layout = QHBoxLayout(box)
@@ -71,15 +72,23 @@ def icon(name):
     return QIcon(str(ICONS / f"{name}.svg"))
 
 
-def icon_button(name, label, parent=None, **options):
-    return QToolButton(parent, icon=icon(name), toolTip=label, accessibleName=label, **options)
+def icon_button(
+    name: str, label: str, parent: QWidget | None = None, **options: object
+) -> QToolButton:
+    button = QToolButton(parent, **options)
+    button.setIcon(icon(name))
+    button.setToolTip(label)
+    button.setAccessibleName(label)
+    return button
 
 
 # An editor factory takes a function that sends a value to the port. It returns the editor
 # widget and a function that shows a value in it.
 
 
-def line_editor(parse, send):
+def line_editor(
+    parse: Callable[[str], Value], send: Callable[[Value], object]
+) -> tuple[QLineEdit, Callable[[object], None]]:
     """A text field that sends its content on Enter, or when it loses focus after an edit.
 
     The field returns to the value it showed when `parse` rejects the content.
@@ -115,8 +124,8 @@ class Items(QAbstractListModel):
     def rowCount(self, parent=None):
         return len(self.rows)
 
-    def data(self, index, role):
-        if role == Qt.ItemDataRole.DisplayRole:
+    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> str | None:
+        if role == Qt.ItemDataRole.DisplayRole and index.isValid():
             return str(self.rows[index.row()])
         return None
 
@@ -125,7 +134,8 @@ class Viewer(QLineEdit):
     """A field that only shows values. A click on an array or a list opens its items."""
 
     def __init__(self):
-        super().__init__(readOnly=True)
+        super().__init__()
+        self.setReadOnly(True)
         self.setMinimumWidth(110)
         self.items = Items()
         self.list = QListView()
@@ -164,7 +174,11 @@ def items_preview():
     return view, show
 
 
-def path_editor(send, mode=QFileDialog.FileMode.AnyFile, file_filter=""):
+def path_editor(
+    send: Callable[[str], object],
+    mode: QFileDialog.FileMode = QFileDialog.FileMode.AnyFile,
+    file_filter: str = "",
+) -> tuple[QWidget, Callable[[object], None]]:
     """A text field for a path, with a button that picks a file or folder."""
     edit, show = line_editor(str, send)
     folder = mode == QFileDialog.FileMode.Directory
@@ -179,7 +193,7 @@ def path_editor(send, mode=QFileDialog.FileMode.AnyFile, file_filter=""):
         else:
             options = QFileDialog.Option.DontConfirmOverwrite
             path, _ = QFileDialog.getSaveFileName(
-                window, "Choose File", edit.text(), options=options
+                window, "Choose File", edit.text(), file_filter, options=options
             )
         if path:
             send(path)
@@ -190,8 +204,9 @@ def path_editor(send, mode=QFileDialog.FileMode.AnyFile, file_filter=""):
 
 def bool_editor(send):
     """Two buttons, of which the one for the value is down."""
-    buttons = {value: QPushButton(form(value), checkable=True) for value in (True, False)}
+    buttons = {value: QPushButton(form(value)) for value in (True, False)}
     for value, button in buttons.items():
+        button.setCheckable(True)
         button.setProperty("choice", True)
         button.setAutoExclusive(True)
         button.clicked.connect(lambda _, value=value: send(value))
@@ -238,12 +253,13 @@ class TextBox(QPlainTextEdit):
         self.setFixedHeight(5 * self.fontMetrics().lineSpacing() + 12)
 
     def display(self, value):
-        if not self.document().isModified():
+        if not cast(QTextDocument, self.document()).isModified():
             self.setPlainText(form(value))
 
     def focusOutEvent(self, event):
-        if self.document().isModified():
-            self.document().setModified(False)
+        document = cast(QTextDocument, self.document())
+        if document.isModified():
+            document.setModified(False)
             self.send(self.toPlainText())
         super().focusOutEvent(event)
 
@@ -253,11 +269,14 @@ def text_editor(send):
     return box, box.display
 
 
-def slider_editor(port, send):
+def slider_editor(
+    port: ld.In[float], send: Callable[[float], object]
+) -> tuple[QWidget, Callable[[float | None], None]]:
     """A slider across the bounds of a number, beside a field for the exact value."""
-    edit, display = line_editor(port.type.parse, send)
+    edit, display = line_editor(port.type.parse or float, send)
     edit.setMinimumWidth(50)
-    slider = QSlider(Qt.Orientation.Horizontal, minimum=0, maximum=SLIDER)
+    slider = QSlider(Qt.Orientation.Horizontal)
+    slider.setRange(0, SLIDER)
     slider.setMinimumWidth(110)
     span = port.high - port.low
     slider.valueChanged.connect(lambda step: send(port.low + span * step / SLIDER))
@@ -274,8 +293,10 @@ def slider_editor(port, send):
 
 def color_editor(send):
     """A swatch that opens the color dialog, beside the color as text."""
-    edit, display = line_editor(Color.parse, send)
-    swatch = QToolButton(toolTip="Choose color", accessibleName="Choose color")
+    edit, display = line_editor(color_text, send)
+    swatch = QToolButton()
+    swatch.setToolTip("Choose color")
+    swatch.setAccessibleName("Choose color")
 
     def show(value):
         display(value)
@@ -290,33 +311,26 @@ def color_editor(send):
     return beside(swatch, edit), show
 
 
-# The editor of each built-in type that has one of its own. A type from a plugin names its
-# editor itself.
-EDITORS = {Bool: bool_editor, Path: path_editor, Color: color_editor}
-
-
-def editor(port: In | Out, send):
+def editor(port: ld.In | ld.Out, send):
     """Builds the editor that shows the values of a port."""
-    if isinstance(port, FileInput):
+    if isinstance(port, ld.FileInput):
         return path_editor(
             send,
             QFileDialog.FileMode.Directory if port.directory else QFileDialog.FileMode.ExistingFile,
         )
     if getattr(port, "choices", ()):
         return choice_editor(port, send)
-    if isinstance(port, In):
-        if port.type.editor:
-            return port.type.editor(port, send)
+    if isinstance(port, ld.In):
         if port.slider:
             return slider_editor(port, send)
         if port.multiline:
             return text_editor(send)
-    if port.type in EDITORS:
-        return EDITORS[port.type](send)
-    if port.type.parse:
-        if isinstance(port, In) and port.default is None:
-            return line_editor(lambda text: port.type.parse(text) if text else None, send)
-        return line_editor(port.type.parse, send)
+    if factory := ld.ui.editor_for(port.type, output=isinstance(port, ld.Out)):
+        return factory(port, send)
+    if parse := port.type.parse:
+        if isinstance(port, ld.In) and port.default is None:
+            return line_editor(lambda text: parse(text) if text else None, send)
+        return line_editor(parse, send)
     viewer = Viewer()
     return viewer, viewer.display
 
@@ -353,8 +367,8 @@ class Inspector(QFrame):
     def refresh(self):
         value = self.scene.latest(self.node, self.port)
         kind = self.scene.carried(self.node, self.port)
-        preview = kind.preview or PREVIEWS.get(kind)
-        if kind == Array and isinstance(value, np.ndarray) and value.dtype.kind not in "biuf":
+        preview = ld.ui.preview_for(kind, value)
+        if kind == ld.Array and isinstance(value, np.ndarray) and value.dtype.kind not in "biuf":
             preview = items_preview
         if self.preview is not preview:
             if self.body is not None:

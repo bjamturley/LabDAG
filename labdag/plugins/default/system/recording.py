@@ -5,6 +5,7 @@ from math import isfinite
 import labdag as ld
 from labdag.devices import CaptureSource
 from labdag.signals import SAMPLE_RATE, Signal, SignalType
+from labdag.widgets import Chart, plot_waveform
 
 MENU = "system"
 
@@ -16,7 +17,14 @@ class Microphone(CaptureSource):
     samples = ld.In(ld.Number, 1024)
     sample_rate = ld.In(ld.Number, SAMPLE_RATE)
     out = ld.Out(SignalType)
-    stream = None
+
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.dropped = 0
+        self.overflows = 0
+        self.reported = (0, 0)
+        self.settings = None
+        self.stream = None
 
     def available_devices(self):
         import sounddevice as sd
@@ -34,13 +42,8 @@ class Microphone(CaptureSource):
             raise OSError(str(error)) from error
 
     def start(self):
-        self.touch()
-
-    def update(self, ports):
-        settings = self.samples, self.sample_rate, self.device
-        if self.stream is not None and self.settings == settings:
-            return
         self.stop()
+        settings = self.samples, self.sample_rate, self.device
         samples, rate, _ = settings
         if not float(samples).is_integer() or samples <= 0:
             raise ValueError("Samples must be a positive whole number.")
@@ -81,7 +84,6 @@ class Microphone(CaptureSource):
             callback=record,
         )
         self.stream = stream
-        self.settings = settings
         self.dropped = self.overflows = 0
         self.reported = (0, 0)
         try:
@@ -89,8 +91,14 @@ class Microphone(CaptureSource):
         except Exception:
             self.stop()
             raise
+        self.settings = settings
+
+    def update(self, ports):
+        if self.settings != (self.samples, self.sample_rate, self.device):
+            self.graph.call(self.start)
 
     def stop(self):
+        self.settings = None
         if self.stream is not None:
             stream, self.stream = self.stream, None
             stream.close()
@@ -110,11 +118,7 @@ class Microphone(CaptureSource):
         self.report(" ".join(messages))
 
     def figure(self):
-        from ..figures import Chart
-
         return Chart(bars=False, dots=False)
 
     def draw(self, figure):
-        from ..figures import plot_waveform
-
-        plot_waveform(figure, self.sent.get("out"))
+        plot_waveform(figure, self.out)

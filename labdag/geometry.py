@@ -1,19 +1,23 @@
 """Planar geometry in Cartesian units, or pixels when a shape has a reference."""
 
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
 from math import cos, hypot, isfinite, pi, sin
 from numbers import Real
+from typing import TYPE_CHECKING, ClassVar, Self
 
 import numpy as np
 import shapely
-from PyQt6.QtCore import QPointF
-from PyQt6.QtGui import QPainterPath, QPolygonF
 from shapely import affinity
 
-from labdag.graph import DataType, In, List, ObjectNode
-from labdag.images import ImageType
-from labdag.video import VideoType
+import labdag as ld
+
+if TYPE_CHECKING:
+    from PyQt6.QtCore import QRectF
+    from PyQt6.QtGui import QPainterPath, QPolygonF
 
 # Straight segments per quarter turn in a polygonal offset.
 ARC_SEGMENTS = 64
@@ -22,6 +26,8 @@ ORIGIN = shapely.Point(0, 0)
 
 def closest_point(point, a, b):
     """Projects a QPointF onto the closed segment from a to b."""
+    from PyQt6.QtCore import QPointF
+
     delta = b - a
     squared = QPointF.dotProduct(delta, delta)
     if not squared:
@@ -32,53 +38,58 @@ def closest_point(point, a, b):
 
 @dataclass(frozen=True)
 class Point:
+    wire_type: ClassVar[ld.DataType[Point]]
     x: float
     y: float
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if not all(
             isinstance(n, Real) and not isinstance(n, bool) and isfinite(n)
             for n in (self.x, self.y)
         ):
             raise ValueError("A point requires two finite numbers.")
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.x:g}, {self.y:g}"
 
     @classmethod
-    def parse(cls, text):
+    def parse(cls, text: str) -> Self:
         x, y = text.split(",")
         return cls(float(x), float(y))
 
-    def distance(self, other):
+    def distance(self, other: Point) -> float:
         return hypot(self.x - other.x, self.y - other.y)
 
-    def center(self):
+    def center(self) -> Point | None:
         return self
 
-    def to_list(self):
+    def to_list(self) -> list[Point] | list[list[Point]]:
         return [self]
 
     @cached_property
-    def geometry(self):
+    def geometry(self) -> shapely.Geometry:
         return shapely.Point(self.x, self.y)
 
 
-PointType = Point.wire_type = DataType(
-    "Point",
-    Point(0, 0),
-    "#27847d",
-    parse=Point.parse,
-    encode=lambda p: {"x": float(p.x), "y": float(p.y)},
-    decode=lambda data: Point(**data),
+PointType = Point.wire_type = ld.register_type(
+    ld.DataType(
+        "Point",
+        Point(0, 0),
+        "#27847d",
+        parse=Point.parse,
+        encode=lambda p: {"x": float(p.x), "y": float(p.y)},
+        decode=lambda data: Point(**data),
+    )
 )
-BoxType = DataType("Box", color="#4c9791")
-EllipseType = DataType("Ellipse", color="#52968c")
-LineType = DataType("Line", color="#438a88")
-ShapeType = DataType("Shape", color="#34877e", takes=(BoxType, EllipseType, LineType, PointType))
+BoxType: ld.DataType[Box] = ld.register_type(ld.DataType("Box", color="#4c9791"))
+EllipseType: ld.DataType[Ellipse] = ld.register_type(ld.DataType("Ellipse", color="#52968c"))
+LineType: ld.DataType[Line] = ld.register_type(ld.DataType("Line", color="#438a88"))
+ShapeType: ld.DataType[Shape] = ld.register_type(
+    ld.DataType("Shape", color="#34877e", takes=(BoxType, EllipseType, LineType, PointType))
+)
 
 
-class GeometryInput(In):
+class GeometryInput(ld.In):
     def check(self, value):
         super().check(value)
         if value is not None and getattr(type(value), "wire_type", None) not in (
@@ -92,7 +103,7 @@ class VertexInput(GeometryInput):
     """Accepts geometry directly or constructs it from a List or Array wire."""
 
     def __init__(self, geometry):
-        super().__init__(geometry.wire_type | List)
+        super().__init__(geometry.wire_type | ld.List)
         self.from_list = geometry.from_list
 
     def receive(self, value):
@@ -106,8 +117,19 @@ class VertexInput(GeometryInput):
         return super().receive(value)
 
 
-class GeometryObject(ObjectNode):
+class GeometryObject(ld.ObjectNode, ABC):
     """Passes through supplied geometry or constructs it from the local inputs."""
+
+    value: ld.In
+    out: ld.Out
+
+    @abstractmethod
+    def construct(self):
+        """Build the geometry from the component inputs."""
+
+    @abstractmethod
+    def send_components(self, value):
+        """Send the component outputs for the current geometry."""
 
     def hidden_ports(self):
         if self.uses_value:
@@ -123,25 +145,6 @@ class GeometryObject(ObjectNode):
         value = self.current_value()
         self.out = value
         self.send_components(value)
-
-
-class GeometryNode(GeometryObject):
-    """Edits planar geometry over an optional image or video."""
-
-    reference = In(ImageType | VideoType, place="bottom")
-
-    def hidden_ports(self):
-        return super().hidden_ports() - {"reference"}
-
-    def update(self, ports):
-        if ports != {"reference"} or "out" not in self.sent:
-            super().update(ports)
-
-    def figure(self):
-        return self.editor_type(self)
-
-    def draw(self, figure):
-        figure.update()
 
 
 def read_vertices(values):
@@ -166,20 +169,29 @@ class Shape:
     wire_type = ShapeType
     closed = True
 
-    def __str__(self):
+    def __str__(self) -> str:
         if self.wire_type in (ShapeType, LineType):
             count = len(self.points) + sum(map(len, self.other_rings))
             return f"{count} {'vertex' if count == 1 else 'vertices'}"
         return f"{self.points[0]}  →  {self.points[-1]}"
 
     @property
-    def bounds(self):
+    def bounds(self) -> QRectF:
         return self.path().boundingRect() if self.other_rings else self.vertices().boundingRect()
 
-    def vertices(self):
-        return QPolygonF([QPointF(p.x, p.y) for p in self.points])
+    def boundary_points(self) -> tuple[Point, ...]:
+        return self.points
 
-    def path(self):
+    def vertices(self) -> QPolygonF:
+        from PyQt6.QtCore import QPointF
+        from PyQt6.QtGui import QPolygonF
+
+        return QPolygonF([QPointF(p.x, p.y) for p in self.boundary_points()])
+
+    def path(self) -> QPainterPath:
+        from PyQt6.QtCore import QPointF
+        from PyQt6.QtGui import QPainterPath, QPolygonF
+
         path = QPainterPath()
         path.addPolygon(self.vertices())
         if self.closed:
@@ -189,15 +201,15 @@ class Shape:
             path.closeSubpath()
         return path
 
-    def to_list(self):
+    def to_list(self) -> list[Point] | list[list[Point]]:
         """Lists the boundary points in order, with one list per contour for a compound shape."""
-        points = [Point(p.x(), p.y()) for p in self.vertices()]
+        points = list(self.boundary_points())
         if self.other_rings:
             return [points, *map(list, self.other_rings)]
         return points
 
     @classmethod
-    def from_list(cls, items):
+    def from_list(cls, items: list) -> Self:
         """Reads an ordered series of points or a list of contours."""
         if not isinstance(items, list):
             raise ValueError("Shape conversion requires a list of points.")
@@ -215,7 +227,7 @@ class Shape:
         return cls(read_vertices(items))
 
     @classmethod
-    def from_area(cls, area):
+    def from_area(cls, area: shapely.Geometry) -> Self:
         rings = [
             tuple(Point(x, y) for x, y in ring.coords[:-1])
             for polygon in shapely.get_parts(area)
@@ -225,8 +237,8 @@ class Shape:
         return cls(rings[0], tuple(rings[1:])) if rings else cls(())
 
     @cached_property
-    def geometry(self):
-        points = [(p.x(), p.y()) for p in self.vertices()]
+    def geometry(self) -> shapely.Geometry:
+        points = [(p.x, p.y) for p in self.boundary_points()]
         if not points:
             return shapely.Polygon()
         if len(set(points)) == 1:
@@ -242,20 +254,16 @@ class Shape:
             return shapely.build_area(shapely.MultiLineString(loops))
         if polygon.is_valid:
             return polygon
-        # Keep the editor's odd-even fill and any edges outside the filled area.
-        rings = [
-            [(p.x(), p.y()) for p in ring] for ring in self.path().simplified().toSubpathPolygons()
-        ]
-        return shapely.build_area(shapely.MultiLineString(rings)).union(polygon.exterior)
+        return shapely.make_valid(polygon)
 
-    def center(self):
+    def center(self) -> Point | None:
         if not self.points:
             return None
         if len(self.points) > 2 and self.geometry.area:
             middle = self.geometry.centroid
             return Point(middle.x, middle.y)
-        middle = self.bounds.center()
-        return Point(middle.x(), middle.y())
+        x0, y0, x1, y1 = self.geometry.bounds
+        return Point((x0 + x1) / 2, (y0 + y1) / 2)
 
 
 class Line(Shape):
@@ -263,16 +271,16 @@ class Line(Shape):
     closed = False
 
     @classmethod
-    def from_list(cls, items):
+    def from_list(cls, items: list) -> Self:
         return cls(read_vertices(items))
 
     @cached_property
-    def geometry(self):
+    def geometry(self) -> shapely.Geometry:
         if len(set(self.points)) == 1:
             return self.points[0].geometry
         return shapely.LineString([(p.x, p.y) for p in self.points])
 
-    def center(self):
+    def center(self) -> Point | None:
         if not self.geometry.length:
             return self.points[0] if self.points else None
         middle = self.geometry.interpolate(0.5, normalized=True)
@@ -282,50 +290,58 @@ class Line(Shape):
 class Box(Shape):
     wire_type = BoxType
 
-    def vertices(self):
+    def boundary_points(self) -> tuple[Point, ...]:
         a, b = self.points
-        return QPolygonF(
-            [QPointF(a.x, a.y), QPointF(b.x, a.y), QPointF(b.x, b.y), QPointF(a.x, b.y)]
-        )
+        return a, Point(b.x, a.y), b, Point(a.x, b.y)
 
 
 class Ellipse(Shape):
     wire_type = EllipseType
 
-    def to_list(self):
-        if self.bounds.isEmpty():
+    def to_list(self) -> list[Point] | list[list[Point]]:
+        if self.geometry.geom_type != "Polygon":
             return super().to_list()
         return [Point(x, y) for x, y in self.geometry.exterior.coords[:-1]]
 
     @cached_property
-    def geometry(self):
-        rect = self.bounds
-        if rect.isEmpty():
+    def geometry(self) -> shapely.Geometry:
+        a, b = self.points
+        width, height = abs(a.x - b.x), abs(a.y - b.y)
+        if not width or not height:
             return super().geometry
-        center = rect.center()
         disk = ORIGIN.buffer(1, quad_segs=ARC_SEGMENTS)
         return affinity.affine_transform(
-            disk, [rect.width() / 2, 0, 0, rect.height() / 2, center.x(), center.y()]
+            disk, [width / 2, 0, 0, height / 2, (a.x + b.x) / 2, (a.y + b.y) / 2]
         )
 
-    def in_unit_circle(self, geometry):
-        rect = self.bounds
-        center = rect.center()
-        shifted = affinity.translate(geometry, -center.x(), -center.y())
-        return affinity.scale(shifted, 2 / rect.width(), 2 / rect.height(), origin=(0, 0))
+    def in_unit_circle(self, geometry: shapely.Geometry) -> shapely.Geometry:
+        x0, y0, x1, y1 = self.geometry.bounds
+        shifted = affinity.translate(geometry, -(x0 + x1) / 2, -(y0 + y1) / 2)
+        return affinity.scale(shifted, 2 / (x1 - x0), 2 / (y1 - y0), origin=(0, 0))
 
-    def path(self):
+    def path(self) -> QPainterPath:
+        from PyQt6.QtGui import QPainterPath
+
         path = QPainterPath()
         path.addEllipse(self.bounds)
         return path
 
-    def covers_ellipse(self, inner):
+    def relative_axes(self, other: Ellipse) -> tuple[float, float, float, float]:
+        """Return the center offset and radii of the other ellipse in unit-circle coordinates."""
+        left, bottom, right, top = self.geometry.bounds
+        x0, y0, x1, y1 = other.geometry.bounds
+        width, height = right - left, top - bottom
+        return (
+            abs(x0 + x1 - left - right) / width,
+            abs(y0 + y1 - bottom - top) / height,
+            (x1 - x0) / width,
+            (y1 - y0) / height,
+        )
+
+    def covers_ellipse(self, inner: Ellipse) -> bool:
         # In unit-circle space, symmetry puts the farthest point in the first quadrant.
         # The derivative of its squared distance changes from positive to negative at the peak.
-        outer = self.bounds
-        offset = inner.center() - outer.center()
-        x, y = 2 * abs(offset.x()) / outer.width(), 2 * abs(offset.y()) / outer.height()
-        a, b = inner.width() / outer.width(), inner.height() / outer.height()
+        x, y, a, b = self.relative_axes(inner)
         low, high = 0.0, pi / 2
         for _ in range(52):
             angle = (low + high) / 2
@@ -338,7 +354,7 @@ class Ellipse(Shape):
 
 
 def is_oval(shape):
-    return isinstance(shape, Ellipse) and not shape.bounds.isEmpty()
+    return isinstance(shape, Ellipse) and shape.geometry.geom_type == "Polygon"
 
 
 def boundary_tolerance(geometry):
@@ -355,7 +371,7 @@ def contains(outer, inner):
         return False
     if is_oval(outer):
         if is_oval(inner):
-            return outer.covers_ellipse(inner.bounds)
+            return outer.covers_ellipse(inner)
         points = shapely.get_coordinates(outer.in_unit_circle(inner.geometry))
         return bool(len(points)) and all(hypot(x, y) <= 1 + 1e-12 for x, y in points)
     if is_oval(inner):
@@ -385,10 +401,7 @@ def intersects(a, b):
         return a.in_unit_circle(b.geometry).distance(ORIGIN) <= 1 + 1e-12
 
     # Map a to the unit circle and find the nearest point of b to its center.
-    first, second = a.bounds, b.bounds
-    delta = second.center() - first.center()
-    x, y = 2 * abs(delta.x()) / first.width(), 2 * abs(delta.y()) / first.height()
-    rx, ry = second.width() / first.width(), second.height() / first.height()
+    x, y, rx, ry = a.relative_axes(b)
     if hypot(x / rx, y / ry) <= 1:
         return True
     # The projected point (rx² x / (t + rx²), ry² y / (t + ry²)) lies on b's rim.
@@ -406,15 +419,16 @@ def offset(shape, distance):
     """Moves the boundary outward by a signed distance in coordinate units."""
     if shape is None or distance == 0:
         return shape
-    if isinstance(shape, Ellipse) and shape.bounds.width() == shape.bounds.height():
-        center = shape.bounds.center()
-        x, y = center.x(), center.y()
-        radius = shape.bounds.width() / 2 + distance
-    elif isinstance(shape.geometry, shapely.Point):
-        x, y = shape.geometry.x, shape.geometry.y
+    geometry = shape.geometry
+    if isinstance(geometry, shapely.Point):
+        x, y = geometry.x, geometry.y
         radius = distance
     else:
-        return Shape.from_area(shape.geometry.buffer(distance, quad_segs=ARC_SEGMENTS))
+        x0, y0, x1, y1 = geometry.bounds
+        if not isinstance(shape, Ellipse) or x1 - x0 != y1 - y0:
+            return Shape.from_area(geometry.buffer(distance, quad_segs=ARC_SEGMENTS))
+        x, y = (x0 + x1) / 2, (y0 + y1) / 2
+        radius = (x1 - x0) / 2 + distance
     if radius <= 0:
         return Shape(())
     return Ellipse((Point(x - radius, y - radius), Point(x + radius, y + radius)))

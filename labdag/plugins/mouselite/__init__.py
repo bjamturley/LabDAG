@@ -14,7 +14,7 @@ from PyQt6.QtGui import QPainter
 
 import labdag as ld
 from labdag.geometry import BoxType, PointType, ShapeType
-from labdag.images import Image, ImagePreview, ImageType, draw_label, drawing_application
+from labdag.media.images import Image, ImagePreview, ImageType, draw_label, drawing_application
 
 MENU = "MouseLite"
 UNBOUND = "Unbound"
@@ -123,6 +123,13 @@ class MouseLite(ImagePreview, ld.Node):
 
     def __init__(self, graph):
         super().__init__(graph)
+        self.app = None
+        self.dropped = 0
+        self.executor = None
+        self.next_index = 0
+        self.saw_multiple_mice = False
+        self.settings = None
+        self.started = 0.0
         self.worker = None
         self.pending = None
         self.busy = False
@@ -131,17 +138,15 @@ class MouseLite(ImagePreview, ld.Node):
         self.failed_session = False
 
     def draw(self, figure):
-        figure.set_image(
-            self.sent.get("annotated") if self.sent.get("session") == self.epoch else None
-        )
+        figure.set_image(self.annotated if self.session == self.epoch else None)
 
     def hidden_ports(self):
         hidden = {"size"} if self.model == "Keypoints" else set()
         for row in self.mice:
             if self.model != "Segmentation":
-                hidden.add(f"{row.prefix}.mask")
+                hidden.add(row.port("mask"))
             if self.model != "Keypoints":
-                hidden.update((f"{row.prefix}.keypoints_xy", f"{row.prefix}.keypoints_visible"))
+                hidden.update((row.port("keypoints_xy"), row.port("keypoints_visible")))
         return hidden
 
     def start(self):
@@ -149,7 +154,7 @@ class MouseLite(ImagePreview, ld.Node):
         self.settings = None
         self.touch()
         if self.image is not None and (
-            self.failed_session or self.sent.get("status") in STARTING or not self.wired("image")
+            self.failed_session or self.status in STARTING or not self.wired("image")
         ):
             # A new frame queued before the first flush takes precedence over the retained image.
             self.graph.queue(
@@ -178,7 +183,7 @@ class MouseLite(ImagePreview, ld.Node):
     def clear_bindings(self):
         self.visible_ids = ()
         for row in self.mice:
-            self.set_choices(f"{row.prefix}.track", (UNBOUND,), UNBOUND)
+            self.set_choices(row.port("track"), (UNBOUND,), UNBOUND)
 
     def track_choices(self):
         selected = {row.track for row in self.mice}
@@ -186,7 +191,7 @@ class MouseLite(ImagePreview, ld.Node):
             choices = [key for key in self.visible_ids if key == row.track or key not in selected]
             if row.track != UNBOUND and row.track not in choices:
                 choices.append(row.track)
-            self.set_choices(f"{row.prefix}.track", (UNBOUND, *choices))
+            self.set_choices(row.port("track"), (UNBOUND, *choices))
 
     def update(self, ports):
         size = "Nano" if self.model == "Keypoints" else self.size
@@ -195,7 +200,7 @@ class MouseLite(ImagePreview, ld.Node):
         limit = self.max_mice
         settings = model, tracker, limit, self.graph.sources(self, "image")
         if self.settings != settings:
-            if self.busy and self.sent.get("status") in STARTING:
+            if self.busy and self.status in STARTING:
                 self.stop_worker()
             self.epoch += 1
             self.pending = None
@@ -207,7 +212,7 @@ class MouseLite(ImagePreview, ld.Node):
             self.status = "Waiting for image"
             for row in self.mice:
                 self.send_mouse(row, {})
-        if "mice" in ports or any(port.endswith(".track") for port in ports):
+        if "mice" in ports or any(row.changed(ports, "track") for row in self.mice):
             self.track_choices()
 
         if "image" not in ports or self.failed_session or self.image is None or self.image.isNull():
@@ -231,7 +236,7 @@ class MouseLite(ImagePreview, ld.Node):
             limit=limit,
         )
         self.next_index += 1
-        if self.sent.get("status") == "Waiting for image":
+        if self.status == "Waiting for image":
             self.status = "Starting tracker"
         if self.busy:
             self.pending = frame
@@ -317,5 +322,5 @@ class MouseLite(ImagePreview, ld.Node):
         self.frame_index, self.time_s, self.skipped = frame.index, frame.time_s, frame.skipped
         self.out = frame.image
         self.annotated = annotated
-        if self.sent.get("status") != "Tracking":
+        if self.status != "Tracking":
             self.status = "Tracking"

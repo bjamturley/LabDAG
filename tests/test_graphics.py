@@ -5,10 +5,10 @@ from PyQt6.QtGui import QColor
 import labdag as ld
 from labdag.geometry import Box, Ellipse, Line, Point, Shape
 from labdag.graph import Graph
-from labdag.images import Image, ImageType, pixels
-from labdag.plugins.default import objects
+from labdag.media.images import Image, ImageType, pixels
+from labdag.media.video import ImageBuffer, Video, VideoType
+from labdag.plugins.default import media
 from labdag.plugins.default.functions import graphics
-from labdag.video import ImageBuffer, Video, VideoType
 
 
 def test_crop_clips_a_box_to_the_frame_and_clears_an_empty_crop():
@@ -90,7 +90,7 @@ def test_mask_and_overlay_switch_between_a_still_file_and_buffer_playback(app, t
     graph = Graph(failed=errors.append)
     mask, overlay, invert, buffer = (
         graph.add(cls)
-        for cls in (graphics.Mask, graphics.Overlay, graphics.Invert, objects.ImageBuffer)
+        for cls in (graphics.Mask, graphics.Overlay, graphics.Invert, media.ImageBuffer)
     )
     graph.connect(mask, "out", overlay, "value")
     graph.connect(overlay, "out", invert, "value")
@@ -99,7 +99,7 @@ def test_mask_and_overlay_switch_between_a_still_file_and_buffer_playback(app, t
     assert still.save(str(path))
     graph.set_file(mask, "value", str(path))
     assert all(graph.resolve(node, "out") == ImageType for node in (mask, overlay, invert))
-    image_sink = graph.add(objects.Image)
+    image_sink = graph.add(media.Image)
     graph.connect(invert, "out", image_sink, "value")
 
     mask.shape = Box((Point(4, 4), Point(24, 20)))
@@ -140,8 +140,8 @@ def test_dynamic_graphics_wire_carries_the_output_type_for_each_value():
 
     errors = []
     graph = Graph(failed=errors.append)
-    source, invert, sink = (graph.add(cls) for cls in (Source, graphics.Invert, objects.Image))
-    preview = graph.add(objects.Image)
+    source, invert, sink = (graph.add(cls) for cls in (Source, graphics.Invert, media.Image))
+    preview = graph.add(media.Image)
     graph.connect(source, "out", preview, "value")
     graph.connect(source, "out", invert, "value")
     graph.connect(invert, "out", sink, "value")

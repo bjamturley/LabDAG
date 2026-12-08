@@ -3,12 +3,12 @@
 import logging
 from collections import Counter
 
-from labdag.graph import In, Node, Text
+import labdag as ld
 
 SYSTEM_DEFAULT = "System default"
 
 
-class Device(In):
+class Device(ld.In):
     """Keep the saved device name when the device is offline."""
 
     def restore(self, value):
@@ -17,10 +17,10 @@ class Device(In):
         return value
 
 
-class CaptureSource(Node):
+class CaptureSource(ld.Node):
     """Resolve a saved device choice against the current capture devices."""
 
-    device = Device(Text, SYSTEM_DEFAULT, choices=(SYSTEM_DEFAULT,), sort_choices=False)
+    device = Device(ld.Text, SYSTEM_DEFAULT, choices=(SYSTEM_DEFAULT,), sort_choices=False)
 
     def __init__(self, graph):
         super().__init__(graph)

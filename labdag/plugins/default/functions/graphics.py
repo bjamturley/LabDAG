@@ -15,10 +15,10 @@ from PyQt6.QtGui import (
 )
 
 import labdag as ld
-from labdag import images
 from labdag.geometry import BoxType, GeometryInput, Line, Point, Shape, ShapeType
-from labdag.images import Image, ImageType
-from labdag.video import GraphicsNode, Video
+from labdag.media import images
+from labdag.media.images import Image, ImageType
+from labdag.media.video import GraphicsNode, Video
 
 SMOOTH = Qt.TransformationMode.SmoothTransformation
 
@@ -186,12 +186,12 @@ class Overlay(GraphicsNode):
     KIND = "labdag.overlay"
     shapes = ld.Stack(shape=ld.In(ShapeType), label=ld.In(ld.Text))
 
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.app = None
+
     def transform(self, image):
-        layers = [
-            (key, row.shape, row.label)
-            for key, row in zip(self.stacks["shapes"], self.shapes, strict=True)
-            if row.shape is not None
-        ]
+        layers = [(row.key, row.shape, row.label) for row in self.shapes if row.shape is not None]
         if not layers:
             return image
         if any(label for _, _, label in layers):

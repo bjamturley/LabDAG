@@ -2,8 +2,8 @@
 
 import json
 import logging
+import pathlib
 from functools import partial
-from pathlib import Path as FilePath
 
 from PyQt6.QtCore import (
     QEvent,
@@ -189,7 +189,7 @@ class Window(QWidget):
         """Takes a path as the file of the canvas, and lists it first among the recent files."""
         self.file = path
         self.library_chip = bool(path) and in_library(path)
-        self.setWindowTitle(f"{FilePath(path).name} - LabDAG" if path else "LabDAG")
+        self.setWindowTitle(f"{pathlib.Path(path).name} - LabDAG" if path else "LabDAG")
         if path:
             settings = QSettings()
             others = [old for old in settings.value("recent", [], list) if old != path]
@@ -239,7 +239,7 @@ class Window(QWidget):
             self.replace_scene(Scene(self.scene.plugins), None)
 
     def open(self):
-        folder = str(FilePath(self.file).parent) if self.file else ""
+        folder = str(pathlib.Path(self.file).parent) if self.file else ""
         path, _ = QFileDialog.getOpenFileName(self, "Open", folder, FILES)
         if path:
             self.load(path)
@@ -250,18 +250,18 @@ class Window(QWidget):
         if not self.leave():
             return
         try:
-            data = json.loads(FilePath(path).read_text(encoding="utf-8"))
-            replacement = Scene.from_data(self.scene.plugins, data, FilePath(path).parent)
+            data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+            replacement = Scene.from_data(self.scene.plugins, data, pathlib.Path(path).parent)
         except Exception as error:
             log.exception("%s failed to open", path)
-            self.scene.failed.emit(f"{FilePath(path).name} did not open: {error}")
+            self.scene.failed.emit(f"{pathlib.Path(path).name} did not open: {error}")
         else:
-            bundled = FilePath(path).resolve().is_relative_to(BUNDLED.resolve())
+            bundled = pathlib.Path(path).resolve().is_relative_to(BUNDLED.resolve())
             self.replace_scene(replacement, None if bundled else path)
 
     def save(self):
         if self.scene.level is not None:
-            self.view.keep(self.scene.level)
+            self.view.save_chip(self.scene.level)
         elif self.file:
             self.commit_fields()
             self.write(self.file)
@@ -291,16 +291,16 @@ class Window(QWidget):
     def write(self, path):
         self.scene.graph.flush(through_current=True)
         try:
-            data = self.scene.dump(folder=FilePath(path).parent)
+            data = self.scene.dump(folder=pathlib.Path(path).parent)
             if (
                 self.library_chip
                 and path == self.file
-                and (style := self.scene.chip_styles.get(FilePath(path).stem))
+                and (style := self.scene.chip_styles.get(pathlib.Path(path).stem))
             ):
                 data["appearance"] = style
             store(path, data)
         except Exception as error:
-            name = FilePath(path).name
+            name = pathlib.Path(path).name
             log.exception("%s failed to save", name)
             self.scene.failed.emit(f"{name} did not save: {error}")
             return False

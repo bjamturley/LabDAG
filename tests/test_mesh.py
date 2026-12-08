@@ -11,11 +11,12 @@ import labdag as ld
 from labdag import geometry as planar
 from labdag import mesh as spatial
 from labdag.graph import Graph
-from labdag.images import Image
+from labdag.media.images import Image
 from labdag.plugins.default import geometry as nodes
 from labdag.plugins.default.functions.geometry import Center, Distance, Project
 from labdag.plugins.default.functions.graphics import Mask
-from labdag.ui import Scene, Window
+from labdag.ui.scene import Scene
+from labdag.ui.window import Window
 
 
 def test_mesh_file_picker_reloads_the_file_and_keeps_it_after_a_failed_import(

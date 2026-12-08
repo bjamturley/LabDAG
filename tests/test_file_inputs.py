@@ -6,7 +6,7 @@ import pytest
 from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PyQt6.QtGui import QColor, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QImage
 from PyQt6.QtTest import QSignalSpy, QTest
-from PyQt6.QtWidgets import QFileDialog, QLineEdit, QToolButton
+from PyQt6.QtWidgets import QFileDialog, QLineEdit, QPushButton, QToolButton
 
 import labdag as ld
 from labdag.graph import Graph
@@ -14,11 +14,15 @@ from labdag.loader import load
 from labdag.plugins.default.functions.arrays import Iterator
 from labdag.plugins.default.functions.text import ParseJSON
 from labdag.plugins.default.geometry import Mesh
-from labdag.plugins.default.objects import Image, Record, Signal, Table, Video
+from labdag.plugins.default.media import Image, Video
+from labdag.plugins.default.objects import Record, Signal, Table
 from labdag.plugins.default.system import Directory
 from labdag.plugins.default.values import Path as PathNode
 from labdag.plugins.matlab import MATLABFunction
-from labdag.ui import Scene, View, Viewer, Window
+from labdag.ui.scene import Scene
+from labdag.ui.view import View
+from labdag.ui.widgets import Viewer
+from labdag.ui.window import Window
 
 Binary = ld.DataType(
     "Binary", load_file=lambda path: Path(path).read_bytes(), file_filter="Binary (*.bin)"
@@ -38,6 +42,34 @@ class BinarySink(ld.Node):
     def update(self, ports):
         if "value" in ports:
             self.received = self.value
+
+
+def test_custom_editor_accepts_files_and_local_edits(app, tmp_path, monkeypatch, isolated_types):
+    def factory(port, send):
+        button = QPushButton()
+        button.clicked.connect(lambda: send(b"edited"))
+        return button, lambda value: button.setText(value.decode() if value else "")
+
+    ld.ui.register_editor(Binary, factory)
+    scene = Scene({"objects": [BinarySink, BinarySource]})
+    scene.add(BinarySink, QPointF())
+    scene.add(BinarySource, QPointF(300, 0))
+    sink, source = scene.graph.nodes
+    field = scene.node_items[sink].fields[sink, "value"][0]
+    button = field.findChild(QPushButton)
+    path = tmp_path / "sample.bin"
+    path.write_bytes(b"file")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(path), ""))
+    field.findChild(QToolButton).click()
+    scene.refresh()
+    assert sink.value == b"file" and button.text() == "file"
+    button.click()
+    scene.graph.flush()
+    assert sink.value == b"edited" and not sink.files
+    scene.graph.connect(source, "out", sink, "value")
+    scene.rewire()
+    assert not field.isEnabled()
+    scene.graph.close()
 
 
 @pytest.mark.parametrize("snap", [False, True])

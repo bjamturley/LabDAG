@@ -8,11 +8,11 @@ from labdag.graph import Graph
 from labdag.plugins.default.functions import stats as nodes
 from labdag.plugins.default.objects import Array, List
 from labdag.tables import Table
-from labdag.ui import Window
+from labdag.ui.window import Window
 
 
-def run(kind, **inputs):
-    graph = Graph()
+def run(kind, *, failed=None, **inputs):
+    graph = Graph(failed=failed)
     node = graph.add(kind)
     for name, value in inputs.items():
         graph.send(node, name, value)
@@ -22,7 +22,7 @@ def run(kind, **inputs):
 
 
 def assert_test(node, result):
-    assert not node.graph.failing
+    assert not node.graph.failures()
     assert node.sent == pytest.approx({"statistic": result.statistic, "p_value": result.pvalue})
 
 
@@ -58,7 +58,7 @@ def test_percentiles_and_sd_recompute_on_the_same_wire():
     rank.score = 2
     graph.play()
     graph.flush()
-    assert not graph.failing
+    assert not graph.failures()
     assert percentile.sent["out"] == 2
     assert rank.sent["out"] == 62.5
     assert sd.sent["out"] == pytest.approx(np.sqrt(22 / 3))
@@ -167,7 +167,7 @@ def test_all_group_rows_contribute(kind, settings, result):
     assert_test(node, result)
     node.groups[-1].sample = None
     node.graph.flush()
-    assert not node.graph.failing
+    assert not node.graph.failures()
     assert node.sent == {"statistic": None, "p_value": None}
 
 
@@ -189,13 +189,15 @@ def test_all_group_rows_contribute(kind, settings, result):
     ],
 )
 def test_invalid_data_clears_the_result_and_reports_the_error(kind, inputs, error):
-    node = run(kind, **inputs)
-    assert error in node.graph.failing[node, "update"]
+    errors = []
+    node = run(kind, failed=errors.append, **inputs)
+    assert errors == [node.graph.failures()[node, "update"]] and error in errors[0]
     assert node.sent == dict.fromkeys(node.outputs)
 
 
 def test_paired_results_clear_on_error_and_recover_through_wires():
-    graph = Graph()
+    errors = []
+    graph = Graph(failed=errors.append)
     a, b, test = (graph.add(kind) for kind in (Array, List, nodes.PairedTTest))
     graph.connect(a, "out", test, "a")
     graph.connect(b, "out", test, "b")
@@ -206,14 +208,16 @@ def test_paired_results_clear_on_error_and_recover_through_wires():
     b.value = [3, 1]
     graph.flush()
     assert test.sent == {"statistic": None, "p_value": None}
-    assert "same length" in graph.failing[test, "update"]
+    failure = graph.failures()[test, "update"]
+    assert "same length" in failure
     b.value = C
     graph.flush()
     assert_test(test, stats.ttest_rel(A, C))
     graph.disconnect(b, "out", test, "b")
     graph.flush()
-    assert not graph.failing
+    assert not graph.failures()
     assert test.sent == {"statistic": None, "p_value": None}
+    assert errors == [failure] and errors[0].node is test
 
 
 def test_goodness_of_fit_waits_for_expected_counts_on_a_wire():

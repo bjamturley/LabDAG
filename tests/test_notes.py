@@ -7,9 +7,11 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QColorDialog, QFileDialog, QMenu
 
 import labdag as ld
-from labdag.ui import Chip, Scene, Window
 from labdag.ui import chips as library
+from labdag.ui.chips import Chip
 from labdag.ui.items import NOTE, SIZES, Note
+from labdag.ui.scene import Scene
+from labdag.ui.window import Window
 
 LEFT = Qt.MouseButton.LeftButton
 CTRL = Qt.KeyboardModifier.ControlModifier
@@ -240,11 +242,11 @@ def test_notes_copy_with_the_selection_and_stay_at_their_level(window):
     assert restored.dump() == scene.dump()
     assert [note.isVisible() for note in restored.notes] == [False, True, False]
 
-    scene.save(chip, "Pair")
+    scene.save_chip(chip, "Pair")
     stored = json.loads((library.CHIPS / "Pair.dag").read_text())
     assert [note["text"] for note in stored["notes"]] == ["Relays", "Inside"]
     assert all("chip" not in note for note in stored["notes"])
-    scene.fetch("Pair", QPointF(0, 300))
+    scene.insert_chip("Pair", QPointF(0, 300))
     fetched = scene.selectedItems()[0].node
     assert [note.look["text"] for note in scene.notes if note.level is fetched] == [
         "Relays",

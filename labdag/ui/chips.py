@@ -1,16 +1,18 @@
 """Chips, the files that configure them, and the folder that keeps those files."""
 
 import json
+import pathlib
 import re
 import shutil
-from pathlib import Path as FilePath
 from tempfile import TemporaryDirectory
 
 from PyQt6.QtCore import QIODevice, QSaveFile, QStandardPaths
 
-BUNDLED = FilePath(__file__).parents[1] / "chips"
+BUNDLED = pathlib.Path(__file__).parents[1] / "chips"
 CHIPS = (
-    FilePath(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation))
+    pathlib.Path(
+        QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)
+    )
     / "LabDAG"
     / "chips"
 )
@@ -29,16 +31,16 @@ class Chip:
 
 def in_library(path) -> bool:
     """Tells whether a file sits inside the folder of chip configurations."""
-    return FilePath(path).resolve().is_relative_to(CHIPS.resolve())
+    return pathlib.Path(path).resolve().is_relative_to(CHIPS.resolve())
 
 
-def configurations() -> dict[str, FilePath]:
+def configurations() -> dict[str, pathlib.Path]:
     """Finds the chip configurations, and gives the file of each by the name of its chip."""
     if not CHIPS.is_dir():
         CHIPS.parent.mkdir(parents=True, exist_ok=True)
         # Copy the examples before another editor can open the new library.
         with TemporaryDirectory(dir=CHIPS.parent) as staging:
-            library = FilePath(staging) / "chips"
+            library = pathlib.Path(staging) / "chips"
             library.mkdir()
             for example in BUNDLED.glob("*.dag"):
                 shutil.copyfile(example, library / example.name)

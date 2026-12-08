@@ -23,7 +23,7 @@ mouselite = ["mouselite==0.1.3", "rfdetr>=1.12.1", "torch", "torchvision"]
 labdag = "labdag.__main__:main"
 
 [dependency-groups]
-dev = ["pytest", "ruff"]
+dev = ["av", "pytest", "ruff"]
 
 # PyPI has no torch build for NVIDIA GPUs on Windows. This one also runs without such a GPU.
 [tool.uv.sources]
@@ -41,6 +41,10 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["labdag"]
+
+[tool.pytest.ini_options]
+# Qt Multimedia uses process-wide output handles during playback on Windows.
+addopts = "--capture=sys"
 
 [tool.ruff]
 line-length = 100

@@ -160,13 +160,16 @@ class Ponemah(ld.Node):
     )
     connected = ld.Out(ld.Bool)
     received = ld.Out(ld.Trigger)
-    stream = None
 
-    def update(self, ports=()):
-        """Connect on play and follow changes to the address."""
-        if self.stream is not None and self.stream.address == (self.host, self.port):
-            return
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.stream = None
+        self.address = None
+
+    def start(self):
+        """Acquire the shared stream for this address."""
         self.stop()
+        self.address = self.host, self.port
         try:
             address = self.host, port_number(self.port)
         except ValueError:
@@ -183,7 +186,9 @@ class Ponemah(ld.Node):
             if len(stream.nodes) == 1:
                 threading.Thread(target=stream.run, daemon=True).start()
 
-    start = update
+    def update(self, ports):
+        if self.address != (self.host, self.port):
+            self.graph.call(self.start)
 
     def stop(self):
         with STREAM_LOCK:

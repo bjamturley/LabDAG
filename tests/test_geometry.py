@@ -7,7 +7,8 @@ from PyQt6.QtTest import QTest
 
 from labdag import geometry as geo
 from labdag.graph import Graph
-from labdag.images import Image
+from labdag.media.images import Image
+from labdag.media.video import ImageBuffer
 from labdag.plugins.default import geometry
 from labdag.plugins.default.functions import Convert
 from labdag.plugins.default.functions.geometry import (
@@ -18,16 +19,28 @@ from labdag.plugins.default.functions.geometry import (
     Intersects,
     Shrink,
 )
-from labdag.plugins.default.objects import Image as ImageNode
-from labdag.plugins.default.objects import List, Video
+from labdag.plugins.default.media import Image as ImageNode
+from labdag.plugins.default.media import Video
+from labdag.plugins.default.objects import List
 from labdag.plugins.default.values import Number
 from labdag.plugins.mouselite import MouseLite
-from labdag.ui import Scene, Window
-from labdag.video import ImageBuffer
+from labdag.ui.scene import Scene
+from labdag.ui.window import Window
+from labdag.widgets import GeometryEditor
 
 
 def shape(kind, *coordinates):
     return kind(tuple(geo.Point(*p) for p in coordinates))
+
+
+def test_public_geometry_editor_displays_a_point_before_binding_a_scene(app):
+    graph = Graph()
+    point = graph.add(geometry.Point)
+    point.x, point.y = 3, 4
+    graph.flush()
+    editor = GeometryEditor(point)
+    assert editor.preview() == geo.Shape((geo.Point(3, 4),))
+    assert editor.grab().size() == editor.size()
 
 
 @pytest.mark.parametrize(

@@ -86,7 +86,7 @@ def test_frequency_filter_matches_one_pass_across_block_edges(mode, kind, edges)
         blocks.append(clip.samples)
     expected = signal.sosfilt(signal.butter(4, edges, kind, fs=64, output="sos"), stereo, axis=0)
     np.testing.assert_allclose(np.concatenate(blocks), expected, atol=1e-7)
-    assert not graph.failing
+    assert not graph.failures()
 
 
 def test_frequency_filter_resets_history_when_channel_names_change_order():
@@ -129,7 +129,7 @@ def test_frequency_filter_applies_controls_on_the_next_block_and_resets_on_resta
     node.signal = Signal(np.zeros((2, 2)), 8000)
     graph.flush()
     np.testing.assert_array_equal(node.sent["out"].samples, np.zeros((2, 2)))
-    assert not graph.failing
+    assert not graph.failures()
 
 
 def test_frequency_filter_reprocesses_a_selected_file_from_rest(tmp_path):
@@ -150,7 +150,7 @@ def test_frequency_filter_reprocesses_a_selected_file_from_rest(tmp_path):
     node.cutoff = 1000
     graph.flush()
     np.testing.assert_array_equal(node.sent["out"].samples, first)
-    assert not graph.failing
+    assert not graph.failures()
 
 
 @pytest.mark.parametrize(
@@ -201,7 +201,7 @@ def test_spectrum_reports_frequency_and_power_per_channel(frames):
     node.signal = np.empty((0, 2))
     graph.flush()
     assert node.sent["frequencies"].shape == (0,) and node.sent["power"].shape == (0, 2)
-    assert not graph.failing
+    assert not graph.failures()
 
 
 def test_peaks_reports_absolute_heights_and_indexes_within_each_block():
@@ -223,7 +223,7 @@ def test_peaks_reports_absolute_heights_and_indexes_within_each_block():
     node.signal = np.empty((0, 2))
     graph.flush()
     assert node.sent["indexes"].size == node.sent["heights"].size == 0
-    assert not graph.failing
+    assert not graph.failures()
 
 
 def test_level_measures_one_channel_and_handles_silence_and_empty_blocks():
@@ -238,7 +238,7 @@ def test_level_measures_one_channel_and_handles_silence_and_empty_blocks():
         node.signal = block
         graph.flush()
         assert node.sent == {"rms": 0, "peak": 0, "dbfs": -np.inf}
-    assert not graph.failing
+    assert not graph.failures()
 
 
 def test_signal_rejects_other_shapes_and_invalid_rates():

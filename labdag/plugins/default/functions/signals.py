@@ -20,14 +20,13 @@ class Gain(ld.Node):
     """Adds gain in decibels to every sample."""
 
     KIND = "labdag.gain"
-    signal = ld.In(SignalType)
+    signal = ld.In(SignalType, required=True)
     decibels = ld.In(ld.Number)
     out = ld.Out(SignalType, like="signal")
 
     def update(self, ports):
-        if self.signal is not None:
-            source = Signal.of(self.signal)
-            self.out = replace(source, samples=source.samples * 10 ** (self.decibels / 20))
+        source = Signal.of(self.signal)
+        self.out = replace(source, samples=source.samples * 10 ** (self.decibels / 20))
 
 
 class Mix(ld.Node):
@@ -63,14 +62,12 @@ class Resample(ld.Node):
     """
 
     KIND = "labdag.resample"
-    signal = ld.In(SignalType)
+    signal = ld.In(SignalType, required=True)
     input_rate = ld.In(ld.Number, SAMPLE_RATE)
     output_rate = ld.In(ld.Number, SAMPLE_RATE)
     out = ld.Out(SignalType, like="signal")
 
     def update(self, ports):
-        if self.signal is None:
-            return
         source = Signal.of(self.signal, self.input_rate)
         data = source.samples
         ratio = rate(self.output_rate) / source.sample_rate
@@ -103,6 +100,12 @@ class FrequencyFilter(ld.Node):
     cutoff = ld.In(ld.Number, 1000.0)
     high_cutoff = ld.In(ld.Number, 2000.0)
     out = ld.Out(SignalType, like="signal")
+
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.settings = None
+        self.sos = None
+        self.state = None
 
     def hidden_ports(self):
         return set() if self.mode in ("Band pass", "Notch") else {"high_cutoff"}
@@ -150,14 +153,16 @@ class Spectrum(ld.Node):
     """
 
     KIND = "labdag.spectrum"
-    signal = ld.In(SignalType)
+    signal = ld.In(SignalType, required=True)
     sample_rate = ld.In(ld.Number, SAMPLE_RATE)
     frequencies = ld.Out(ld.Array)
     power = ld.Out(ld.Array)
 
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.spectrum = None
+
     def update(self, ports):
-        if self.signal is None:
-            return
         source = Signal.of(self.signal, self.sample_rate)
         data = source.samples
         if len(data):
@@ -186,7 +191,7 @@ class Peaks(ld.Node):
     """
 
     KIND = "labdag.peaks"
-    signal = ld.In(SignalType)
+    signal = ld.In(SignalType, required=True)
     channel = ld.In(ld.Number, 0, low=0)
     prominence = ld.In(ld.Number, 0.0, low=0)
     distance = ld.In(ld.Number, 1, low=1)
@@ -194,8 +199,6 @@ class Peaks(ld.Node):
     heights = ld.Out(ld.Array)
 
     def update(self, ports):
-        if self.signal is None:
-            return
         data = np.abs(channel_samples(self.signal, self.channel))
         indexes, _ = scipy.signal.find_peaks(
             data, prominence=self.prominence, distance=self.distance
@@ -211,15 +214,13 @@ class Level(ld.Node):
     """
 
     KIND = "labdag.level"
-    signal = ld.In(SignalType)
+    signal = ld.In(SignalType, required=True)
     channel = ld.In(ld.Number, 0, low=0)
     rms = ld.Out(ld.Number)
     peak = ld.Out(ld.Number)
     dbfs = ld.Out(ld.Number)
 
     def update(self, ports):
-        if self.signal is None:
-            return
         data = channel_samples(self.signal, self.channel)
         rms = float(np.sqrt(np.mean(np.square(data, dtype=np.float64)))) if data.size else 0.0
         self.rms = rms

@@ -8,8 +8,9 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
 from labdag.loader import load
-from labdag.ui import Window, icon
 from labdag.ui.plugins import installed
+from labdag.ui.widgets import icon
+from labdag.ui.window import Window
 
 # The time between two collections of unreachable objects, in milliseconds.
 COLLECT = 2000

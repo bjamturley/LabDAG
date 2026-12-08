@@ -14,7 +14,7 @@ from labdag.graph import Graph
 from labdag.plugins.default.functions.arrays import Iterator
 from labdag.plugins.default.objects import List
 from labdag.tables import Table
-from labdag.ui import Scene
+from labdag.ui.scene import Scene
 
 mne = pytest.importorskip("mne")
 import labdag.plugins.mne as m  # noqa: E402
@@ -152,7 +152,7 @@ def test_first_read_obeys_pause_and_path_changes(graph, monkeypatch, action):
         assert reads == ["first.fif", "first.fif"] and node.sent["out"] is raw
     else:
         assert reads == ["first.fif"] and node.sent.get("out") is None
-    assert not graph.failing and not graph.blocked
+    assert not graph.failures() and not graph.blocked
 
 
 def test_plot_queue_releases_old_values_and_survives_scene_disposal(app, graph, monkeypatch):
@@ -204,7 +204,7 @@ def test_failed_plot_marks_its_node_until_a_new_plot_succeeds(app, graph, monkey
         graph.call(node.draw, view)
         wait_for(graph, lambda: not node.rendering)
         assert view.image is image
-        assert ((node, "draw") in graph.failing) == (count == 2)
+        assert ((node, "draw") in graph.failures()) == (count == 2)
     assert errors == ["Montage: missing positions"]
 
 

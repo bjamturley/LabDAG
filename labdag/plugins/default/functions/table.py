@@ -8,7 +8,7 @@ from labdag.tables import Name, Table, TablePreview, TableSelection, TableType
 from ..logic import TESTS, VALUE
 
 
-class Transpose(TablePreview, ld.Node):
+class Transpose(TablePreview):
     """Turn each row into a column named Row 1, Row 2, and so on, in source column order."""
 
     KIND = "labdag.transpose"

@@ -27,12 +27,10 @@ def function(
 
     class Function(ld.Node):
         KIND = kind_id
-        array = ld.In(accepts)
+        array = ld.In(accepts, required=True)
         out = ld.Out(kind, like="array" if kind == ld.Any else None)
 
         def update(self, ports):
-            if self.array is None:
-                return
             values = sequence(self.array)
             if numeric and isinstance(values, list):
                 values = np.asarray(values)
@@ -76,7 +74,9 @@ class Iterator(ld.Node):
     key = ld.Out(ld.Any)
     value = ld.Out(ld.Any)
 
-    index = 0
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.index = 0
 
     def hidden_ports(self):
         hidden = {"out"} if isinstance(self.items, dict) else {"key", "value"}
@@ -148,32 +148,30 @@ class Slice(ld.Node):
     """Sends `count` items from `first`. A negative `first` counts from the end."""
 
     KIND = "labdag.slice"
-    array = ld.In(SEQUENCE)
+    array = ld.In(SEQUENCE, required=True)
     first = ld.In(ld.Number)
     count = ld.In(ld.Number, 1.0)
     out = ld.Out(ld.Any, like="array")
 
     def update(self, ports):
-        if self.array is not None:
-            values = sequence(self.array)
-            first, _, _ = slice(int(self.first), None).indices(len(values))
-            self.out = values[first : first + max(int(self.count), 0)]
+        values = sequence(self.array)
+        first, _, _ = slice(int(self.first), None).indices(len(values))
+        self.out = values[first : first + max(int(self.count), 0)]
 
 
 class Pop(ld.Node):
     """Sends the last item and the remaining list or array."""
 
     KIND = "labdag.pop"
-    array = ld.In(COLLECTION)
+    array = ld.In(COLLECTION, required=True)
     item = ld.Out(ld.Any)
     rest = ld.Out(ld.Any, like="array")
 
     def update(self, ports):
-        if self.array is not None:
-            values = sequence(self.array)
-            if len(values):
-                self.item = values[-1]
-                self.rest = values[:-1]
+        values = sequence(self.array)
+        if len(values):
+            self.item = values[-1]
+            self.rest = values[:-1]
 
 
 class Join(ld.Node):

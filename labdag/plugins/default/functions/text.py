@@ -4,7 +4,7 @@ import json
 import re
 
 import labdag as ld
-from labdag.graph import read_json
+from labdag.types import read_json
 
 
 class Split(ld.Node):
@@ -14,13 +14,12 @@ class Split(ld.Node):
     """
 
     KIND = "labdag.split"
-    text = ld.In(ld.Text, None)
+    text = ld.In(ld.Text, None, required=True)
     separator = ld.In(ld.Text, ",")
     out = ld.Out(ld.List)
 
     def update(self, ports):
-        if self.text is not None:
-            self.out = self.text.split(self.separator or None)
+        self.out = self.text.split(self.separator or None)
 
 
 class Format(ld.Node):
@@ -49,18 +48,17 @@ class Match(ld.Node):
     """
 
     KIND = "labdag.match"
-    text = ld.In(ld.Text, None)
+    text = ld.In(ld.Text, None, required=True)
     pattern = ld.In(ld.Text, ".+")
     out = ld.Out(ld.Text)
     groups = ld.Out(ld.List)
     matched = ld.Out(ld.Bool)
 
     def update(self, ports):
-        if self.text is not None:
-            match = re.search(self.pattern, self.text)
-            self.out = match.group() if match else ""
-            self.groups = list(match.groups()) if match else []
-            self.matched = match is not None
+        match = re.search(self.pattern, self.text)
+        self.out = match.group() if match else ""
+        self.groups = list(match.groups()) if match else []
+        self.matched = match is not None
 
 
 class ParseJSON(ld.Node):

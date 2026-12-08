@@ -1,8 +1,8 @@
 """Call a local MATLAB function from a LabDAG graph."""
 
+import pathlib
 import threading
 from functools import partial
-from pathlib import Path
 from queue import SimpleQueue
 
 import numpy as np
@@ -54,7 +54,7 @@ def snapshot(value, position):
 def call_function(matlab, engine, path, args, count, stopped):
     engine.cd(str(path.parent), nargout=0)
     found = engine.which(path.stem)
-    if not found or Path(found).resolve() != path:
+    if not found or pathlib.Path(found).resolve() != path:
         raise ValueError(f"MATLAB resolved {path.stem} to {found!r}, expected {path}.")
 
     arguments = []
@@ -105,6 +105,12 @@ class MATLABFunction(ld.Node):
     busy = ld.Out(ld.Bool)
     done = ld.Out(ld.Trigger)
 
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.in_flight = False
+        self.requests = None
+        self.stopped = threading.Event()
+
     def start(self):
         self.requests = None
         self.stopped = threading.Event()
@@ -118,11 +124,11 @@ class MATLABFunction(ld.Node):
             return
         if self.in_flight:
             raise ValueError("MATLAB Function is busy.")
-        path = Path(self.file or "").resolve()
+        path = pathlib.Path(self.file or "").resolve()
         if path.suffix.lower() != ".m" or not path.is_file():
             raise ValueError(f"Select an existing .m function file. Received {self.file!r}.")
         args = tuple(snapshot(row.value, i) for i, row in enumerate(self.args, 1))
-        outputs = tuple(self.outputs[f"{row.prefix}.out"] for row in self.results)
+        outputs = tuple(self.outputs[row.port("out")] for row in self.results)
         if self.requests is None:
             self.requests = SimpleQueue()
             threading.Thread(

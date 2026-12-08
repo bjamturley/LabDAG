@@ -48,9 +48,14 @@ class Delay(ld.Node):
     duration = ld.In(ld.Number, 1.0)
     unit = ld.In(ld.Text, "seconds", choices=tuple(SECONDS))
 
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.changed = threading.Condition()
+        self.deadlines = []
+        self.thread = None
+
     def start(self):
         self.deadlines = []
-        self.changed = threading.Condition()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
@@ -63,9 +68,6 @@ class Delay(ld.Node):
         with self.changed:
             heapq.heappush(self.deadlines, time.monotonic() + seconds)
             self.changed.notify()
-
-    def fire(self):
-        self.out = True
 
     def run(self):
         deadlines = self.deadlines
@@ -81,7 +83,7 @@ class Delay(ld.Node):
                     self.changed.wait(min(remaining, threading.TIMEOUT_MAX))
                     continue
                 heapq.heappop(deadlines)
-            self.post(self.fire)
+            self.post(self.fire, "out")
 
     def stop(self):
         with self.changed:
@@ -91,12 +93,20 @@ class Delay(ld.Node):
 
 
 class Ticker:
-    """Calls `fire` once every `every` units of time while `enabled`."""
+    """Calls `on_tick` once every `every` units of time while `enabled`."""
+
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.changed = threading.Event()
+        self.stopped = threading.Event()
+        self.paced = None
+        self.thread = None
 
     def start(self):
         # The values of the inputs when the schedule last started.
         self.paced = dict(self.values)
-        self.changed, self.stopped = threading.Event(), threading.Event()
+        self.changed.clear()
+        self.stopped.clear()
         self.thread = threading.Thread(target=self.tick, daemon=True)
         self.thread.start()
 
@@ -123,7 +133,7 @@ class Ticker:
                 paced = self.paced
                 due = time.monotonic()
             elif self.enabled:
-                self.post(self.fire, active=lambda paced=paced: self.paced is paced)
+                self.post(self.on_tick, active=lambda paced=paced: self.paced is paced)
 
     def stop(self):
         self.stopped.set()
@@ -141,7 +151,7 @@ class Clock(Ticker, ld.Node):
     enabled = ld.In(ld.Bool, True)
     out = ld.Out(ld.Trigger)
 
-    def fire(self):
+    def on_tick(self):
         self.out = True
 
 
@@ -159,10 +169,13 @@ class Scheduler(ld.Node):
     previous = ld.Out(DatetimeType)
     out = ld.Out(ld.Trigger)
 
-    alarm = None
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.alarm = None
+        self.armed = {}
 
     def start(self):
-        self.armed = {}
+        self.armed.clear()
         self.touch()
 
     def update(self, ports):
@@ -171,7 +184,7 @@ class Scheduler(ld.Node):
             self.armed.clear()
             for entry in self.times:
                 if entry.datetime is not None:
-                    entry.datetime = None
+                    self.set_local(entry.port("datetime"), None)
             self.next = self.previous = None
             return
 
@@ -184,8 +197,8 @@ class Scheduler(ld.Node):
                 continue
             seconds = (moment - (local_now if moment.tzinfo is None else now)).total_seconds()
             # An armed row stays due until its signal gets a turn on the graph.
-            if seconds < 0 and self.armed.get(entry.prefix) != moment:
-                entry.datetime = None
+            if seconds < 0 and self.armed.get(entry.key) != moment:
+                self.set_local(entry.port("datetime"), None)
             else:
                 pending.append((seconds, entry))
         pending.sort(key=lambda item: item[0])
@@ -194,10 +207,10 @@ class Scheduler(ld.Node):
         if fired:
             _, entry = pending.pop(0)
             self.previous = entry.datetime
-            entry.datetime = None
-        self.armed = {entry.prefix: entry.datetime for _, entry in pending}
+            self.set_local(entry.port("datetime"), None)
+        self.armed = {entry.key: entry.datetime for _, entry in pending}
         upcoming = pending[0][1].datetime if pending else None
-        scheduled = self.sent.get("next")
+        scheduled = self.next
         if upcoming is not scheduled or fired or "next" not in self.sent:
             self.next = upcoming
         if fired:

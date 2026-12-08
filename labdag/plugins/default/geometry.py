@@ -3,11 +3,11 @@
 import labdag as ld
 from labdag import geometry as geo
 from labdag import mesh as spatial
-from labdag.geometry_editor import BoundsEditor, PointEditor, VertexEditor
+from labdag.geometry_editor import BoundsEditor, GeometryNode, PointEditor, VertexEditor
 from labdag.mesh_preview import MeshObject
 
 
-class Shape(geo.GeometryNode):
+class Shape(GeometryNode):
     """Accepts a shape or a list of points on value. A list sets the vertices in order.
 
     For local vertices, enter x, y or connect a Point in each row. Shape closes the last edge.
@@ -33,7 +33,7 @@ class Shape(geo.GeometryNode):
 def bounded(kind_id, shape):
     """Constructs a shape from opposite corners of its bounding box."""
 
-    class Bounded(geo.GeometryNode):
+    class Bounded(GeometryNode):
         KIND = kind_id
         editor_type = BoundsEditor
         value = geo.GeometryInput(shape.wire_type)
@@ -72,7 +72,7 @@ class Line(Shape):
     out = ld.Out(geo.LineType, like="value")
 
 
-class Point(geo.GeometryNode):
+class Point(GeometryNode):
     """Accepts a Point or constructs one from numeric x and y inputs."""
 
     KIND = "labdag.point"

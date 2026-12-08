@@ -4,10 +4,11 @@ from math import cos, pi, sin
 
 import numpy as np
 from PyQt6.QtCore import QLineF, QPointF, Qt
-from PyQt6.QtGui import QColor, QPainter, QPen
+from PyQt6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPen, QWheelEvent
 from PyQt6.QtWidgets import QWidget
 
 from labdag.geometry import GeometryObject
+from labdag.mesh import Mesh
 
 
 class MeshObject(GeometryObject):
@@ -15,12 +16,12 @@ class MeshObject(GeometryObject):
         return MeshPreview()
 
     def draw(self, figure):
-        value = self.sent.get("out") if self.graph.playing else self.current_value()
+        value = self.out if self.graph.playing else self.current_value()
         figure.set_mesh(getattr(value, "mesh", value))
 
 
 class MeshPreview(QWidget):
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.mesh = None
         self.yaw = pi / 6
@@ -32,18 +33,18 @@ class MeshPreview(QWidget):
         self.setToolTip("Drag to orbit · Scroll to zoom")
         self.setAccessibleDescription(self.toolTip())
 
-    def set_mesh(self, mesh):
+    def set_mesh(self, mesh: Mesh | None) -> None:
         if mesh is self.mesh:
             return
         self.mesh = mesh
         if mesh is not None and len(mesh.vertices):
             low, high = mesh.vertices.min(axis=0), mesh.vertices.max(axis=0)
             centered = mesh.vertices - (low / 2 + high / 2)
-            radius = np.hypot.reduce(centered, axis=1).max()
+            radius = np.hypot.reduce(centered, axis=1, keepdims=True).max()
             self.positions = centered / radius if radius else centered
         self.update()
 
-    def paintEvent(self, event):
+    def paintEvent(self, event: QPaintEvent) -> None:
         with QPainter(self) as painter:
             painter.fillRect(self.rect(), QColor("#20282b"))
             if self.mesh is None or not len(self.mesh.vertices):
@@ -63,14 +64,14 @@ class MeshPreview(QWidget):
             painter.drawLines([QLineF(points[a], points[b]) for a, b in self.mesh.edges])
             painter.drawPoints(points)
 
-    def mousePressEvent(self, event):
+    def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self.drag = event.position()
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
         else:
             super().mousePressEvent(event)
 
-    def mouseMoveEvent(self, event):
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
         if self.drag is not None:
             delta = event.position() - self.drag
             self.drag = event.position()
@@ -78,12 +79,12 @@ class MeshPreview(QWidget):
             self.pitch = max(-pi / 2, min(pi / 2, self.pitch + delta.y() * 0.01))
             self.update()
 
-    def mouseReleaseEvent(self, event):
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self.drag = None
             self.unsetCursor()
 
-    def wheelEvent(self, event):
+    def wheelEvent(self, event: QWheelEvent) -> None:
         steps = event.angleDelta().y() / 120 or event.pixelDelta().y() / 120
         self.zoom = max(0.1, min(10, self.zoom * 1.15 ** max(-20, min(20, steps))))
         self.update()

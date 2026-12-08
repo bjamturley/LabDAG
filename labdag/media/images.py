@@ -1,9 +1,13 @@
 """Image values, pixel access, and previews in the editor."""
 
+from __future__ import annotations
+
 import sys
+from typing import cast
 
 import numpy as np
-from PyQt6.QtCore import QRect, QRectF, Qt
+from PyQt6 import sip
+from PyQt6.QtCore import QPoint, QRect, QRectF, Qt
 from PyQt6.QtGui import (
     QColor,
     QColorSpace,
@@ -11,10 +15,11 @@ from PyQt6.QtGui import (
     QImage,
     QImageReader,
     QPainter,
+    QPaintEvent,
 )
 from PyQt6.QtWidgets import QApplication, QWidget
 
-from labdag.graph import VALUE_TYPES, DataType
+import labdag as ld
 
 
 def pixels(image, *, bgr=False):
@@ -36,7 +41,7 @@ def pixels(image, *, bgr=False):
 
 class Image(QImage):
     @classmethod
-    def read(cls, path):
+    def read(cls, path: str) -> Image:
         reader = QImageReader(path)
         reader.setAutoTransform(True)
         image = reader.read()
@@ -44,11 +49,11 @@ class Image(QImage):
             raise ValueError(reader.errorString())
         return cls(image)
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.width()} x {self.height()} pixels"
 
     @classmethod
-    def from_array(cls, data, *, bgr=False):
+    def from_array(cls, data: np.ndarray, *, bgr: bool = False) -> Image:
         """Copies grayscale, RGB, or RGBA pixels. Set bgr for three-channel BGR input."""
         if not isinstance(data, np.ndarray):
             raise ValueError("Image conversion requires an array.")
@@ -68,12 +73,14 @@ class Image(QImage):
             data = np.rint(np.clip(data, 0, 255)).astype(np.uint8)
         data = np.ascontiguousarray(data)
         height, width = data.shape[:2]
-        return cls(QImage(data.data, width, height, data.strides[0], encoding).copy())
+        # Qt accepts a contiguous byte buffer. Its Python stub specifies bytes.
+        buffer = cast(bytes, data.data)
+        return cls(QImage(buffer, width, height, data.strides[0], encoding).copy())
 
-    def __reduce__(self):
+    def __reduce__(self) -> tuple:
         if self.isNull():
             return type(self), ()
-        pixels = self.constBits().asstring(self.sizeInBytes())
+        pixels = cast(sip.voidptr, self.constBits()).asstring(self.sizeInBytes())
         layout = self.width(), self.height(), self.bytesPerLine(), self.format()
         text = {key: self.text(key) for key in self.textKeys()}
         return type(self).from_pixels, (
@@ -89,7 +96,18 @@ class Image(QImage):
         )
 
     @classmethod
-    def from_pixels(cls, pixels, layout, table, profile, dpm_x, dpm_y, ratio, offset, text):
+    def from_pixels(
+        cls,
+        pixels: bytes,
+        layout: tuple[int, int, int, QImage.Format],
+        table: list[int],
+        profile: bytes,
+        dpm_x: int,
+        dpm_y: int,
+        ratio: float,
+        offset: QPoint,
+        text: dict[str, str],
+    ) -> Image:
         image = cls(QImage(pixels, *layout).copy())
         if table:
             image.setColorTable(table)
@@ -105,23 +123,27 @@ class Image(QImage):
 
 
 class ImageView(QWidget):
-    image = None
-    image_key = None
+    def __init__(self) -> None:
+        super().__init__()
+        self.image: QImage | None = None
+        self.image_key: int | None = None
 
-    def set_image(self, image):
+    def set_image(self, image: QImage | None) -> None:
         self.image = image
         key = image.cacheKey() if image is not None else None
         if key != self.image_key:
             self.image_key = key
             self.update()
 
-    def image_rect(self):
+    def image_rect(self) -> QRect:
+        if self.image is None:
+            return QRect()
         size = self.image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
         target = QRect(self.rect().topLeft(), size)
         target.moveCenter(self.rect().center())
         return target
 
-    def paintEvent(self, event):
+    def paintEvent(self, event: QPaintEvent) -> None:
         painter = QPainter(self)
         painter.fillRect(self.rect(), Qt.GlobalColor.black)
         if self.image is not None:
@@ -137,14 +159,16 @@ def image_preview():
 
 IMAGE_PATTERNS = "*.png *.jpeg *.jpg *.bmp *.gif *.webp *.tif *.tiff"
 
-ImageType = DataType(
+ImageType: ld.DataType[Image] = ld.DataType(
     "Image",
     color="#db799e",
     load_file=Image.read,
     file_filter=f"Images ({IMAGE_PATTERNS});;All files (*)",
-    preview=image_preview,
 )
-VALUE_TYPES[QImage] = ImageType
+ld.register_python_type(QImage, ImageType)
+ld.register_converter(ld.Array, pixels, sources=(ImageType,))
+ld.register_converter(ld.Bool, bool, sources=(ImageType,))
+ld.register_converter(ImageType, Image.from_array, sources=(ld.Array,))
 
 
 def drawing_application():
@@ -174,8 +198,10 @@ def draw_label(painter, image, x, y, label, color, *, above=False):
 class ImagePreview:
     """Shows the latest image from a node's `out` port."""
 
-    def figure(self):
+    out: object
+
+    def figure(self) -> ImageView:
         return ImageView()
 
-    def draw(self, figure):
-        figure.set_image(self.sent.get("out"))
+    def draw(self, figure: object) -> None:
+        cast(ImageView, figure).set_image(cast(QImage | None, self.out))

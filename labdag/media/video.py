@@ -1,12 +1,12 @@
 """Buffered images, video playback, and frame processing."""
 
 import math
+import pathlib
 import threading
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import chain
 from operator import attrgetter
-from pathlib import Path
 from queue import Full, Queue
 
 from PyQt6.QtCore import (
@@ -21,8 +21,8 @@ from PyQt6.QtCore import (
 )
 from PyQt6.QtGui import QImage, QImageReader
 
-from labdag.graph import Any, Bool, DataType, In, Node, Out
-from labdag.images import IMAGE_PATTERNS, Image, ImagePreview, ImageType
+import labdag as ld
+from labdag.media.images import IMAGE_PATTERNS, Image, ImagePreview, ImageType, image_preview
 
 
 @dataclass(frozen=True, eq=False)
@@ -36,9 +36,10 @@ class ImageBuffer:
         return f"{len(self.frames)} frames at {self.fps:g} fps"
 
 
-ImageBufferType = ImageBuffer.wire_type = DataType(
-    "ImageBuffer", color="#ad7497", preview=lambda: frame_preview()
+ImageBufferType = ImageBuffer.wire_type = ld.register_type(
+    ld.DataType("ImageBuffer", color="#ad7497")
 )
+ld.register_converter(ld.List, lambda buffer: list(buffer.frames), sources=(ImageBufferType,))
 
 
 def check_frame_rate(fps):
@@ -153,13 +154,13 @@ class Mp4Recording:
 
 @dataclass(frozen=True)
 class Video:
-    path: Path | None
+    path: pathlib.Path | None
     image: Image | None = None
     position: float = 0.0
 
     @classmethod
     def read(cls, path):
-        source = Path(path).resolve(strict=True)
+        source = pathlib.Path(path).resolve(strict=True)
         with source.open("rb") as file:
             if not file.read(1):
                 raise ValueError("The video file is empty.")
@@ -172,7 +173,7 @@ class Video:
 
 def frame_preview():
     """Builds a view of the current frame of a video or the newest frame of an image buffer."""
-    view, show = ImageType.preview()
+    view, show = image_preview()
 
     def display(clip):
         if isinstance(clip, ImageBuffer):
@@ -184,15 +185,25 @@ def frame_preview():
 
 VIDEO_PATTERNS = "*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.mpeg *.mpg *.gif"
 
-VideoType = Video.wire_type = DataType(
-    "Video",
-    color="#9767a8",
-    takes=(ImageBufferType,),
-    casts={ImageType: attrgetter("image")},
-    load_file=Video.read,
-    file_filter=f"Video files ({VIDEO_PATTERNS});;All files (*)",
-    preview=frame_preview,
+VideoType = Video.wire_type = ld.register_type(
+    ld.DataType(
+        "Video",
+        color="#9767a8",
+        takes=(ImageBufferType,),
+        load_file=Video.read,
+        file_filter=f"Video files ({VIDEO_PATTERNS});;All files (*)",
+    )
 )
+ld.register_cast(VideoType, ImageType, attrgetter("image"))
+
+
+def current_image(clip: Video) -> Image:
+    if clip.image is None:
+        raise ValueError("Play the video to convert its current frame.")
+    return clip.image
+
+
+ld.register_converter(ImageType, current_image, sources=(VideoType,))
 
 
 def animated_image(reader):
@@ -216,32 +227,41 @@ def read_graphics(path):
 
 GraphicsType = replace(
     ImageType | VideoType,
-    load_file=read_graphics,
     file_filter=f"Images and videos ({IMAGE_PATTERNS} {VIDEO_PATTERNS});;All files (*)",
 )
 
 
-class GraphicsOutput(Out):
+class GraphicsInput(ld.In):
+    def read_file(self, node, path):
+        return read_graphics(path)
+
+
+class GraphicsOutput(ld.Out):
     def carried_type(self, source, value):
         if isinstance(value, QImage) or source == ImageType:
             return ImageType
         if isinstance(value, (Video, ImageBuffer)) or source in (VideoType, ImageBufferType):
             return VideoType
-        return Any
+        return ld.Any
 
 
-class GraphicsNode(ImagePreview, Node):
+class GraphicsNode(ImagePreview, ld.Node):
     """Transforms still images and the current frame of a video or image buffer."""
 
-    value = In(GraphicsType)
-    loop = In(Bool)
-    out = GraphicsOutput(Any, like="value")
-    player = None
-    timer = None
-    current_frame = None
-    # The newest frame of the player that waits for an update, with its position in seconds.
-    arrived = None
+    value = GraphicsInput(GraphicsType)
+    loop = ld.In(ld.Bool)
+    out = GraphicsOutput(ld.Any, like="value")
     transform = None
+
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.arrived = None
+        self.capture = None
+        self.current_frame = None
+        self.index = -1
+        self.player = None
+        self.source = None
+        self.timer = None
 
     def hidden_ports(self):
         clip = self.value
@@ -376,5 +396,5 @@ class GraphicsNode(ImagePreview, Node):
             self.source = self.capture = self.arrived = None
 
     def draw(self, figure):
-        clip = self.sent.get("out")
+        clip = self.out
         figure.set_image(clip.image if isinstance(clip, Video) else clip)

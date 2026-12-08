@@ -138,13 +138,13 @@ class Webhook(ld.Node):
     out = ld.Out(ld.Text)
     received = ld.Out(ld.Trigger)
 
-    server = None
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.server = None
+        self.settings = None
+        self.thread = None
 
     def start(self):
-        self.settings = None
-        self.touch()
-
-    def update(self, ports):
         settings = (self.host, self.port) if self.enabled else ()
         if self.settings != settings:
             self.stop()
@@ -170,7 +170,12 @@ class Webhook(ld.Node):
         else:
             self.server.route = route
 
+    def update(self, ports):
+        if ports & {"host", "port", "enabled", "path", "reply"}:
+            self.graph.call(self.start)
+
     def stop(self):
+        self.settings = None
         if self.server is not None:
             server, self.server = self.server, None
             server.shutdown()

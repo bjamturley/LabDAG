@@ -3,7 +3,7 @@ import pytest
 from PyQt6.QtGui import QImage
 
 from labdag.graph import Graph
-from labdag.images import Image, pixels
+from labdag.media.images import Image, pixels
 from labdag.plugins.default.functions import Convert
 from labdag.plugins.default.functions import graphics as tools
 

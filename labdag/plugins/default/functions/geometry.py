@@ -1,6 +1,5 @@
 """Functions on points and shapes."""
 
-from dataclasses import replace
 from math import isfinite
 
 import labdag as ld
@@ -14,11 +13,7 @@ from labdag.geometry import (
 )
 from labdag.mesh import CubeType, MeshType, Point3DType, SphereType
 
-POINT = replace(
-    PointType | Point3DType,
-    encode=lambda p: p.wire_type.encode(p),
-    decode=lambda data: (Point3DType if "z" in data else PointType).decode(data),
-)
+POINT = PointType | Point3DType
 
 
 class Distance(ld.Node):

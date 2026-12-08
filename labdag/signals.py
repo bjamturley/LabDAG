@@ -1,11 +1,14 @@
 """Signals: samples of one or more channels at a rate in hertz."""
 
+from __future__ import annotations
+
 import math
 from dataclasses import dataclass
+from typing import ClassVar
 
 import numpy as np
 
-from labdag.graph import Array, DataType
+import labdag as ld
 
 SAMPLE_RATE = 48000
 
@@ -23,11 +26,12 @@ class Signal:
     `channels` names each channel in order. A signal without names leaves it empty.
     """
 
+    wire_type: ClassVar[ld.DataType[Signal]]
     samples: np.ndarray
     sample_rate: float
     channels: tuple[str, ...] = ()
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         data = np.asarray(self.samples)
         if data.ndim not in (1, 2) or data.dtype.kind not in "fiu" or data.shape[1:] == (0,):
             raise ValueError(
@@ -40,11 +44,11 @@ class Signal:
             raise ValueError(f"{len(self.channels)} names label {self.width} channels.")
 
     @property
-    def width(self):
+    def width(self) -> int:
         """The number of channels."""
         return 1 if self.samples.ndim == 1 else self.samples.shape[1]
 
-    def __str__(self):
+    def __str__(self) -> str:
         names = f" ({', '.join(self.channels)})" if self.channels else ""
         return (
             f"{len(self.samples)} frames, {self.width} channel{'s' if self.width != 1 else ''}"
@@ -52,12 +56,12 @@ class Signal:
         )
 
     @classmethod
-    def of(cls, value, sample_rate=SAMPLE_RATE):
+    def of(cls, value: Signal | np.ndarray, sample_rate: float = SAMPLE_RATE) -> Signal:
         """Returns a signal as it is, or gives a rate to the samples of a plain array."""
-        return value if isinstance(value, cls) else cls(value, sample_rate)
+        return value if isinstance(value, Signal) else cls(value, sample_rate)
 
     @classmethod
-    def read(cls, path):
+    def read(cls, path: str) -> Signal:
         import soundfile as sf
 
         data, sample_rate = sf.read(path, dtype="float32")
@@ -65,11 +69,13 @@ class Signal:
 
 
 # An Array input on a Signal wire receives the samples.
-SignalType = Signal.wire_type = DataType(
-    "Signal",
-    color="#44a88d",
-    takes=(Array,),
-    casts={Array: lambda signal: signal.samples},
-    load_file=Signal.read,
-    file_filter="Audio files (*.wav *.flac *.ogg *.aif *.aiff *.mp3 *.au *.caf);;All files (*)",
+SignalType = Signal.wire_type = ld.register_type(
+    ld.DataType(
+        "Signal",
+        color="#44a88d",
+        takes=(ld.Array,),
+        load_file=Signal.read,
+        file_filter="Audio files (*.wav *.flac *.ogg *.aif *.aiff *.mp3 *.au *.caf);;All files (*)",
+    )
 )
+ld.register_cast(SignalType, ld.Array, lambda signal: signal.samples)

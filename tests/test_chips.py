@@ -19,10 +19,10 @@ from labdag.plugins.default.functions import Convert
 from labdag.plugins.default.functions.arrays import Length
 from labdag.plugins.default.functions.signals import Gain
 from labdag.plugins.default.objects import Array
-from labdag.ui import Chip, Scene, Window
 from labdag.ui import chips as library
-from labdag.ui.scene import LEAD
-from labdag.ui.window import SETTLE
+from labdag.ui.chips import Chip
+from labdag.ui.scene import LEAD, Scene
+from labdag.ui.window import SETTLE, Window
 
 
 class Feed(ld.Node):
@@ -65,7 +65,7 @@ def adder(scene):
 
 
 def chips(scene):
-    return [thing for thing in scene.looks if isinstance(thing, Chip)]
+    return [element for element in scene.styles if isinstance(element, Chip)]
 
 
 def test_create_chip_shows_for_selected_nodes_that_links_join(app):
@@ -99,7 +99,7 @@ def test_chip_shows_the_ports_without_a_link_and_those_linked_outside(app):
         "Sum b",
         "Sum",
     ]
-    assert [thing for thing, item in scene.node_items.items() if item.isVisible()] == [
+    assert [element for element, item in scene.node_items.items() if item.isVisible()] == [
         second,
         last,
         chip,
@@ -161,7 +161,7 @@ def test_chip_orders_exposed_rows_left_to_right_then_top_to_bottom(app):
     lower, upper, left = scene.graph.nodes
     for target in (lower, upper):
         scene.graph.connect(left, "out", target, "a")
-    chip = scene.pack([lower, upper, left], None)
+    chip = scene.create_chip([lower, upper, left], None)
     assert list(scene.node_items[chip].ports) == [
         (left, "value"),
         (upper, "b"),
@@ -245,7 +245,10 @@ def test_enter_shows_the_inside_of_a_chip_and_escape_leads_back(app):
     scene.node_items[chip].opener.click()
     QTest.qWait(20)
     assert scene.level is chip and view.saver.isVisible()
-    assert [thing for thing, item in scene.node_items.items() if item.isVisible()] == [first, total]
+    assert [element for element, item in scene.node_items.items() if item.isVisible()] == [
+        first,
+        total,
+    ]
     assert list(scene.wires) == [(first, "out", total, "a")]
     assert [wire.source.name for wire in scene.leads] == ["out"]
     assert view.pill.isVisible() and view.pill.text() == "Chip"
@@ -289,9 +292,9 @@ def test_pill_edits_only_the_current_chip_title(app):
     window.show()
     scene, pill = window.scene, window.view.pill
     *_, last, inner = adder(scene)
-    outer = scene.pack([inner, last], None)
-    scene.looks[outer]["title"] = "Outer"
-    scene.looks[inner].update(title="Inner", color="#235789")
+    outer = scene.create_chip([inner, last], None)
+    scene.styles[outer]["title"] = "Outer"
+    scene.styles[inner].update(title="Inner", color="#235789")
     scene.enter(outer)
     scene.enter(inner)
     assert pill.breadcrumb.isVisible() and pill.text() == "Outer / Inner"
@@ -342,8 +345,8 @@ def test_failed_figure_blames_its_node_and_the_chip_still_opens(app, monkeypatch
 def test_chip_in_a_chip_returns_from_a_file_a_delete_and_a_copy(app):
     scene = Scene(PLUGINS)
     first, second, total, last, inner = adder(scene)
-    for thing in (inner, last):
-        scene.node_items[thing].setSelected(True)
+    for element in (inner, last):
+        scene.node_items[element].setSelected(True)
     assert scene.joined()
     scene.chip()
     outer = scene.selectedItems()[0].node
@@ -392,7 +395,7 @@ def test_save_shortcut_updates_the_open_chip(app, tmp_path, monkeypatch, saved_c
     window.show()
     scene = window.scene
     first, _, _, _, chip = adder(scene)
-    scene.save(chip, "Adder")
+    scene.save_chip(chip, "Adder")
     canvas = tmp_path / "canvas.dag"
     if saved_canvas:
         window.write(str(canvas))
@@ -420,7 +423,7 @@ def test_save_names_the_open_chip_even_with_a_child_selected(app, monkeypatch):
     window = Window(PLUGINS)
     scene = window.scene
     *_, last, child = adder(scene)
-    parent = scene.pack([child, last], None)
+    parent = scene.create_chip([child, last], None)
     scene.enter(parent)
     scene.node_items[child].setSelected(True)
     monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Outer", True))
@@ -460,12 +463,12 @@ def test_chip_shelf_saves_and_loads_paths_relative_to_the_chip_file(app):
     record = scene.add(Record, QPointF())
     path = library.CHIPS / "samples.csv"
     scene.send(record, "path", str(path))
-    chip = scene.pack([record], None)
-    scene.save(chip, "Reader")
+    chip = scene.create_chip([record], None)
+    scene.save_chip(chip, "Reader")
     data = json.loads(library.chip_file("Reader").read_text())
     assert data["nodes"][0]["values"]["path"] == path.name
     reopened = Scene(plugins)
-    reopened.fetch("Reader", QPointF())
+    reopened.insert_chip("Reader", QPointF())
     assert reopened.graph.nodes[0].path == str(path)
 
 
@@ -491,9 +494,9 @@ def test_saving_a_nested_chip_leaves_its_library_parent_intact(app, tmp_path):
     window = Window(PLUGINS)
     scene = window.scene
     first, _, _, last, inner = adder(scene)
-    scene.save(inner, "Inner")
-    outer = scene.pack([inner, last], None)
-    scene.save(outer, "Outer")
+    scene.save_chip(inner, "Inner")
+    outer = scene.create_chip([inner, last], None)
+    scene.save_chip(outer, "Outer")
     canvas = tmp_path / "canvas.dag"
     window.write(str(canvas))
     path = library.CHIPS / "Outer.dag"
@@ -567,10 +570,10 @@ def test_chip_menu_edits_saved_appearance(app, monkeypatch):
     window = Window(PLUGINS)
     scene, view = window.scene, window.view
     *_, chip = adder(scene)
-    scene.save(chip, "Adder")
+    scene.save_chip(chip, "Adder")
     original = scene.dump()
     scene.enter(chip)
-    view.shelve(True)
+    view.refresh_chip_shelf(True)
 
     def click(label):
         buttons = view.shelf.findChildren(QToolButton)
@@ -624,7 +627,7 @@ def test_new_chip_library_keeps_edits_and_deletions_in_user_copies(tmp_path, mon
 def test_range_chip_tells_whether_a_number_is_in_range(app, tmp_path, monkeypatch):
     monkeypatch.setattr(library, "CHIPS", tmp_path / "new_user" / "chips")
     scene = Scene(load())
-    scene.fetch("Range", QPointF())
+    scene.insert_chip("Range", QPointF())
     (chip,) = chips(scene)
     item = scene.node_items[chip]
     assert item.title.text() == "Range" and chip.name == "Range"
@@ -654,11 +657,11 @@ def test_chip_save_requires_a_local_filename(app, tmp_path, monkeypatch):
     errors = []
     scene.failed.connect(errors.append)
     writes = []
-    monkeypatch.setattr("labdag.ui.scene.store", lambda path, data: writes.append(path))
+    monkeypatch.setattr("labdag.ui.chip_ops.store", lambda path, data: writes.append(path))
     for name in ("group/child", r"group\child", str(tmp_path / "absolute")):
-        scene.save(chip, name)
+        scene.save_chip(chip, name)
     assert len(errors) == 3 and not writes and chip.name is None
-    scene.save(chip, "Local name")
+    scene.save_chip(chip, "Local name")
     assert writes == [library.CHIPS / "Local name.dag"]
 
 
@@ -690,8 +693,8 @@ def test_failed_chip_import_restores_the_running_canvas(app, monkeypatch):
     path = library.CHIPS / "Broken.dag"
     library.store(path, data)
     with monkeypatch.context() as patch:
-        patch.setattr(Scene, "pack", fail)
-        scene.fetch("Broken", QPointF())
+        patch.setattr(Scene, "create_chip", fail)
+        scene.insert_chip("Broken", QPointF())
     assert "Unavailable chip" in failures[-1]
     assert calls == ["start", "stop"]
     for change, message in (
@@ -700,11 +703,11 @@ def test_failed_chip_import_restores_the_running_canvas(app, monkeypatch):
         ({"chips": [{"name": None, "position": [0, 0], "chip": -1}]}, "chip index"),
     ):
         library.store(path, data | change)
-        scene.fetch("Broken", QPointF())
+        scene.insert_chip("Broken", QPointF())
         assert message in failures[-1] and calls == ["start", "stop"]
     records[1]["position"] = [None, 10]
     library.store(path, data)
-    scene.fetch("Broken", QPointF())
+    scene.insert_chip("Broken", QPointF())
     assert "coordinates" in failures[-1] and calls == ["start", "stop"]
     assert scene.graph.playing and scene.graph.nodes == [original]
     assert scene.dump() == before and scene.selected_nodes() == [original]

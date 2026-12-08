@@ -6,7 +6,7 @@ from PyQt6.QtCore import QPointF
 
 from labdag.graph import Graph
 from labdag.plugins.default.system.console import SHELLS, Console
-from labdag.ui import Scene
+from labdag.ui.scene import Scene
 
 
 @pytest.fixture

@@ -10,13 +10,13 @@ from PyQt6.QtCore import QPointF
 
 from labdag.geometry import Box, Point, Shape
 from labdag.graph import Graph
-from labdag.images import Image, pixels
+from labdag.media.images import Image, pixels
+from labdag.media.video import Video
 from labdag.plugins import mouselite
 from labdag.plugins.default.functions.graphics import Mask, Overlay
-from labdag.plugins.default.objects import Video as VideoNode
+from labdag.plugins.default.media import Video as VideoNode
 from labdag.plugins.mouselite import _worker
-from labdag.ui import Scene
-from labdag.video import Video
+from labdag.ui.scene import Scene
 
 
 def wait_for(graph, condition, seconds=5):

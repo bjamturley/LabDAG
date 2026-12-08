@@ -51,11 +51,10 @@ from PyQt6.QtWidgets import (
 )
 
 import labdag as ld
-from labdag.images import ImageView
+from labdag.media.images import ImageView
 from labdag.plugins.basler import BaslerCamera
 from labdag.plugins.default import figures
 from labdag.plugins.default.events import Button, Delay, Scheduler
-from labdag.plugins.default.figures import Chart
 from labdag.plugins.default.functions import Convert, Operation, Python, Round
 from labdag.plugins.default.functions.arrays import Get, Iterator
 from labdag.plugins.default.functions.geometry import Grow, Shrink
@@ -63,16 +62,8 @@ from labdag.plugins.default.functions.graphics import Invert, Overlay, Resize
 from labdag.plugins.default.functions.signals import Gain
 from labdag.plugins.default.functions.table import Filter, Sort
 from labdag.plugins.default.geometry import Box, Ellipse, Line, Point, Shape
-from labdag.plugins.default.objects import (
-    Array,
-    Bundle,
-    Image,
-    ImageBuffer,
-    List,
-    Record,
-    Table,
-    Video,
-)
+from labdag.plugins.default.media import Image, ImageBuffer, Video
+from labdag.plugins.default.objects import Array, Bundle, List, Record, Table
 from labdag.plugins.default.outputs import Email, Notification, SaveVideo, Speakers
 from labdag.plugins.default.system import Date, Datetime, Time
 from labdag.plugins.default.system.camera import Camera
@@ -81,13 +72,15 @@ from labdag.plugins.default.values import Bool, Textfield
 from labdag.plugins.mouselite import MouseLite
 from labdag.preview import RecordView, form
 from labdag.signals import SAMPLE_RATE, SignalType
-from labdag.ui import Chip, Scene, Viewer, Window
+from labdag.ui import chart as chart_module
 from labdag.ui import chips as library
+from labdag.ui.chips import Chip
 from labdag.ui.items import NodeItem, Panel, Port
-from labdag.ui.scene import DIM
+from labdag.ui.scene import DIM, Scene
 from labdag.ui.view import ZOOM
-from labdag.ui.widgets import SLIDER
-from labdag.ui.window import SETTLE
+from labdag.ui.widgets import SLIDER, Viewer
+from labdag.ui.window import SETTLE, Window
+from labdag.widgets import Chart
 from labdag.wires import SPACING, Wire
 
 
@@ -183,7 +176,7 @@ def test_operation_keeps_two_rows_and_waits_for_a_cleared_operand(app):
     node.numbers[0].value = 19.0
     scene.graph.flush()
     assert node.numbers[1].value is None and node.sent["out"] == 3.0
-    assert not scene.graph.failing
+    assert not scene.graph.failures()
 
 
 @pytest.mark.parametrize(
@@ -239,7 +232,7 @@ def test_empty_scheduler_picker_on_a_chip(app, monkeypatch):
         scene.add(node_type, QPointF())
     scheduler, button, source = scene.graph.nodes
     scene.graph.connect(button, "out", scheduler, "clear")
-    chip = scene.pack([scheduler, button], None)
+    chip = scene.create_chip([scheduler, button], None)
     fields = scene.node_items[chip].fields
     port = "times.0.datetime"
     picker = fields[scheduler, port][0].findChild(QToolButton)
@@ -302,7 +295,7 @@ def test_iterator_trigger_visibility_follows_its_wire_on_nodes_and_chips(app):
         assert scene.node_items[iterator].starter is not None
         link = button, "out", *trigger
         scene.graph.connect(*link)
-        chip = scene.pack([mode, iterator], None)
+        chip = scene.create_chip([mode, iterator], None)
         assert trigger in scene.node_items[chip].ports and link in scene.wires
         mode.value = False
         scene.graph.flush()
@@ -393,13 +386,13 @@ def test_plugin_can_hide_stack_fields_and_outputs_on_a_minimized_node(app):
     scene.add(Channels, QPointF())
     (node,) = scene.graph.nodes
     row = node.rows[0]
-    value, label, out = ((node, f"{row.prefix}.{name}") for name in ("value", "label", "out"))
+    value, label, out = ((node, row.port(name)) for name in ("value", "label", "out"))
     assert value not in scene.node_items[node].fields and out not in scene.node_items[node].ports
     node.details = True
     scene.graph.flush()
     scene.refresh()
     assert label in scene.node_items[node].fields and out in scene.node_items[node].ports
-    scene.looks[node]["minimized"] = True
+    scene.styles[node]["minimized"] = True
     scene.rebuild(node)
     node.details = False
     scene.graph.flush()
@@ -429,7 +422,7 @@ def test_find_shortcut_adds_a_plugin_at_the_center_of_the_open_chip(app):
     scene = window.scene
     scene.add(Number, QPointF())
     (node,) = scene.graph.nodes
-    chip = scene.pack([node], None)
+    chip = scene.create_chip([node], None)
     scene.enter(chip)
     window.resize(900, 600)
     window.show()
@@ -564,14 +557,15 @@ def test_failed_save_as_keeps_the_previous_path(app, tmp_path, monkeypatch):
 @pytest.mark.parametrize(("bars", "dots"), [(False, False), (True, False), (False, True)])
 def test_plot_uses_only_finite_coordinates(app, monkeypatch, bars, dots):
     chart = Chart(bars, dots)
+    assert chart.y() == chart.pos().y()
     limits, errors = [], []
-    ticks = figures.ticks
+    ticks = chart_module.ticks
 
     def axis_ticks(low, high):
         limits.append((low, high))
         return ticks(low, high)
 
-    monkeypatch.setattr(figures, "ticks", axis_ticks)
+    monkeypatch.setattr(chart_module, "ticks", axis_ticks)
     monkeypatch.setattr(sys, "excepthook", lambda *error: errors.append(error))
     chart.plot([("", [0, 1, np.inf, 3])], np.array([2, np.nan, -20, 4]))
     chart.grab()
@@ -619,7 +613,7 @@ def test_python_input_labels_follow_row_order(app):
     scene.graph.flush()
     assert node.sent["out"] == 3
     for entry, name in [(first, "b"), (second, "a")]:
-        row = scene.node_items[node].anchors[node, f"{entry.prefix}.value"]
+        row = scene.node_items[node].anchors[node, entry.port("value")]
         assert name in [label.text() for label in row.findChildren(QLabel)]
 
 
@@ -636,8 +630,7 @@ def test_table_history_follows_columns_through_move_remove_and_add(app):
     scene.move(table, "columns", 1, 0)
     app.processEvents()
     model = scene.node_items[table].figure.model()
-    role = Qt.ItemDataRole.DisplayRole
-    assert model.headerData(0, Qt.Orientation.Horizontal, role) == "heart rate"
+    assert model.headerData(0, Qt.Orientation.Horizontal) == "heart rate"
     assert [model.index(0, col).data() for col in (0, 1)] == ["415", "97"]
     scene.pop(table, "columns", 1)
     scene.push(table, "columns")
@@ -864,6 +857,7 @@ def test_convert_dropdown_tracks_links_before_play_and_values_during_play(app):
 
 def test_image_preview_repaints_after_pixel_changes_and_clears(app, monkeypatch):
     view = ImageView()
+    assert view.image_rect().isEmpty()
     update = Mock()
     monkeypatch.setattr(view, "update", update)
     image = QImage(3, 2, QImage.Format.Format_RGB32)
@@ -1152,7 +1146,7 @@ def test_microphone_shows_live_sound_and_audio_plays_every_block_in_order(app, m
     buffer.fill(0)
     scene.graph.flush()
     scene.refresh()
-    np.testing.assert_array_equal(scene.node_items[mic].figure.y, [0.75] * 4)
+    np.testing.assert_array_equal(scene.node_items[mic].figure.samples, [0.75] * 4)
     played = np.empty((10, 1), np.float32)
     playback["callback"](played, len(played), None, None)
     np.testing.assert_array_equal(played[:, 0], [0.25] * 4 + [0.75] * 4 + [0, 0])
@@ -1484,13 +1478,13 @@ def test_figure_draw_error_preserves_the_scene_and_recovers(app):
     plot.series[0].y = np.array(["low", "high"])
     scene.graph.flush()
     scene.refresh()
-    assert {(plot, "update"), (plot, "draw")} <= scene.graph.failing.keys()
+    assert {(plot, "update"), (plot, "draw")} <= scene.graph.failures().keys()
     scene.place(plot, QPointF())
     assert len(errors) == 2
     plot.series[0].y = np.array([1.0, 2.0])
     scene.graph.flush()
     scene.refresh()
-    assert not scene.graph.failing
+    assert not scene.graph.failures()
     np.testing.assert_array_equal(scene.node_items[plot].figure.args[1][0].values, plot.series[0].y)
     scene.graph.pause()
     scene.deleteLater()
@@ -1561,7 +1555,7 @@ def test_node_keeps_its_look_and_snaps_to_the_grid(app):
     title.edit()
     title.setText("Levels")
     title.finish()
-    scene.looks[meter]["color"] = "#2e7d32"
+    scene.styles[meter]["color"] = "#2e7d32"
     QTest.qWait(20)
     assert scene.node_items[meter].title.text() == "Levels"
     saved = scene.dump()
@@ -1585,7 +1579,7 @@ def test_copy_and_paste_add_the_selected_nodes_with_their_links(app):
     first, meter, other = scene.graph.nodes
     first.value = 7.0
     scene.graph.flush()
-    scene.looks[meter]["title"] = "Levels"
+    scene.styles[meter]["title"] = "Levels"
     for node in (first, meter):
         scene.node_items[node].setSelected(True)
     scene.copy()
@@ -1597,7 +1591,7 @@ def test_copy_and_paste_add_the_selected_nodes_with_their_links(app):
     ) == 2
     assert scene.node_items[copies[1]].pos() == QPointF(350, 50)
     assert (
-        scene.looks[copies[1]] == {"title": "Levels"} and not scene.node_items[other].isSelected()
+        scene.styles[copies[1]] == {"title": "Levels"} and not scene.node_items[other].isSelected()
     )
     scene.pop(meter, "levels", 0)
     QTest.qWait(20)
@@ -1770,11 +1764,11 @@ def test_disconnecting_a_refused_wire_refreshes_the_outline(app):
     scene.graph.flush()
     scene.refresh()
     scene.refresher.stop()
-    assert sink in scene.troubled
+    assert sink in scene.failed_items
     scene.graph.disconnect(source, "out", sink, "value")
     assert scene.refresher.isActive()
     QTest.qWait(80)
-    assert sink not in scene.troubled
+    assert sink not in scene.failed_items
 
 
 def test_dash_step_paints_the_wires_and_leaves_the_nodes(app, monkeypatch):
@@ -2077,7 +2071,7 @@ def test_ties_follow_wires_through_chips_rewire_and_undo(app):
         scene.tie_wires({link: wire.crossing(stroke) for link, wire in scene.wires.items()})
     later, earlier = scene.ties
     assert set(later.links.values()) == {1} and set(earlier.links.values()) == {0}
-    chip = scene.pack(scene.graph.nodes, None)
+    chip = scene.create_chip(scene.graph.nodes, None)
     assert all(tie.level is chip and not tie.isVisible() for tie in scene.ties)
     scene.enter(chip)
     assert all(tie.isVisible() for tie in scene.ties)
@@ -2207,20 +2201,20 @@ def test_undo_takes_back_a_move_a_look_and_a_chip(app):
     for node in (first, second):
         scene.node_items[node].setSelected(True)
     scene.chip()
-    (chip,) = (thing for thing in scene.looks if isinstance(thing, Chip))
+    (chip,) = (element for element in scene.styles if isinstance(element, Chip))
     assert scene.chips == {first: chip, second: chip}
     scene.undo()
     assert not scene.chips and chip not in scene.node_items
     assert all(scene.node_items[node].isVisible() for node in (first, second))
     assert len(scene.wires) == 1
     scene.undo()
-    assert scene.looks[first] == {} and not scene.node_items[first].flipper.isChecked()
+    assert scene.styles[first] == {} and not scene.node_items[first].flipper.isChecked()
     scene.undo()
     assert scene.node_items[first].pos() == QPointF(0, 0)
     for _ in range(3):
         scene.redo()
     assert scene.chips == {first: chip, second: chip} and scene.node_items[chip].isVisible()
-    assert scene.looks[first] == {"flipped": True}
+    assert scene.styles[first] == {"flipped": True}
     assert scene.position(first) == QPointF(-100, 50)
     window.close()
 
@@ -2276,7 +2270,7 @@ def test_minimized_node_shows_its_header_and_one_point_for_its_wires(app):
     item.folder.click()
     QTest.qWait(20)
     item = scene.node_items[meter]
-    assert scene.looks[meter] == {"minimized": True} and item.boundingRect().height() < height / 2
+    assert scene.styles[meter] == {"minimized": True} and item.boundingRect().height() < height / 2
     assert item.ports.keys() == handles and not item.fields and item.figure is None
     assert not any(port.isVisible() for port in item.ports.values()) and list(item.stubs) == [False]
     assert all(port.pos() == item.stubs[False].pos() for port in item.ports.values())
@@ -2364,12 +2358,12 @@ def test_failing_node_shows_its_title_in_the_message_and_the_box_keeps_a_history
     scene.graph.flush()
     scene.refresh()
     message = window.view.message
-    assert message.text.text().startswith("Dose per mouse: ") and node in scene.troubled
+    assert message.text.text().startswith("Dose per mouse: ") and node in scene.failed_items
     scene.report("The link closes a loop.")
     scene.send(node, "value", 2.0)
     scene.graph.flush()
     scene.refresh()
-    assert node not in scene.troubled and node.sent["out"] == 0.5
+    assert node not in scene.failed_items and node.sent["out"] == 0.5
     message.list_history()
     earlier = [action.text().partition("  ")[2] for action in message.earlier.actions()]
     assert earlier[0] == "The link closes a loop." and earlier[1].startswith("Dose per mouse: ")
@@ -2423,7 +2417,7 @@ def test_inspector_shows_the_latest_value_of_a_port_and_follows_it(app):
     scene.inspect(array, "out", window.mapToGlobal(window.rect().center()))
     inspector = scene.inspector
     assert inspector.isVisible() and inspector.caption.text() == "Array: [4]"
-    assert isinstance(inspector.body, Chart) and list(inspector.body.y) == [4.0]
+    assert isinstance(inspector.body, Chart) and list(inspector.body.samples) == [4.0]
     inspector.display = Mock(wraps=inspector.display)
     scene.refresh()
     scene.refresh()
@@ -2432,7 +2426,8 @@ def test_inspector_shows_the_latest_value_of_a_port_and_follows_it(app):
     scene.graph.flush()
     scene.refresh()
     inspector.display.assert_called_once()
-    assert inspector.caption.text() == "Array: [4, 6]" and list(inspector.body.y) == [4.0, 6.0]
+    assert inspector.caption.text() == "Array: [4, 6]"
+    assert list(inspector.body.samples) == [4.0, 6.0]
     scene.inspect(flag, "out", window.mapToGlobal(window.rect().center()))
     assert inspector.caption.text() == "Bool: FALSE" and inspector.body is None
     inspector.hide()
@@ -2464,7 +2459,7 @@ def test_inspector_follows_the_type_of_an_any_output_and_the_dtype_of_arrays(app
         source.out = value
         scene.graph.flush()
         scene.refresh()
-        assert isinstance(inspector.body, widget) and not scene.graph.failing
+        assert isinstance(inspector.body, widget) and not scene.graph.failures()
         if widget is QListView:
             model = inspector.body.model()
             assert model.data(model.index(0), Qt.ItemDataRole.DisplayRole) == str(value[0])
@@ -2653,6 +2648,27 @@ def test_inputs_show_the_editor_of_their_options(app):
     assert knobs.level == 0.5
     with pytest.raises(ValueError, match="slider"):
         ld.In(ld.Number, slider=True)
+
+
+def test_outputs_show_the_editor_of_their_type(app):
+    class Lamp(ld.Node):
+        lit = ld.Out(ld.Bool)
+        ink = ld.Out(ld.Color)
+
+        def update(self, ports):
+            self.lit, self.ink = True, "#336699"
+
+    scene = Scene({"probe": [Lamp]})
+    lamp = scene.add(Lamp, QPointF())
+    scene.graph.play()
+    scene.graph.flush()
+    scene.refresh()
+    lit, ink = (scene.node_items[lamp].fields[lamp, name][0] for name in ("lit", "ink"))
+    buttons = {button.text(): button for button in lit.findChildren(QPushButton)}
+    assert buttons["TRUE"].isChecked() and not buttons["FALSE"].isChecked()
+    assert ink.findChild(QToolButton) and ink.findChild(QLineEdit).text() == "#336699"
+    assert not lit.isEnabled() and not ink.isEnabled()
+    scene.graph.close()
 
 
 def test_dropped_file_goes_to_the_node_whose_test_takes_it(app, tmp_path):

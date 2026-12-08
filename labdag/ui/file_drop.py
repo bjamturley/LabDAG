@@ -1,0 +1,122 @@
+"""Match local files to input ports and preview drops on the canvas."""
+
+import pathlib
+from itertools import chain
+
+from PyQt6.QtCore import (
+    QMimeDatabase,
+    QPointF,
+    Qt,
+)
+
+import labdag as ld
+from labdag.ui.canvas_style import GRID
+from labdag.ui.items import NodeItem
+
+
+class FileDrop:
+    def configure_file_drops(self, plugins):
+        # The node and the input that take a dropped file, by its suffix or its media category,
+        # or by the file that a folder holds. A test of the path comes before those.
+        self.file_nodes = {}
+        self.folder_nodes = {}
+        self.file_tests = []
+        for cls in chain.from_iterable(plugins.values()):
+            for name, port in cls.ports.items():
+                if isinstance(port, ld.In) and port.drop_files:
+                    folders = isinstance(port, ld.FileInput) and port.directory
+                    targets = self.folder_nodes if folders else self.file_nodes
+                    for match in port.drop_files:
+                        if callable(match):
+                            self.file_tests.append((match, (cls, name)))
+                        else:
+                            targets[match] = cls, name
+        self.file_previews = []
+
+    def file_node(self, path):
+        """Match a folder by its contents or a file by a test, its suffix, or its media type."""
+        if path.is_dir():
+            return next(
+                (node for marker, node in self.folder_nodes.items() if (path / marker).is_file()),
+                None,
+            )
+        for test, node in self.file_tests:
+            if test(path):
+                return node
+        suffixes = path.suffixes
+        for index in range(len(suffixes)):
+            if match := self.file_nodes.get("".join(suffixes[index:]).lower()):
+                return match
+        mime = QMimeDatabase().mimeTypeForFile(str(path), QMimeDatabase.MatchMode.MatchExtension)
+        category = mime.name().partition("/")[0]
+        return self.file_nodes.get(category, self.file_nodes.get("*"))
+
+    def clear_file_previews(self):
+        for item in self.file_previews:
+            self.removeItem(item)
+        self.file_previews.clear()
+
+    def move_file_previews(self, event):
+        position = event.scenePos() - self.file_previews[0].header.center()
+        for item in self.file_previews:
+            item.setPos(position)
+            position = item.pos() + QPointF(0, item.boundingRect().height() + GRID)
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+
+    def dragEnterEvent(self, event):
+        self.clear_file_previews()
+        if not event.mimeData().hasUrls():
+            super().dragEnterEvent(event)
+            return
+        event.ignore()
+        if not event.possibleActions() & Qt.DropAction.CopyAction:
+            return
+        for url in event.mimeData().urls():
+            if not url.isLocalFile():
+                continue
+            path = pathlib.Path(url.toLocalFile())
+            if not (path.is_file() or path.is_dir()) or not (target := self.file_node(path)):
+                continue
+            cls, port = target
+            node = self.graph.create_for_file(cls, port, str(path))
+            item = NodeItem(node, self, {})
+            self.update_ports(item)
+            item.setOpacity(0.7)
+            item.setZValue(2)
+            self.addItem(item)
+            self.file_previews.append(item)
+        if self.file_previews:
+            self.move_file_previews(event)
+
+    def dragMoveEvent(self, event):
+        if self.file_previews:
+            self.move_file_previews(event)
+        else:
+            super().dragMoveEvent(event)
+
+    def dragLeaveEvent(self, event):
+        if self.file_previews:
+            self.clear_file_previews()
+            event.accept()
+        else:
+            super().dragLeaveEvent(event)
+
+    def dropEvent(self, event):
+        if not self.file_previews:
+            super().dropEvent(event)
+            return
+        self.move_file_previews(event)
+        items, self.file_previews = self.file_previews, []
+        self.clearSelection()
+        with self.edit():
+            self.graph.attach([item.node for item in items])
+            for item in items:
+                self.hold(item.node)
+                self.styles[item.node] = item.look
+                self.node_items[item.node] = item
+                item.setOpacity(1)
+                item.setSelected(True)
+                self.front(item)
+        self.rewire()
+        self.edited.emit()

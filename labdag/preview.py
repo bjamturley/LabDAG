@@ -1,16 +1,13 @@
 """Value formatting, the record view, and figure sizes for node previews."""
 
+from typing import cast
+
 import numpy as np
 from PyQt6.QtCore import QSize
 from PyQt6.QtWidgets import QHeaderView, QTreeWidget, QTreeWidgetItem
 
-from labdag.graph import Record
-
 FIGURE = QSize(320, 220)
 SMALLEST = QSize(160, 100)
-# The preview of each type that names none itself: a function that builds a widget and returns
-# it with a function that shows a value in it.
-PREVIEWS = {}
 
 
 def item_text(item) -> str:
@@ -66,22 +63,25 @@ class RecordView(QTreeWidget):
     from zero. The rows that are open stay open as new records arrive.
     """
 
-    def __init__(self):
-        super().__init__(columnCount=2)
+    def __init__(self) -> None:
+        super().__init__()
+        self.setColumnCount(2)
         self.setHeaderLabels(["Field", "Value"])
-        self.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        cast(QHeaderView, self.header()).setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents
+        )
         self.setAlternatingRowColors(True)
         self.setUniformRowHeights(True)
         self.record = None
         self.itemExpanded.connect(lambda: self.display(self.record))
 
-    def display(self, record):
+    def display(self, record: dict | None) -> None:
         self.record = record
         fields = record or {}
         self.setRootIsDecorated(any(map(holds_parts, fields.values())))
-        self.fill(self.invisibleRootItem(), fields)
+        self.fill(cast(QTreeWidgetItem, self.invisibleRootItem()), fields)
 
-    def fill(self, item, value):
+    def fill(self, item: QTreeWidgetItem, value: dict | list | np.ndarray) -> None:
         """Gives an item one row for each part of its value, and keeps the rows it has.
 
         A closed row receives its rows when it opens.
@@ -108,6 +108,3 @@ def record_preview():
     """Builds a view of a record, and returns it with the function that shows a record in it."""
     view = RecordView()
     return view, view.display
-
-
-PREVIEWS[Record] = record_preview

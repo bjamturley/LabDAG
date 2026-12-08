@@ -35,7 +35,9 @@ class Console(ld.Node):
     exit_code = ld.Out(ld.Number)
     done = ld.Out(ld.Trigger)
 
-    process = None
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.process = None
 
     def update(self, ports):
         if "trigger" not in ports:

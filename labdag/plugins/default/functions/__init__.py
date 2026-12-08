@@ -6,15 +6,12 @@ from dataclasses import replace
 from string import ascii_lowercase
 
 import numpy as np
-from PyQt6.QtGui import QImage
 
 import labdag as ld
 from labdag.geometry import BoxType, EllipseType, LineType, Point, PointType, Shape, ShapeType
-from labdag.graph import number_text
-from labdag.images import Image, ImageType, pixels
 from labdag.signals import Signal, SignalType
 from labdag.tables import Table, TableType
-from labdag.video import ImageBuffer, ImageBufferType, Video, VideoType
+from labdag.types import converters, number_text, registered_type
 
 OPERATIONS = {
     "+": operator.add,
@@ -76,8 +73,6 @@ def listed(value):
     """
     if isinstance(value, (Point, Shape)):
         return value.to_list()
-    if isinstance(value, ImageBuffer):
-        return list(value.frames)
     if isinstance(value, Signal):
         return value.samples.tolist()
     if isinstance(value, np.ndarray):
@@ -89,8 +84,6 @@ def array(value):
     """Reads samples, pixels, x and y of each vertex, the cells of numeric columns, or numbers."""
     if isinstance(value, Signal):
         return value.samples
-    if isinstance(value, QImage):
-        return pixels(value)
     if isinstance(value, Point):
         return np.array([value.x, value.y])
     if isinstance(value, Shape):
@@ -100,14 +93,6 @@ def array(value):
     if isinstance(value, Table):
         return np.asarray(list(value.columns.values()), float).T
     return np.atleast_1d(np.asarray(value, float))
-
-
-def image(value):
-    if isinstance(value, Video):
-        if value.image is None:
-            raise ValueError("Play the video to convert its current frame.")
-        return value.image
-    return Image.from_array(value)
 
 
 def shape(value):
@@ -131,7 +116,7 @@ def point(value):
     raise ValueError("Point conversion requires two finite numbers.")
 
 
-def table(value):
+def to_table(value):
     """Reads rows from a list of records or one record, or columns from an array."""
     if isinstance(value, np.ndarray):
         columns = np.atleast_2d(value.T)
@@ -139,88 +124,45 @@ def table(value):
     return Table.from_records([value] if isinstance(value, dict) else value)
 
 
-# The types that Convert sends, and the function that makes a value of each.
-CONVERSIONS = {
-    "Number": float,
-    "Text": text,
-    "Bool": truth,
-    "Array": array,
-    "List": listed,
-    "Image": image,
-    "Shape": shape,
-    "Point": point,
-    "Table": table,
-}
-SCALAR = ("Number", "Text", "Bool", "Array", "List")
-# The targets that fit only some values of a type that offers them. A selected one stays
-# listed, so a value that fails reports the reason.
-STRICT = ("Shape", "Point", "Table")
+# Convert offers a target when its source type has a registered conversion.
+SCALARS = (ld.Number, ld.Text, ld.Bool, ld.Trigger)
 GEOMETRY = (PointType, ShapeType, BoxType, EllipseType, LineType)
-
-
-def convert(value, target):
-    """Makes a value of the type of a name."""
-    if target in CONVERSIONS:
-        return CONVERSIONS[target](value)
-    return ld.CONVERTIBLE[target].convert(value)
+TARGET_ORDER = ("Number", "Text", "Bool", "Array", "List", "Image", "Shape", "Point", "Table")
+ld.register_converter(ld.Number, float, SCALARS)
+ld.register_converter(ld.Text, text)
+ld.register_converter(ld.Bool, truth, (*SCALARS, ld.List, ld.Record))
+ld.register_converter(
+    ld.Array, array, (*SCALARS, ld.Array, ld.List, SignalType, TableType, *GEOMETRY)
+)
+ld.register_converter(ld.List, listed)
+ld.register_converter(ShapeType, shape, (ld.Array, ld.List))
+ld.register_converter(PointType, point, (ld.Array, ld.List, ld.Text))
+ld.register_converter(TableType, to_table, (ld.Array, ld.List, ld.Record))
 
 
 def conversion_choices(kind, value, selected=None):
-    """Lists the targets for a source type and, when available, its value.
-
-    A type whose `convert` takes the value follows the built-in targets.
-    """
-    targets = built_in_choices(kind, value, selected)
-    for name, target in ld.CONVERTIBLE.items():
-        try:
-            if value is not None:
-                target.convert(value)
-        except (TypeError, ValueError, OverflowError):
-            continue
-        targets += (name,)
-    return targets
-
-
-def built_in_choices(kind, value, selected):
-    if kind == SignalType or isinstance(value, Signal):
-        return ("Text", "Array", "List")
-    if kind == ImageType or isinstance(value, QImage):
-        return ("Text", "Bool", "Array", "List")
-    if kind == VideoType or isinstance(value, Video):
-        return ("Text", "List", "Image")
-    if kind == ImageBufferType or isinstance(value, ImageBuffer):
-        return ("Text", "List")
-    if kind == TableType or kind in GEOMETRY or isinstance(value, (Table, Point, Shape)):
-        return ("Text", "Array", "List")
-    checked = ("Number", "Bool", "Array")
-    if kind == ld.Array or isinstance(value, np.ndarray):
-        targets = ("Text", "Array", "List", "Image", "Shape", "Point", "Table")
-        if isinstance(value, np.ndarray) and value.dtype.kind in "biuf":
-            checked = ()
-    elif kind == ld.List or isinstance(value, list):
-        targets = ("Text", "Bool", "Array", "List", "Shape", "Point", "Table")
-    elif kind == ld.Any and value is None:
-        return tuple(CONVERSIONS)
-    elif isinstance(value, (bool, float, np.integer, np.floating, np.bool_)):
-        return SCALAR
-    elif value is not None:
-        targets = (*SCALAR, "Point", "Table")
-    elif kind in (ld.Number, ld.Bool, ld.Trigger):
-        return SCALAR
-    elif kind == ld.Text:
-        return (*SCALAR, "Point")
-    elif kind == ld.Record:
-        return ("Text", "Bool", "List", "Table")
-    else:
-        return ("Text", "List") if kind == ld.Path else ("Text", "Bool", "List")
-
+    """List registered targets and check value-dependent built-in conversions."""
+    source = ld.value_type(value) if kind is ld.Any else kind
+    choices = converters(None if source is ld.Any and value is None else source)
+    ordered = [name for name in TARGET_ORDER if name in choices]
+    ordered.extend(sorted(choices.keys() - TARGET_ORDER))
     if value is None:
-        return targets
+        return tuple(ordered)
+    checked = set()
+    if source is ld.Text:
+        checked.update((float, truth, array))
+    elif source is ld.List or (
+        source is ld.Array and not (isinstance(value, np.ndarray) and value.dtype.kind in "biuf")
+    ):
+        checked.add(array)
+    if source in (ld.Array, ld.List, ld.Text):
+        checked.update((shape, point, to_table))
     supported = []
-    for name in targets:
-        if name in checked or (name in STRICT and selected != name):
+    for name in ordered:
+        convert = choices[name]
+        if convert in checked and (convert not in (shape, point, to_table) or selected != name):
             try:
-                CONVERSIONS[name](value)
+                convert(value)
             except (TypeError, ValueError, OverflowError):
                 continue
         supported.append(name)
@@ -261,7 +203,9 @@ class Operation(ld.Node):
         if self.operation in UNARY_OPERATIONS:
             first = values[0]
             if first is None or (
-                ports and ports.isdisjoint(("operation", "numbers", f"{rows[0].prefix}.value"))
+                ports
+                and not ports & {"operation", "numbers"}
+                and not rows[0].changed(ports, "value")
             ):
                 return None
             if isinstance(first, str):
@@ -273,7 +217,7 @@ class Operation(ld.Node):
             values = [
                 value
                 for row, value in zip(rows, values, strict=True)
-                if value is not None or self.wired(f"{row.prefix}.value")
+                if value is not None or row.wired("value")
             ]
             if not values or any(value is None for value in values):
                 return None
@@ -341,7 +285,7 @@ class Counter(ld.Node):
 
     def update(self, ports):
         if "value" in ports and "reset" not in ports:
-            self.out = self.sent.get("out", 0.0) + self.interval
+            self.out = (self.out or 0.0) + self.interval
         elif "reset" in ports or "out" not in self.sent:
             self.out = 0.0
         if "value" in ports:
@@ -382,7 +326,7 @@ class TypeCheck(ld.Node):
         return len(kinds) <= 1
 
     def relinked(self):
-        if self.matches() != self.sent.get("out"):
+        if self.matches() != self.out:
             self.touch()
 
     def update(self, ports):
@@ -400,16 +344,15 @@ class Convert(ld.Node):
     """
 
     KIND = "labdag.convert"
-    value = ld.In(ld.Any)
-    to = ld.In(ld.Text, "Number", choices=tuple(CONVERSIONS))
+    value = ld.In(ld.Any, required=True)
+    to = ld.In(ld.Text, "Number")
     out = ld.Out(ld.Any)
-    # The output that feeds the value, and the type that it carries.
-    source = None
-    source_type = ld.Any
 
     def __init__(self, graph):
         super().__init__(graph)
-        self.inputs["to"].choices += tuple(ld.CONVERTIBLE)
+        self.source = None
+        self.source_type = ld.Any
+        self.inputs["to"].choices = tuple(converters())
 
     def relinked(self):
         source = next(iter(self.graph.sources(self, "value")), None)
@@ -418,16 +361,19 @@ class Convert(ld.Node):
             return
         self.source, self.source_type = source, kind
         value = source[0].sent.get(source[1]) if source else None
-        self.set_targets(value)
+        self.set_targets(kind, value)
 
-    def set_targets(self, value):
-        choices = conversion_choices(self.source_type, value, self.to)
+    def set_targets(self, kind, value):
+        choices = conversion_choices(kind, value, self.to)
         self.set_choices("to", choices, self.to if self.to in choices else choices[0])
 
     def update(self, ports):
-        if self.value is not None:
-            self.set_targets(self.value)
-            self.out = convert(self.value, self.to)
+        source = self.graph.input_type(self, "value")
+        if source is ld.Any:
+            source = ld.value_type(self.value)
+        self.set_targets(source, self.value)
+        convert = converters(source)[self.to]
+        self.emit("out", convert(self.value), registered_type(self.to))
 
 
 class Gate(ld.Node):
@@ -441,7 +387,9 @@ class Gate(ld.Node):
     out = ld.Out(ld.Bool, beside="enabled")
     items = ld.Stack(value=ld.In(ld.Any), out=ld.Out(ld.Any, like="value"))
 
-    was_enabled = False
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.was_enabled = False
 
     def update(self, ports):
         opened = self.enabled and not self.was_enabled
@@ -450,7 +398,7 @@ class Gate(ld.Node):
             self.out = self.enabled
         if self.enabled:
             for item in self.items:
-                if opened or f"{item.prefix}.value" in ports:
+                if opened or item.changed(ports, "value"):
                     item.out = item.value
 
 
@@ -463,6 +411,5 @@ class Merge(ld.Node):
 
     def update(self, ports):
         for item in self.items:
-            port = f"{item.prefix}.value"
-            if port in ports:
-                self.emit("out", item.value, self.graph.input_type(self, port))
+            if item.changed(ports, "value"):
+                self.emit("out", item.value, item.input_type("value"))

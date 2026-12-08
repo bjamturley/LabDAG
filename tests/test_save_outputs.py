@@ -12,7 +12,7 @@ import soundfile as sf
 from PyQt6.QtGui import QColor, QImage, QPainter
 
 from labdag.graph import Graph
-from labdag.images import Image
+from labdag.media.images import Image
 from labdag.plugins.default.figures import BarPlot, Heatmap, Histogram, LinePlot, ScatterPlot
 from labdag.plugins.default.outputs import Email, SaveAudio, SaveImage, SaveRaw, Speaker, Speakers
 from labdag.plugins.default.system import Day, Hour, Moment
@@ -110,6 +110,10 @@ def test_save_audio_records_successive_blocks_with_channels_and_rate(tmp_path, f
     for block in np.array_split(stereo, 3):
         save.sound = block
         graph.flush()
+    graph.pause()
+    assert save.file is None and save.encoder is None
+    graph.play()
+    graph.flush()
     graph.pause()
     assert not errors
     restored, rate = sf.read(path, always_2d=True)

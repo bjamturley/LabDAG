@@ -3,18 +3,7 @@
 import datetime
 import os
 
-from PyQt6.QtCore import QDate, QTime
-from PyQt6.QtWidgets import (
-    QApplication,
-    QCalendarWidget,
-    QDialog,
-    QDialogButtonBox,
-    QFormLayout,
-    QTimeEdit,
-)
-
 import labdag as ld
-from labdag.ui import beside, icon_button, line_editor
 
 DATES = {"YYYY-MM-DD": "%Y-%m-%d", "MM/DD/YYYY": "%m/%d/%Y", "DD.MM.YYYY": "%d.%m.%Y"}
 TIMES = {"HH:MM:SS": "%H:%M:%S", "HH:MM:SS.ffffff": "%H:%M:%S.%f", "HH:MM": "%H:%M"}
@@ -111,7 +100,19 @@ Moment = stamped("Moment", datetime.datetime, DATETIMES, lambda moment: moment)
 
 
 def stamp_editor(port, send):
-    """Pairs text entry with a calendar, a time selector, or both."""
+    """Pair text entry with a calendar, a time selector, or both."""
+    from PyQt6.QtCore import QDate, QTime
+    from PyQt6.QtWidgets import (
+        QApplication,
+        QCalendarWidget,
+        QDialog,
+        QDialogButtonBox,
+        QFormLayout,
+        QTimeEdit,
+    )
+
+    from labdag.widgets import beside, icon_button, line_editor
+
     kind = port.type.name
     label = "Choose " + ("date and time" if kind == "Datetime" else kind.lower())
     button = icon_button("clock" if kind == "Time" else "calendar", label)
@@ -165,15 +166,17 @@ def stamp_editor(port, send):
 
 
 def stamp_type(name, value, default, color):
-    return ld.DataType(
+    dtype = ld.DataType(
         name,
         default,
         color,
         parse=value.read,
         encode=value.encode,
         decode=value.decode,
-        editor=stamp_editor,
     )
+    ld.ui.register_editor(dtype, stamp_editor)
+    ld.register_python_type(value, dtype)
+    return dtype
 
 
 DateType = Day.wire_type = stamp_type("Date", Day, Day(1970, 1, 1), "#26a69a")
@@ -202,9 +205,8 @@ def holder(kind_id, kind, value, formats):
             current = value.now() if "trigger" in ports else self.value
             stamped = value.stamp(current, formats[self.format])
             if "trigger" in ports or str(stamped) != str(self.value):
-                self.value = stamped
-            else:
-                self.out = self.value
+                self.set_local("value", stamped)
+            self.out = self.value
 
     Holder.__name__ = kind.name
     Holder.__doc__ = f"Holds a value of type {kind.name}. A trigger sets it to the present."
@@ -231,7 +233,7 @@ class Datetime(ld.Node):
 
     def update(self, ports):
         if "trigger" in ports:
-            self.date, self.time = Day.now(), Hour.now()
-        else:
-            joined = datetime.datetime.combine(self.date, self.time)
-            self.out = Moment.stamp(joined, DATETIMES[self.format])
+            self.set_local("date", Day.now())
+            self.set_local("time", Hour.now())
+        joined = datetime.datetime.combine(self.date, self.time)
+        self.out = Moment.stamp(joined, DATETIMES[self.format])

@@ -1,6 +1,7 @@
 """Sound, notifications, and files."""
 
 import logging
+import pathlib
 import pickle
 import smtplib
 import ssl
@@ -10,7 +11,6 @@ from email.headerregistry import Address
 from email.message import EmailMessage
 from email.utils import formatdate
 from functools import partial
-from pathlib import Path
 
 import numpy as np
 from PyQt6.QtCore import QIODevice, QSaveFile
@@ -19,11 +19,11 @@ from PyQt6.QtWidgets import QApplication, QStyle, QSystemTrayIcon
 
 import labdag as ld
 from labdag.devices import Device
-from labdag.images import ImageType
+from labdag.media.images import ImageType
+from labdag.media.video import ImageBuffer, ImageBufferType, Mp4Recording
 from labdag.signals import SAMPLE_RATE, Signal, SignalType
 from labdag.table_export import TableExport
 from labdag.tables import TableType
-from labdag.video import ImageBuffer, ImageBufferType, Mp4Recording
 
 
 class Speaker:
@@ -43,7 +43,11 @@ class Speaker:
             dtype="float32",
             callback=self.play,
         )
-        self.stream.start()
+        try:
+            self.stream.start()
+        except Exception:
+            self.stream.close()
+            raise
 
     def queue(self, sound):
         source = Signal.of(sound)
@@ -94,7 +98,7 @@ class Speakers(ld.Node):
 
     KIND = "labdag.speakers"
     sound = ld.In(SignalType)
-    speakers = ld.Stack(device=ld.In(ld.Text))
+    speakers = ld.Stack(device=Device(ld.Text))
 
     def __init__(self, graph):
         super().__init__(graph)
@@ -118,15 +122,10 @@ class Speakers(ld.Node):
         choices = tuple(self.devices)
         if not default:
             choices = ("", *choices)
-        self.ports = self.ports | {
-            "speakers": ld.Stack(device=Device(ld.Text, default, choices=choices))
-        }
-
-    def start(self):
-        # The open speaker for each chosen device name.
+        self.set_stack_choices("speakers", "device", choices, default)
         self.open = {}
 
-    def update(self, ports):
+    def start(self):
         chosen = {speaker.device for speaker in self.speakers}
         for device in self.open.keys() - chosen:
             self.open.pop(device).stream.close()
@@ -134,6 +133,10 @@ class Speakers(ld.Node):
             if device not in self.devices:
                 raise ValueError(f"No available audio output for {device!r}.")
             self.open[device] = Speaker(*self.devices[device])
+
+    def update(self, ports):
+        if "speakers" in ports or any(row.changed(ports, "device") for row in self.speakers):
+            self.graph.call(self.start)
         if "sound" not in ports or self.sound is None:
             return
         for speaker in self.open.values():
@@ -142,6 +145,7 @@ class Speakers(ld.Node):
     def stop(self):
         for speaker in self.open.values():
             speaker.stream.close()
+        self.open.clear()
 
 
 class Notification(ld.Node):
@@ -149,6 +153,10 @@ class Notification(ld.Node):
 
     KIND = "labdag.notification"
     text = ld.In(ld.Number | ld.Text, "")
+
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.tray = None
 
     def start(self):
         icon = QApplication.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation)
@@ -160,7 +168,9 @@ class Notification(ld.Node):
             self.tray.showMessage("LabDAG", str(self.text))
 
     def stop(self):
-        self.tray.hide()
+        if self.tray is not None:
+            self.tray.hide()
+            self.tray = None
 
 
 class Email(ld.Node):
@@ -242,13 +252,10 @@ class SaveTable(ld.Node):
 
     def __init__(self, graph):
         super().__init__(graph)
+        self.saves = deque()
         self.export = TableExport()
         # One thread at a time uses the export.
         self.lock = threading.Lock()
-
-    def start(self):
-        # The save that the worker thread runs, then the saves that wait, oldest first.
-        self.saves = deque()
 
     def update(self, ports):
         replace = self.overwrite and "overwrite" in ports
@@ -294,6 +301,7 @@ class SaveTable(ld.Node):
             finally:
                 # A save that starts late on the worker thread finds no work.
                 self.saves.clear()
+                self.saves = deque()
                 self.export.close()
 
 
@@ -311,8 +319,37 @@ class SaveAudio(ld.Node):
     format = ld.In(ld.Text, "WAV", choices=("WAV", "FLAC", "OGG"))
     sample_rate = ld.In(ld.Number, SAMPLE_RATE)
 
-    def start(self):
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.encoder = None
         self.file = None
+
+    def start(self, first: Signal | None = None) -> None:
+        """Open the encoder once the first audio block supplies its rate and channel count."""
+        if first is None:
+            return
+        import soundfile as sf
+
+        subtype = {"WAV": "PCM_16", "FLAC": "PCM_16", "OGG": "VORBIS"}[self.format]
+        file = QSaveFile(self.path)
+        if not file.open(QIODevice.OpenModeFlag.WriteOnly):
+            raise OSError(file.errorString())
+        # QSaveFile owns the descriptor. The encoder uses Python's seekable file interface.
+        stream = open(file.handle(), "wb", buffering=0, closefd=False)  # noqa: SIM115
+        try:
+            self.encoder = sf.SoundFile(
+                stream,
+                "w",
+                int(first.sample_rate),
+                first.width,
+                subtype=subtype,
+                format=self.format,
+            )
+        except Exception:
+            stream.close()
+            file.cancelWriting()
+            raise
+        self.file = file
 
     def update(self, ports):
         if self.file is not None and self.path != self.file.fileName():
@@ -330,21 +367,9 @@ class SaveAudio(ld.Node):
             raise ValueError("Audio samples must be finite real numbers.")
         if not len(data):
             return
-        channels = 1 if data.ndim == 1 else data.shape[1]
         if self.file is None:
-            import soundfile as sf
-
-            subtype = {"WAV": "PCM_16", "FLAC": "PCM_16", "OGG": "VORBIS"}[self.format]
-            file = QSaveFile(self.path)
-            if not file.open(QIODevice.OpenModeFlag.WriteOnly):
-                raise OSError(file.errorString())
-            # QSaveFile owns the descriptor. The encoder uses Python's seekable file interface.
-            stream = open(file.handle(), "wb", buffering=0, closefd=False)  # noqa: SIM115
-            self.encoder = sf.SoundFile(
-                stream, "w", int(sample_rate), channels, subtype=subtype, format=self.format
-            )
-            self.file = file
-        elif (self.format, sample_rate, channels) != (
+            self.start(source)
+        elif (self.format, sample_rate, source.width) != (
             self.encoder.format,
             self.encoder.samplerate,
             self.encoder.channels,
@@ -356,14 +381,16 @@ class SaveAudio(ld.Node):
             self.encoder.write(np.clip(data, -1, 1))
         except Exception:
             file, self.file = self.file, None
+            encoder, self.encoder = self.encoder, None
             file.cancelWriting()
-            self.encoder.close()
+            encoder.close()
             raise
 
     def stop(self):
         if self.file is not None:
             file, self.file = self.file, None
-            self.encoder.close()
+            encoder, self.encoder = self.encoder, None
+            encoder.close()
             if not file.commit():
                 raise OSError(file.errorString())
 
@@ -406,9 +433,21 @@ class SaveVideo(ld.Node):
     format = ld.In(ld.Text, "H.264", choices=("H.264", "MPEG-4"))
     fps = ld.In(ld.Number, 30)
     overwrite = ld.In(ld.Bool, False)
-    recording = None
-    # The newest frame that a recording received.
-    last = None
+
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.last = None
+        self.recording = None
+
+    def start(self, first: ImageBuffer | None = None) -> None:
+        """Open the recording when the first frames supply their size and rate."""
+        if first is None:
+            return
+        if not self.path:
+            raise ValueError("Missing file path.")
+        if not self.overwrite and pathlib.Path(self.path).exists():
+            raise ValueError("The file exists. Turn on overwrite to replace it.")
+        self.recording = Mp4Recording(self.path, self.format, first.fps, first.frames, self.report)
 
     def hidden_ports(self):
         return {"fps"} if self.graph.input_type(self, "frames") == ImageBufferType else set()
@@ -437,11 +476,7 @@ class SaveVideo(ld.Node):
         if not frames:
             return
         if self.recording is None:
-            if not self.path:
-                raise ValueError("Missing file path.")
-            if not self.overwrite and Path(self.path).exists():
-                raise ValueError("The file exists. Turn on overwrite to replace it.")
-            self.recording = Mp4Recording(self.path, self.format, fps, frames, self.report)
+            self.start(ImageBuffer(frames, fps))
         elif (self.format, fps) != (self.recording.codec, self.recording.fps):
             raise ValueError(
                 "Turn on overwrite or choose a new path to change the format or frame rate."
@@ -453,8 +488,8 @@ class SaveVideo(ld.Node):
 
     def stop(self):
         if self.recording is not None:
-            self.recording.close()
-            self.recording = None
+            recording, self.recording = self.recording, None
+            recording.close()
 
 
 class SaveRaw(ld.Node):

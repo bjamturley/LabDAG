@@ -41,13 +41,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from labdag.graph import (
-    In,
-    Node,
-    Out,
-    Stack,
-    Trigger,
-)
+import labdag as ld
 from labdag.preview import FIGURE, SMALLEST
 from labdag.ui.chips import Chip
 from labdag.ui.widgets import FAILED, Viewer, beside, editor, icon, icon_button, path_editor
@@ -243,13 +237,13 @@ class Panel(QGraphicsProxyWidget):
 def scopes(owner):
     """Lists the ports of a node outside its stacks, then those of each stack entry.
 
-    Each scope comes with the start of the names of its ports on the node.
+    Each scope includes its Entry, or None for fixed ports.
     """
-    yield {n: port for n, port in owner.ports.items() if not isinstance(port, Stack)}, ""
-    for stack, declared in owner.ports.items():
-        if isinstance(declared, Stack):
-            for key in owner.stacks[stack]:
-                yield declared.ports, f"{stack}.{key}."
+    yield {n: port for n, port in owner.port_specs.items() if not isinstance(port, ld.Stack)}, None
+    for stack, declared in owner.port_specs.items():
+        if isinstance(declared, ld.Stack):
+            for entry in getattr(owner, stack):
+                yield declared.ports, entry
 
 
 class NodeItem(QGraphicsItem):
@@ -289,7 +283,7 @@ class NodeItem(QGraphicsItem):
         self.hidden = {
             owner: scene.hidden(owner)
             for owner in (scene.members(node) if self.is_chip else [node])
-            if type(owner).hidden_ports is not Node.hidden_ports
+            if type(owner).hidden_ports is not ld.Node.hidden_ports
         }
         # The ports that a chip shows.
         self.shows = scene.exposed(node) if self.is_chip else []
@@ -309,14 +303,14 @@ class NodeItem(QGraphicsItem):
         self.column = QVBoxLayout(self.panel)
         self.column.setContentsMargins(16, 0, 16, 10)
         # The ports of the node itself. The ports on a chip belong to the nodes inside it.
-        own = {} if self.is_chip else node.ports
+        own = {} if self.is_chip else node.port_specs
         hidden = self.hidden.get(node, ())
         # The Trigger input whose handle sits beside the title.
         self.head = next(
             (
                 name
                 for name, port in own.items()
-                if isinstance(port, In) and port.place == "header" and port.type == Trigger
+                if isinstance(port, ld.In) and port.place == "header" and port.type == ld.Trigger
                 if name not in hidden
             ),
             None,
@@ -332,19 +326,17 @@ class NodeItem(QGraphicsItem):
                 else (
                     (node, name)
                     for name, port in (node.inputs | node.outputs).items()
-                    if (isinstance(port, Out) or not port.beside)
-                    and name not in hidden
-                    and name.partition(".")[0] not in hidden
+                    if (isinstance(port, ld.Out) or not port.beside) and name not in hidden
                 )
             )
             self.anchors.update(dict.fromkeys(handles, self.top))
         elif self.is_chip:
             for outputs in (False, True):
                 for owner in dict.fromkeys(owner for owner, _ in self.shows):
-                    for ports, prefix in scopes(owner):
-                        self.lay(owner, self.rows(owner, ports, prefix, outputs), prefix)
+                    for ports, entry in scopes(owner):
+                        self.add_rows(owner, self.rows(owner, ports, entry, outputs), entry)
                     if not outputs:
-                        self.sink(owner)
+                        self.place_bottom_rows(owner)
         else:
             self.build_body(own, hidden)
         self.resize_target = self.figure
@@ -404,7 +396,7 @@ class NodeItem(QGraphicsItem):
             "Expand" if self.minimized else "Collapse",
             self.top,
         )
-        self.folder.clicked.connect(self.fold)
+        self.folder.clicked.connect(self.toggle_minimized)
         buttons = QHBoxLayout()
         buttons.setSpacing(2)
         buttons.addWidget(self.flipper)
@@ -420,21 +412,21 @@ class NodeItem(QGraphicsItem):
         """
         node = self.node
         fixed = next(scopes(node))[0]
-        self.lay(node, self.rows(node, fixed, "", outputs=False))
+        self.add_rows(node, self.rows(node, fixed, None, outputs=False))
         if self.editable_figure:
-            self.lay(node, self.rows(node, fixed, "", outputs=True))
+            self.add_rows(node, self.rows(node, fixed, None, outputs=True))
             self.editor.graph.call(self.figure.bind_editor, self.editor, node=node)
             self.add_figure()
         for stack, declared in own.items():
-            if isinstance(declared, Stack) and stack not in hidden:
+            if isinstance(declared, ld.Stack) and stack not in hidden:
                 self.build_stack(stack, declared)
-        self.sink(node)
+        self.place_bottom_rows(node)
         if not self.editable_figure:
-            self.lay(node, self.rows(node, fixed, "", outputs=True))
+            self.add_rows(node, self.rows(node, fixed, None, outputs=True))
             if self.figure:
                 self.add_figure()
         for name, port in reversed(own.items()):
-            if isinstance(port, Out) and port.place == "top" and (node, name) in self.anchors:
+            if isinstance(port, ld.Out) and port.place == "top" and (node, name) in self.anchors:
                 self.column.insertWidget(1, self.anchors[node, name])
 
     def build_stack(self, stack, declared):
@@ -464,34 +456,60 @@ class NodeItem(QGraphicsItem):
         def drop(key, height):
             scene.move(node, stack, key, land(key, height)[0])
 
-        for key in node.stacks[stack]:
-            prefix = f"{stack}.{key}."
+        for entry in getattr(node, stack):
+            key = entry.key
             remove = icon_button("delete", "Remove entry")
             remove.setEnabled(len(node.stacks[stack]) > declared.minimum)
             remove.clicked.connect(lambda _, key=key: scene.pop(node, stack, key))
             listed = [
-                *self.rows(node, declared.ports, prefix, False),
-                *self.rows(node, declared.ports, prefix, True),
+                *self.rows(node, declared.ports, entry, False),
+                *self.rows(node, declared.ports, entry, True),
             ] or [([], [])]
             listed[0][0].insert(0, Grip(partial(hover, key), partial(drop, key)))
             listed[0][0].append(remove)
-            entries.append((key, self.lay(node, listed, prefix)))
+            entries.append((key, self.add_rows(node, listed, entry)))
         self.column.addWidget(grow, alignment=Qt.AlignmentFlag.AlignHCenter)
 
     def fire(self, owner, name):
         """Builds the button that fires a Trigger input."""
         graph = self.editor.graph
         button = icon_button("trigger", f"Fire {name}")
-        button.clicked.connect(lambda: [graph.send(owner, name, value) for value in (True, False)])
+        button.clicked.connect(lambda: graph.fire(owner, name))
         return button
 
     def field(self, owner, name):
         """Builds the widget that shows the value of a port, and keeps it by the port."""
         scene = self.editor
         port = owner.inputs.get(name) or owner.outputs[name]
-        if port.type == Trigger:
+        if port.type == ld.Trigger:
             return self.fire(owner, name) if name in owner.inputs else None
-        if isinstance(port, In) and port.type.load_file:
+        if isinstance(port, ld.In) and port.type.load_file:
+            if ld.ui.editor_for(port.type) or (
+                port.type.is_union and port.type.parse and not port.type.members[0].load_file
+            ):
+                field, show = editor(port, partial(scene.send, owner, name))
+
+                def pick():
+                    path, _ = QFileDialog.getOpenFileName(
+                        field, "Open file", owner.files.get(name, ""), port.type.file_filter
+                    )
+                    if path:
+                        scene.select_file(owner, name, path)
+
+                if isinstance(field, QLineEdit):
+                    action = field.addAction(
+                        icon("open"), QLineEdit.ActionPosition.TrailingPosition
+                    )
+                    action.setToolTip("Open file")
+
+                    action.triggered.connect(pick)
+                else:
+                    browse = icon_button("open", "Open file")
+                    browse.clicked.connect(pick)
+                    field = beside(field, browse)
+                self.fields[owner, name] = field, show
+                show(owner.values[name])
+                return field
             picker, display = path_editor(
                 partial(scene.select_file, owner, name),
                 mode=QFileDialog.FileMode.ExistingFile,
@@ -527,7 +545,7 @@ class NodeItem(QGraphicsItem):
             return QLabel(f"{title} {name}" if named else title)
         return QLabel(name) if named else None
 
-    def rows(self, owner, ports, prefix, outputs):
+    def rows(self, owner, ports, entry, outputs):
         """Lists the rows for the inputs, or for the outputs that pass no input on.
 
         The ports are those of a node or those of one stack entry. Each row is the list
@@ -538,45 +556,49 @@ class NodeItem(QGraphicsItem):
         the chip shows it without the input it passes on.
         """
 
+        port_name = entry.port if entry else str
+
         def shown(name):
-            return not self.is_chip or (owner, prefix + name) in self.shows
+            return not self.is_chip or (owner, port_name(name)) in self.shows
 
         if owner in self.hidden:
-            ports = {n: p for n, p in ports.items() if prefix + n not in self.hidden[owner]}
-        inputs = [name for name, port in ports.items() if isinstance(port, In) and not port.beside]
+            ports = {n: p for n, p in ports.items() if port_name(n) not in self.hidden[owner]}
+        inputs = [
+            name for name, port in ports.items() if isinstance(port, ld.In) and not port.beside
+        ]
         passed = {
             port.beside: name
             for name, port in ports.items()
-            if isinstance(port, Out) and port.beside in inputs and shown(port.beside)
+            if isinstance(port, ld.Out) and port.beside in inputs and shown(port.beside)
         }
         if outputs:
             alone = [
                 name
                 for name, port in ports.items()
-                if isinstance(port, Out) and name not in passed.values()
+                if isinstance(port, ld.Out) and name not in passed.values()
             ]
             return [
                 (
                     [
                         self.label(owner, name, ports[name].show_label or len(alone) > 1),
-                        self.field(owner, prefix + name),
+                        self.field(owner, port_name(name)),
                     ],
                     [name],
                 )
                 for name in alone
                 if shown(name)
             ]
-        if self.head and not prefix and not self.is_chip:
+        if self.head and not entry and not self.is_chip:
             inputs.remove(self.head)
             if self.head in passed:
                 self.anchors[owner, passed[self.head]] = self.top
         listed = []
-        stack_outputs = prefix and any(isinstance(port, Out) for port in ports.values())
+        stack_outputs = entry and any(isinstance(port, ld.Out) for port in ports.values())
         for name in filter(shown, inputs):
             side = [
-                self.field(owner, prefix + other)
+                self.field(owner, port_name(other))
                 for other, port in ports.items()
-                if isinstance(port, In) and port.beside == name
+                if isinstance(port, ld.In) and port.beside == name
             ]
             handles = [name]
             display = name
@@ -587,37 +609,36 @@ class NodeItem(QGraphicsItem):
                     display = out
             named = (
                 len(inputs) > 1
-                or (self.editable_figure and not prefix)
+                or (self.editable_figure and not entry)
                 or (stack_outputs and name not in passed and not side)
-                or (ports[name].type == Trigger and name not in passed)
+                or (ports[name].type == ld.Trigger and name not in passed)
             )
             if display != name and name == "value":
                 named = False
-            if prefix and ports[name].row_label:
-                stack, key, _ = prefix.split(".")
-                index = owner.stacks[stack].index(int(key))
-                tag = self.label(owner, ports[name].row_label(index), True)
+            if entry and ports[name].row_label:
+                tag = self.label(owner, ports[name].row_label(entry.index), True)
             else:
                 tag = self.label(owner, name, named and not ports[name].choices)
-            widgets = [tag, *side, self.field(owner, prefix + display)]
-            listed.append((widgets[::-1] if ports[name].type == Trigger else widgets, handles))
+            widgets = [tag, *side, self.field(owner, port_name(display))]
+            listed.append((widgets[::-1] if ports[name].type == ld.Trigger else widgets, handles))
         return listed
 
-    def lay(self, owner, listed, prefix=""):
+    def add_rows(self, owner, listed, entry=None):
         """Adds rows to the panel and returns the first one."""
         first = None
+        port_name = entry.port if entry else str
         for widgets, names in listed:
             row = beside(*(widget for widget in widgets if widget is not None))
             row.setMinimumHeight(2 * PORT_RADIUS)
             self.column.addWidget(row)
-            self.anchors.update({(owner, prefix + name): row for name in names})
+            self.anchors.update({(owner, port_name(name)): row for name in names})
             first = first or row
         return first
 
-    def sink(self, owner):
-        """Moves the rows of the inputs placed at the bottom below the rows laid so far."""
-        for name, port in owner.ports.items():
-            if isinstance(port, In) and port.place == "bottom" and (owner, name) in self.anchors:
+    def place_bottom_rows(self, owner):
+        """Place bottom inputs below the existing rows."""
+        for name, port in owner.port_specs.items():
+            if isinstance(port, ld.In) and port.place == "bottom" and (owner, name) in self.anchors:
                 self.column.addWidget(self.anchors[owner, name])
 
     def add_figure(self):
@@ -634,7 +655,7 @@ class NodeItem(QGraphicsItem):
         self.editor.trace(self)
         self.editor.edited.emit()
 
-    def fold(self):
+    def toggle_minimized(self):
         with self.editor.edit():
             self.look["minimized"] = not self.minimized
         self.editor.rebuild_later(self.node)
@@ -686,7 +707,7 @@ class NodeItem(QGraphicsItem):
         painter.setClipping(False)
         chosen = self.color.darker(130) if self.color else palette.highlight().color()
         edge = chosen if self.isSelected() else palette.mid().color()
-        if self.node in self.editor.troubled:
+        if self.node in self.editor.failed_items:
             edge = QColor(FAILED)
         painter.strokePath(self.outline, QPen(edge, 2))
 

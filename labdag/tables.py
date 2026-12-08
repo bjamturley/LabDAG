@@ -1,17 +1,18 @@
 """Table values, named columns, and their preview in the editor."""
 
+from __future__ import annotations
+
 import csv
+import pathlib
 import re
 import sqlite3
+from collections.abc import Iterable, Mapping
 from contextlib import closing
-from pathlib import Path
+from typing import ClassVar, overload
 
 import numpy as np
-from PyQt6.QtCore import QAbstractTableModel, Qt
-from PyQt6.QtWidgets import QTableView
 
-from labdag.graph import Any, DataType, In, Node, Number, Out, Stack, Text
-from labdag.preview import form
+import labdag as ld
 
 DELIMITERS = {".csv": ",", ".tsv": "\t"}
 SQLITE_SUFFIXES = (".sqlite", ".sqlite3", ".db")
@@ -85,13 +86,13 @@ class LogColumn:
 
 
 def labeled_columns():
-    return Stack(value=In(Any), label=In(Text, beside="value"))
+    return ld.Stack(value=ld.In(ld.Any), label=ld.In(ld.Text, beside="value"))
 
 
 def column_labels(columns):
     """Use the label or the wire type name for each column."""
     return [
-        column.label or column.node.graph.resolve(column.node, f"{column.prefix}.value").name
+        column.label or column.node.graph.resolve(column.node, column.port("value")).name
         for column in columns
     ]
 
@@ -155,7 +156,16 @@ def sql_identifier(name):
 class Table:
     """Named NumPy columns of equal length. Index by column name, row number, or slice."""
 
-    def __init__(self, columns, *, row_count=None, log_token=None, log_position=None):
+    wire_type: ClassVar[ld.DataType[Table]]
+
+    def __init__(
+        self,
+        columns: Mapping[str, Iterable[object]],
+        *,
+        row_count: int | None = None,
+        log_token: object | None = None,
+        log_position: tuple | None = None,
+    ) -> None:
         if not all(isinstance(name, str) for name in columns):
             raise ValueError("Table column names must be strings.")
         self.columns = {name: column(values) for name, values in columns.items()}
@@ -173,7 +183,7 @@ class Table:
                 values.flags.writeable = False
 
     @property
-    def log_token(self):
+    def log_token(self) -> object | None:
         """Identify snapshots from one scalar log while their original columns remain intact."""
         if self._log_token is None or len(self.columns) != len(self._log_columns):
             return None
@@ -183,27 +193,37 @@ class Table:
         return self._log_token
 
     @classmethod
-    def from_records(cls, records):
+    def from_records(cls, records: Iterable[dict[str, object]]) -> Table:
         records = list(records)
         if not all(isinstance(record, dict) for record in records):
             raise ValueError("Expected a list of records.")
         names = dict.fromkeys(name for record in records for name in record)
         return cls({name: [r.get(name) for r in records] for name in names}, row_count=len(records))
 
-    def __len__(self):
+    def __len__(self) -> int:
         return self._length
 
-    def __getitem__(self, key):
+    @overload
+    def __getitem__(self, key: str) -> np.ndarray: ...
+
+    @overload
+    def __getitem__(self, key: int) -> dict[str, object]: ...
+
+    @overload
+    def __getitem__(self, key: slice) -> Table: ...
+
+    def __getitem__(self, key: str | int | slice) -> np.ndarray | Table | dict[str, object]:
         if isinstance(key, str):
             return self.columns[key]
-        rows = range(len(self))[key]
         if isinstance(key, slice):
             return Table(
-                {name: col[key] for name, col in self.columns.items()}, row_count=len(rows)
+                {name: col[key] for name, col in self.columns.items()},
+                row_count=len(range(len(self))[key]),
             )
-        return {name: col[rows] for name, col in self.columns.items()}
+        index = range(len(self))[key]
+        return {name: col[index] for name, col in self.columns.items()}
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{len(self)} rows, {len(self.columns)} columns"
 
 
@@ -214,7 +234,7 @@ def read_relation(db, name):
 
 def read_table_file(path, *, read_sqlite=None):
     """Read a table. A SQLite reader can choose a relation from the open database."""
-    path = Path(path)
+    path = pathlib.Path(path)
     suffix = path.suffix.lower()
     if suffix in DELIMITERS:
         with path.open(encoding="utf-8-sig", newline="") as file:
@@ -237,72 +257,40 @@ def read_table_file(path, *, read_sqlite=None):
         return read_sqlite(db, names) if read_sqlite else read_relation(db, names[0])
 
 
-class Cells(QAbstractTableModel):
-    """Read the cells that the view requests from the latest table."""
-
-    table = None
-    names = ()
-
-    def show(self, table):
-        self.beginResetModel()
-        self.table = table
-        self.names = tuple(table.columns) if table is not None else ()
-        self.endResetModel()
-
-    def rowCount(self, parent=None):
-        if self.table is None or (parent is not None and parent.isValid()):
-            return 0
-        return len(self.table)
-
-    def columnCount(self, parent=None):
-        return 0 if parent is not None and parent.isValid() else len(self.names)
-
-    def data(self, index, role):
-        if role == Qt.ItemDataRole.DisplayRole and index.isValid():
-            return form(self.table[self.names[index.column()]][index.row()])
-        return None
-
-    def headerData(self, section, orientation, role):
-        if role == Qt.ItemDataRole.DisplayRole:
-            if orientation == Qt.Orientation.Horizontal:
-                return self.names[section]
-            return section + 1
-        return None
-
-
 def table_view():
-    """Builds a view of a table, and returns it with the function that shows a table in it."""
-    view = QTableView()
-    view.setModel(Cells(view))
-    view.setAlternatingRowColors(True)
-    view.horizontalHeader().setStretchLastSection(True)
-    return view, view.model().show
+    from labdag.ui.table_view import TableView
+
+    view = TableView()
+    return view, view.display
 
 
-TableType = Table.wire_type = DataType(
-    "Table",
-    color="#4db6ac",
-    load_file=read_table_file,
-    file_filter=f"Table files ({' '.join('*' + ext for ext in TABLE_SUFFIXES)});;All files (*)",
-    preview=table_view,
+TableType = Table.wire_type = ld.register_type(
+    ld.DataType(
+        "Table",
+        color="#4db6ac",
+        load_file=read_table_file,
+        file_filter=f"Table files ({' '.join('*' + ext for ext in TABLE_SUFFIXES)});;All files (*)",
+    )
 )
 
 
-class TablePreview:
+class TablePreview(ld.Node):
     """Show the table from a node's out port."""
+
+    out: ld.Out[Table]
 
     def figure(self):
         return table_view()[0]
 
     def draw(self, figure):
-        figure.model().show(self.sent.get("out"))
+        figure.model().show(self.out)
 
 
-class Name(In):
+class Name(ld.In):
     """Accept a saved or wired name before the source supplies its choices."""
 
     def __init__(self):
-        super().__init__(Text, None, choices=("",), sort_choices=False)
+        super().__init__(ld.Text, None, choices=("",), sort_choices=False)
 
     def check(self, value):
         if value is not None and not isinstance(value, str):
@@ -321,14 +309,14 @@ def replace_cells(values, index, value, source_dtype=None):
     return result
 
 
-class TableSelection(TablePreview, Node):
+class TableSelection(TablePreview):
     """Apply a selection to whole rows or to the cells of one row or column."""
 
-    table = In(TableType)
-    scope = In(Text, "Table", choices=("Table", "Row", "Column"), sort_choices=False)
+    table = ld.In(TableType)
+    scope = ld.In(ld.Text, "Table", choices=("Table", "Row", "Column"), sort_choices=False)
     column = Name()
-    row = In(Number, 1)
-    out = Out(TableType)
+    row = ld.In(ld.Number, 1)
+    out = ld.Out(TableType)
 
     def hidden_ports(self):
         return {"column"} if self.scope == "Row" else {"row"}
@@ -347,9 +335,10 @@ class TableSelection(TablePreview, Node):
                 self.out = table
             return
         if self.scope == "Row":
-            if not 1 <= self.row <= len(table) or self.row != int(self.row):
+            number = self.require(TableSelection.row)
+            if not 1 <= number <= len(table) or number != int(number):
                 raise ValueError(f"Choose a whole row number from 1 to {len(table)}.")
-            row = int(self.row) - 1
+            row = int(number) - 1
             cells = tuple(table[row].values())
             columns = table.columns.copy()
             for target, source in enumerate(self.positions(cells)):

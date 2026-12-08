@@ -87,23 +87,26 @@ class SocketSession:
 
 
 class SocketNode:
-    session = None
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.session = None
+        self.settings = None
 
     def start(self):
-        self.settings = None
-        self.touch()
+        settings = self.socket_settings() if self.enabled else ()
+        self.stop()
+        self.settings = settings
+        self.bound_port = None
+        if "connected" in self.outputs:
+            self.connected = False
+        if settings:
+            self.session = SocketSession(self, settings)
+            self.session.thread.start()
 
     def update(self, ports):
         settings = self.socket_settings() if self.enabled else ()
         if self.settings != settings:
-            self.stop()
-            self.settings = settings
-            self.bound_port = None
-            if "connected" in self.outputs:
-                self.connected = False
-            if settings:
-                self.session = SocketSession(self, settings)
-                self.session.thread.start()
+            self.graph.call(self.start)
         if "send" in ports:
             if self.session is None:
                 raise ValueError("Enable the socket before sending.")

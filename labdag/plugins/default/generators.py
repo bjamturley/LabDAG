@@ -34,8 +34,11 @@ class Timer(Ticker, ld.Node):
     enabled = ld.In(ld.Bool, True)
     reset = ld.In(ld.Trigger)
     out = ld.Out(ld.Number)
-    # The count, once the graph plays.
-    current = None
+
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        # The count, once the graph plays.
+        self.current = None
 
     def start(self):
         if self.current is None:
@@ -48,7 +51,7 @@ class Timer(Ticker, ld.Node):
         self.out = self.current
         super().update(ports)
 
-    def fire(self):
+    def on_tick(self):
         step = self.every if self.count == "count up" else -min(self.every, max(self.current, 0))
         if step:
             self.current += step
@@ -67,6 +70,11 @@ class Stopwatch(ld.Node):
     unit = ld.In(ld.Text, "seconds", choices=tuple(SECONDS))
     elapsed = ld.Out(ld.Number)
     interval = ld.Out(ld.Number)
+
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.began = 0.0
+        self.lap = 0.0
 
     def start(self):
         self.began = self.lap = time.perf_counter()
@@ -114,7 +122,10 @@ class Random(ld.Node):
     seed = ld.In(ld.Number, None)
     trigger = ld.In(ld.Trigger, place="header")
     out = ld.Out(ld.Number)
-    rng = None
+
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.rng = None
 
     def update(self, ports):
         if self.rng is None or "seed" in ports:

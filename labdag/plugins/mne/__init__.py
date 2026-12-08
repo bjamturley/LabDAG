@@ -17,7 +17,7 @@ import numpy as np
 
 import labdag as ld
 import mne
-from labdag.images import Image, ImagePreview, ImageType
+from labdag.media.images import Image, ImagePreview, ImageType
 from labdag.tables import Name, Table, TablePreview, TableType
 
 MENU = "MNE"
@@ -38,9 +38,9 @@ EvokedType = ld.DataType(
     load_file=lambda path: mne.read_evokeds(path)[0],
     file_filter="Evoked (*ave.fif *ave.fif.gz);;All files (*)",
 )
-ld.VALUE_TYPES.update(
-    {mne.io.BaseRaw: RecordingType, mne.BaseEpochs: EpochsType, mne.Evoked: EvokedType}
-)
+ld.register_python_type(mne.io.BaseRaw, RecordingType)
+ld.register_python_type(mne.BaseEpochs, EpochsType)
+ld.register_python_type(mne.Evoked, EvokedType)
 SIGNAL = RecordingType | EpochsType | EvokedType
 
 # The factor that turns the SI unit of each kind of channel into microvolts, femtoteslas, or
@@ -93,16 +93,18 @@ class Plot(ImagePreview):
     A worker thread draws the plot, and the figure keeps its plot until the next one is ready.
     """
 
-    # The value and the shape of the plot that the figure asked for last.
-    asked = None
-    # The newest plot.
-    image = None
-    rendering = False
-    plot_error = None
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        # The value and the shape of the plot that the figure asked for last.
+        self.asked = None
+        # The newest plot.
+        self.image = None
+        self.rendering = False
+        self.plot_error = None
 
     def plotted(self):
         """Gives the value that the figure shows."""
-        return self.sent.get("out")
+        return self.out
 
     def plot(self, value):
         if isinstance(value, mne.Evoked):
@@ -150,8 +152,10 @@ class Plot(ImagePreview):
 class Step:
     """Does its work on a worker thread, as the work takes long on a long recording."""
 
-    # The token of the newest call of `compute`.
-    request = None
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        # The token of the newest call of `compute`.
+        self.request = None
 
     def compute(self, work, *inputs, done=None):
         """Completes this update on the graph thread before downstream nodes run."""
@@ -191,7 +195,7 @@ def offer(node, port, names):
 def chosen(node):
     """Offers the channels of the data in each row of `channels` and lists the names chosen."""
     for row in node.channels:
-        offer(node, f"{row.prefix}.name", node.data.ch_names)
+        offer(node, row.port("name"), node.data.ch_names)
     return [row.name for row in node.channels if row.name]
 
 
@@ -368,10 +372,13 @@ class ICA(Plot, Step, ld.Node):
     components = ld.In(ld.Number, 15)
     exclude = ld.Stack(component=ld.In(ld.Number, None))
     out = ld.Out(ld.Any, like="data")
-    # The data and the component count of the latest request for a fit.
-    job = None
-    # The fit of that job, once the worker thread finishes it.
-    fit = None
+
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        # The data and the component count of the latest request for a fit.
+        self.job = None
+        # The fit of that job, once the worker thread finishes it.
+        self.fit = None
 
     def update(self, ports):
         if self.data is None:
@@ -413,7 +420,7 @@ def events_of(recording):
     return events, {str(code): code for code in np.unique(events[:, 2])}
 
 
-class Events(TablePreview, ld.Node):
+class Events(TablePreview):
     """Lists the time in seconds and the label of each event in a recording."""
 
     KIND = "labdag.mne.events"
@@ -480,13 +487,11 @@ class Average(Plot, ld.Node):
     """Averages the trials of one condition, or every trial for a blank choice."""
 
     KIND = "labdag.mne.average"
-    epochs = ld.In(EpochsType)
+    epochs = ld.In(EpochsType, required=True)
     condition = Name()
     out = ld.Out(EvokedType)
 
     def update(self, ports):
-        if self.epochs is None:
-            return
         offer(self, "condition", self.epochs.event_id)
         self.out = (self.epochs[self.condition] if self.condition else self.epochs).average()
 
@@ -495,13 +500,12 @@ class Contrast(Plot, ld.Node):
     """Subtracts response b from response a."""
 
     KIND = "labdag.mne.contrast"
-    a = ld.In(EvokedType)
-    b = ld.In(EvokedType)
+    a = ld.In(EvokedType, required=True)
+    b = ld.In(EvokedType, required=True)
     out = ld.Out(EvokedType)
 
     def update(self, ports):
-        if self.a is not None and self.b is not None:
-            self.out = mne.combine_evoked([self.a, self.b], [1, -1])
+        self.out = mne.combine_evoked([self.a, self.b], [1, -1])
 
 
 class Topomap(ImagePreview, Step, ld.Node):
@@ -535,7 +539,10 @@ class Spectrum(Plot, Step, ld.Node):
     high = ld.In(ld.Number, 40)
     frequencies = ld.Out(ld.Array)
     power = ld.Out(ld.Array)
-    spectrum = None
+
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.spectrum = None
 
     def update(self, ports):
         if self.data is not None:
@@ -595,7 +602,7 @@ class Measure(ld.Node):
     """
 
     KIND = "labdag.mne.measure"
-    evoked = ld.In(EvokedType)
+    evoked = ld.In(EvokedType, required=True)
     channel = Name()
     begin = ld.In(ld.Number, 0.0)
     end = ld.In(ld.Number, 0.5)
@@ -604,8 +611,6 @@ class Measure(ld.Node):
     latency = ld.Out(ld.Number)
 
     def update(self, ports):
-        if self.evoked is None:
-            return
         offer(self, "channel", self.evoked.ch_names)
         picks = self.channel or None
         window = self.evoked.copy().crop(self.begin, self.end)

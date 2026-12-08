@@ -5,7 +5,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -17,21 +17,21 @@ from labdag import loader
 from labdag.graph import Graph
 from labdag.loader import load
 from labdag.signals import Signal as SignalValue
+from labdag.types import converters
 
 PLUGINS = load()
 NODES = {cls.__name__: cls for classes in PLUGINS.values() for cls in classes}
 ARRAY_NODES = {cls.__name__: cls for cls in PLUGINS["functions.arrays"]}
 
 
-def playing():
-    graph = Graph()
+def playing(**options):
+    graph = Graph(**options)
     graph.play()
     return graph
 
 
 def press(graph, button):
-    graph.send(button, "value", True)
-    graph.send(button, "value", False)
+    button.fire("value")
     graph.flush()
 
 
@@ -300,7 +300,7 @@ def test_merge_preserves_each_trigger_through_a_gate():
     sink = graph.add(Sink)
     graph.push(merge, "items")
     for item in merge.items:
-        graph.connect(button, "out", merge, f"{item.prefix}.value")
+        graph.connect(button, "out", merge, item.port("value"))
     graph.connect(merge, "out", gate, "items.0.value")
     graph.connect(gate, "items.0.out", sink, "trigger")
     gate.enabled = True
@@ -407,6 +407,7 @@ def test_speakers_play_each_incoming_signal(monkeypatch):
     graph.pause()
 
 
+@pytest.mark.parametrize("running", [False, True], ids=["before-play", "during-play"])
 @pytest.mark.parametrize(
     "name, inputs, expected",
     [
@@ -439,13 +440,21 @@ def test_speakers_play_each_incoming_signal(monkeypatch):
         ("Convert", {"to": "List", "value": 3.0}, [3.0]),
     ],
 )
-def test_component_output(name, inputs, expected):
-    graph = playing()
+def test_component_output(name, inputs, expected, running):
+    errors = []
+    graph = playing(failed=errors.append) if running else Graph(failed=errors.append)
     node = graph.add(NODES[name])
     for port, value in inputs.items():
         graph.send(node, port, value)
+    graph.play()
     graph.flush()
-    assert node.sent["out"] == expected
+    assert node.out == expected
+    # After the first live edit the other operand still holds its numeric default.
+    if running and name == "IF" and isinstance(inputs["a"], (str, datetime.time)):
+        assert len(errors) == 1 and errors[0].node is node and "incomparable" in errors[0]
+    else:
+        assert not errors
+    assert not graph.failures()
 
 
 class Sink(ld.Node):
@@ -648,7 +657,7 @@ def test_table_adds_a_line_when_a_column_receives_a_value():
     assert list(table.sent["out"]) == [{"map": 3.0, "Text": ""}]
 
 
-def test_plot_stays_empty_from_its_clear_trigger_to_the_next_value():
+def test_plot_stays_empty_from_its_clear_trigger_to_the_next_value(app):
     graph = playing()
     plot = graph.add(NODES["ScatterPlot"])
     plot.axes[0].x = [1, 2]
@@ -660,14 +669,14 @@ def test_plot_stays_empty_from_its_clear_trigger_to_the_next_value():
     assert plot.sent["image"] is None
     plot.axes[0].label = "Time"
     graph.flush()
-    figure = Mock()
+    figure = plot.figure()
     plot.draw(figure)
-    assert figure.plot.call_args.args == () and plot.sent["image"] is None
+    assert figure.args == () and plot.image is None
     graph.send(plot, "series.0.y", np.array([5.0, 6.0]))
     graph.flush()
     plot.draw(figure)
-    axes, series, *_ = figure.plot.call_args.args
-    assert axes == [("Time", [1, 2])] and not plot.sent["image"].isNull()
+    axes, series, *_ = figure.args
+    assert axes == [("Time", [1, 2])] and not plot.image.isNull()
     np.testing.assert_array_equal(series[0].values, [5.0, 6.0])
 
 
@@ -1098,8 +1107,9 @@ def test_random_nodes_repeat_the_seeded_sequence_independently():
     assert copy.sent["out"] != draws[0]
 
 
-def test_bundle_delivers_one_row_to_save_table(tmp_path):
-    graph = playing()
+@pytest.mark.parametrize("running", [False, True], ids=["before-play", "during-play"])
+def test_bundle_delivers_one_row_to_save_table(tmp_path, running):
+    graph = playing() if running else Graph()
     button, number, date, tone, bundle, table, save = (
         graph.add(NODES[name])
         for name in ("Button", "Number", "Date", "Waveform", "Bundle", "Table", "SaveTable")
@@ -1108,6 +1118,7 @@ def test_bundle_delivers_one_row_to_save_table(tmp_path):
         graph.push(bundle, "items")
         graph.push(table, "columns")
     graph.send(save, "path", str(tmp_path / "log.csv"))
+    graph.flush()
     graph.connect(table, "out", save, "table")
     graph.send(tone, "duration", 4 / 48000)
     graph.send(tone, "frequency", 12000.0)
@@ -1121,6 +1132,7 @@ def test_bundle_delivers_one_row_to_save_table(tmp_path):
     assert "trigger" not in table.inputs
     assert set(bundle.outputs) == {f"items.{i}.out" for i in range(3)}
     assert graph.resolve(bundle, "items.1.out").name == "Date"
+    graph.play()
     graph.flush()
     for value in (101.5, 99.0):
         graph.send(number, "value", value)
@@ -1226,7 +1238,7 @@ def test_scheduler_fires_each_row_with_its_previous_and_next_datetimes():
     scheduler.times[0].datetime = last
     source.date, source.time = first.date(), first.time()
     for entry in scheduler.times[1:]:
-        graph.connect(source, "out", scheduler, f"{entry.prefix}.datetime")
+        graph.connect(source, "out", scheduler, entry.port("datetime"))
     graph.connect(scheduler, "out", sink, "append")
     signals = []
 
@@ -1554,19 +1566,37 @@ def test_operation_joins_texts_with_plus():
     assert errors == ["Operation: Text only joins text, with +."]
 
 
-def test_clock_keeps_its_schedule_when_an_input_receives_the_value_it_has():
-    graph = playing()
+def test_clock_keeps_its_schedule_when_an_input_receives_the_value_it_has(monkeypatch):
+    graph = Graph()
     clock, sink = graph.add(NODES["Clock"]), graph.add(Sink)
     graph.connect(clock, "out", sink, "trigger")
-    graph.send(clock, "every", 100.0)
-    graph.send(clock, "unit", "milliseconds")
-    graph.flush()
-    for _ in range(25):
-        time.sleep(0.02)
-        graph.send(clock, "every", 100.0)
+    clock.every = 10.0
+    events = sys.modules[type(clock).__module__]
+    monotonic = Mock(return_value=0.0)
+    monkeypatch.setattr(events, "time", SimpleNamespace(monotonic=monotonic))
+    monkeypatch.setattr(events, "threading", SimpleNamespace(Thread=Mock()))
+
+    def wait(seconds):
+        # Deliver an unchanged interval halfway through each wait.
+        assert seconds == 10.0
+        monotonic.return_value += seconds / 2
+        clock.every = 10.0
         graph.flush()
-    assert 3 <= sink.fired <= 6
-    graph.pause()
+        reset = clock.changed.is_set()
+        if not reset:
+            monotonic.return_value += seconds / 2
+        if monotonic.return_value >= 50.0:
+            clock.stopped.set()
+        return reset
+
+    monkeypatch.setattr(clock.changed, "wait", wait)
+    graph.play()
+    try:
+        clock.tick()
+        graph.flush()
+        assert sink.fired == 5
+    finally:
+        graph.pause()
 
 
 def write_plugins(folder, **modules):
@@ -1699,33 +1729,101 @@ def test_loader_isolates_failure_in_parent_of_registered_module(tmp_path, monkey
     assert [cls.__name__ for cls in plugins["working"]] == ["Probe"]
 
 
-def test_rejected_plugin_cannot_register_converters(tmp_path, monkeypatch):
+def test_rejected_plugin_cannot_register_converters(tmp_path, monkeypatch, isolated_types):
     folder = tmp_path / "converter_test"
     folder.mkdir()
     vendor = tmp_path / "sensor_vendor"
     vendor.mkdir()
-    unit = 'Unit = ld.DataType("Rig unit", convert=lambda n: n / 10)'
+    unit = 'Unit = ld.DataType("Rig unit")\nld.register_converter(Unit, lambda n: n / 10)'
     write_plugins(vendor / "first_rig", __init__=NODE.format(name="Gauge") + unit)
     write_plugins(
         vendor / "second_rig",
         __init__=NODE.format(name="Sensor")
-        + unit.replace("n / 10", "n * 10")
-        + '\nExtra = ld.DataType("Rejected unit", convert=str)',
+        + 'Extra = ld.DataType("Rejected unit")\nld.register_converter(Extra, str)\n'
+        + unit.replace("n / 10", "n * 10"),
     )
     points = [
         SimpleNamespace(name=name, value=f"sensor_vendor.{name}")
         for name in ("first_rig", "second_rig")
     ]
     monkeypatch.setattr(loader, "entry_points", lambda group: points)
-    with patch.dict(ld.CONVERTIBLE, clear=True):
-        for _ in range(2):
-            failed = {}
-            assert set(load(folder, failed)) == {"first_rig"}
-            assert failed == {
-                "second_rig": "sensor_vendor.first_rig defines another type named Rig unit."
-            }
-            assert set(ld.CONVERTIBLE) == {"Rig unit"}
-            assert ld.CONVERTIBLE["Rig unit"].convert(5) == 0.5
+    original = converters()
+    for _ in range(2):
+        failed = {}
+        assert set(load(folder, failed)) == {"first_rig"}
+        assert failed == {
+            "second_rig": "sensor_vendor.first_rig defines another type named Rig unit."
+        }
+        registered = converters()
+        assert registered.pop("Rig unit")(5) == 0.5
+        assert registered == original
+
+
+def test_loader_retries_registrations_from_a_rejected_import(tmp_path, monkeypatch, isolated_types):
+    folder = tmp_path / "registration_retry"
+    (tmp_path / "shared_sensor_units.py").write_text(
+        "import labdag as ld\n"
+        'Unit = ld.register_type(ld.DataType("Sample unit"))\n'
+        "ld.register_converter(Unit, int, sources=(ld.Number,))\n"
+        "ld.ui.register_preview(Unit, lambda: (None, print))\n"
+    )
+    write_plugins(
+        folder,
+        instrument=(
+            "from pathlib import Path\nfrom . import samples\n"
+            + NODE.format(name="Instrument")
+            + 'Unit = ld.register_type(ld.DataType("Instrument unit"))\n'
+            + 'if not Path(__file__).with_suffix(".ready").exists():\n'
+            + '    raise RuntimeError("missing device")\n'
+        ),
+        samples=NODE.format(name="Samples") + "from shared_sensor_units import Unit\n",
+    )
+    monkeypatch.setattr(loader, "entry_points", lambda group: [])
+    failed = {}
+    assert set(load(folder, failed)) == {"samples"}
+    assert failed == {"instrument": "missing device"}
+    samples = sys.modules["registration_retry.samples"]
+    assert converters(ld.Number)["Sample unit"](2.5) == 2
+    assert ld.ui.preview_for(samples.Unit) is not None
+    (folder / "instrument.ready").touch()
+    assert set(load(folder, failed)) == {"instrument", "samples"}
+    assert not failed
+    instrument = sys.modules["registration_retry.instrument"]
+    assert instrument.samples is samples
+
+
+def test_plugins_can_register_a_cached_external_dependency_after_a_failure(
+    tmp_path, monkeypatch, isolated_types
+):
+    vendor = tmp_path / "vendor"
+    write_plugins(
+        vendor,
+        external_units=(
+            "import labdag as ld\n"
+            'Unit = ld.DataType("External unit")\n'
+            "calls = []\n"
+            "def register():\n"
+            "    calls.append(Unit)\n"
+            "    ld.register_converter(Unit, int, sources=(ld.Number,))\n"
+        ),
+    )
+    local = tmp_path / "local"
+    local.mkdir()
+    folder = local / "external_registration"
+    register = "import external_units\nexternal_units.register()\n"
+    write_plugins(
+        folder,
+        broken=register + 'raise RuntimeError("missing instrument")',
+        working=register + NODE.format(name="Probe"),
+    )
+    monkeypatch.syspath_prepend(str(vendor))
+    monkeypatch.setattr(loader, "entry_points", lambda group: [])
+    failed = {}
+    assert set(load(folder, failed)) == {"working"}
+    assert failed == {"broken": "missing instrument"}
+    helper = sys.modules["external_units"]
+    assert helper.calls == [helper.Unit, helper.Unit]
+    assert converters(ld.Number)["External unit"](2.5) == 2
 
 
 def test_loader_reports_both_classes_that_claim_a_kind(tmp_path):
@@ -1746,17 +1844,18 @@ def test_loader_reports_both_classes_that_claim_a_kind(tmp_path):
 
 
 def test_python_runs_its_code_on_the_arguments_and_reports_a_failure():
-    graph = playing()
+    errors = []
+    graph = playing(failed=errors.append)
     node = graph.add(NODES["Python"])
     graph.push(node, "args")
     first, second = node.args
     first.value, second.value = np.array([1.0, 2.0]), 3
     node.code = "total = np.sum(a)\nout = float(total * b)"
     graph.flush()
-    assert node.sent["out"] == 9.0 and not graph.failing
+    assert node.sent["out"] == 9.0 and not graph.failures()
     node.code = "out = a +"
     graph.flush()
-    assert "invalid syntax" in graph.failing[node, "update"]
+    assert errors == [graph.failures()[node, "update"]] and "invalid syntax" in errors[0]
 
 
 def test_serial_reads_complete_lines_and_writes_utf8(app, monkeypatch):
@@ -1808,14 +1907,17 @@ def test_serial_reads_complete_lines_and_writes_utf8(app, monkeypatch):
 
 
 def test_serial_reports_open_errors_and_device_loss(app, monkeypatch):
-    graph = playing()
+    errors = []
+    graph = playing(failed=errors.append)
     node = graph.add(NODES["Serial"])
     node.enabled = True
     graph.flush()
-    assert "Enter a port." in graph.failing[node, "update"]
+    empty = graph.failures()[node, "start"]
+    assert "Enter a port." in empty
     node.port = "LabDAG-missing-serial-port"
     graph.flush()
-    assert node.port in graph.failing[node, "update"]
+    missing = graph.failures()[node, "start"]
+    assert node.port in missing
     assert node.link is None and node.sent["connected"] is False
 
     monkeypatch.setattr(QSerialPort, "open", Mock(return_value=True))
@@ -1825,10 +1927,12 @@ def test_serial_reports_open_errors_and_device_loss(app, monkeypatch):
     link.close = Mock()
     link.errorOccurred.emit(QSerialPort.SerialPortError.NoError)
     graph.flush()
-    assert node.sent["connected"] and not graph.failing
+    assert node.sent["connected"] and not graph.failures()
     link.setErrorString("Device disconnected")
     link.errorOccurred.emit(QSerialPort.SerialPortError.ResourceError)
     graph.flush()
     link.close.assert_called_once_with()
     assert node.link is None and node.sent["connected"] is False
-    assert "Device disconnected" in graph.failing[node, "lose"]
+    lost = graph.failures()[node, "lose"]
+    assert "Device disconnected" in lost
+    assert errors == [empty, missing, lost]

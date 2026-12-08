@@ -9,7 +9,7 @@ import numpy as np
 import shapely
 
 from labdag.geometry import Box, Point, Shape
-from labdag.images import Image, pixels
+from labdag.media.images import Image, pixels
 
 
 def load_pipeline(frame, model, status):

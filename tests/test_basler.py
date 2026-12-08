@@ -1,14 +1,15 @@
 import sys
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
 import labdag as ld
 from labdag.graph import Graph
-from labdag.images import pixels
 from labdag.loader import load
+from labdag.media.images import pixels
 
 (BaslerCamera,) = load()["basler"]
 
@@ -143,6 +144,36 @@ def test_unsupported_chunk_releases_camera_and_recovers(emulated):
     node.metadata[0].field = "Block ID"
     wait_for(graph, lambda: "frame_ready" in node.sent)
     assert node.sent["connected"]
+
+
+def test_capture_retries_after_camera_becomes_available(monkeypatch):
+    errors = []
+    graph = Graph(failed=errors.append)
+    node = graph.add(BaslerCamera)
+    node.mode = "Software"
+    camera = Mock()
+    camera.CanWaitForFrameTriggerReady.return_value = False
+    monkeypatch.setitem(sys.modules, "pypylon", SimpleNamespace(pylon=Mock()))
+    available = False
+
+    def open_camera(chunks):
+        if not available:
+            raise ValueError("Camera offline")
+        node.camera, node.thread = camera, Mock()
+
+    monkeypatch.setattr(node, "open_camera", open_camera)
+    graph.play()
+    try:
+        node.fire("capture")
+        graph.flush()
+        assert errors == ["BaslerCamera: Camera offline"]
+        available = True
+        node.fire("capture")
+        graph.flush()
+        camera.ExecuteSoftwareTrigger.assert_called_once_with()
+        assert node.connected
+    finally:
+        graph.pause()
 
 
 def test_chunk_values_come_from_the_grab_result(monkeypatch):

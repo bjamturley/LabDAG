@@ -1,23 +1,33 @@
 import math
 import time
 
+import av
+import numpy as np
 import pytest
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QImage
 from PyQt6.QtMultimedia import QMediaPlayer, QVideoFrame
 from PyQt6.QtTest import QTest
 
 from labdag.graph import Graph
-from labdag.images import Image
-from labdag.plugins.default.objects import ImageBuffer, Video
+from labdag.media.images import Image
+from labdag.media.video import GraphicsType
+from labdag.media.video import Video as Clip
+from labdag.plugins.default.media import ImageBuffer, Video
 from labdag.plugins.default.outputs import SaveVideo
 from labdag.plugins.default.system.camera import Camera
-from labdag.video import Video as Clip
+from labdag.ui.scene import WakeSignal
 
 
 def frame(level, width=64):
     image = Image(width, 48, QImage.Format.Format_RGB32)
     image.fill(QColor(level, level, level))
     return image
+
+
+def test_graphics_dialog_lists_images_and_videos_in_its_first_filter():
+    first = GraphicsType.file_filter.split(";;")[0]
+    assert "*.png" in first and "*.mp4" in first
 
 
 def test_image_buffer_retains_independent_frames_and_resizes():
@@ -164,8 +174,30 @@ def test_save_video_records_new_buffer_frames_and_restarts_on_overwrite(app, tmp
 
 
 def check_clip(path, levels, fps):
-    errors = []
-    graph = Graph(failed=errors.append)
+    with av.open(str(path)) as recording:
+        frames = list(recording.decode(video=0))
+    assert [int(f.to_ndarray(format="rgb24")[0, 0, 0]) for f in frames] == pytest.approx(
+        levels, abs=3
+    )
+    assert [f.time for f in frames] == pytest.approx(
+        [index / fps for index in range(len(levels))], abs=min(0.002, 0.25 / fps)
+    )
+
+
+def test_video_plays_a_file_at_its_recorded_frame_rate(app, tmp_path):
+    path = tmp_path / "levels.mp4"
+    levels = [30, 120, 210]
+    with av.open(str(path), "w") as recording:
+        stream = recording.add_stream("mpeg4", rate=2)
+        stream.width, stream.height = 64, 48
+        for level in levels:
+            pixels = np.full((48, 64, 3), level, dtype=np.uint8)
+            recording.mux(stream.encode(av.VideoFrame.from_ndarray(pixels, format="rgb24")))
+        recording.mux(stream.encode())
+
+    wake = WakeSignal()
+    graph = Graph(wake=wake.requested.emit, failed=pytest.fail)
+    wake.requested.connect(graph.flush, Qt.ConnectionType.QueuedConnection)
     video = graph.add(Video)
     frames = []
     graph.changed = lambda node, port: frames.append(video.sent[port]) if port == "out" else None
@@ -173,21 +205,15 @@ def check_clip(path, levels, fps):
     graph.play()
     try:
         graph.flush()
-        # The player skips frames that play faster than the test reads them.
-        rate = min(1, 25 / fps)
-        video.player.setPlaybackRate(rate)
-        deadline = time.monotonic() + len(levels) / fps / rate + 4
+        deadline = time.monotonic() + 6
         while video.player.mediaStatus() != QMediaPlayer.MediaStatus.EndOfMedia:
-            assert time.monotonic() < deadline, errors
+            assert time.monotonic() < deadline
             QTest.qWait(10)
-            graph.flush()
+        graph.flush()
         assert [v.image.pixelColor(0, 0).red() for v in frames] == pytest.approx(levels, abs=3)
-        assert [v.position for v in frames] == pytest.approx(
-            [index / fps for index in range(len(levels))], abs=0.002
-        )
-        assert not errors
+        assert [v.position for v in frames] == pytest.approx([0, 0.5, 1], abs=0.002)
     finally:
-        graph.pause()
+        graph.close()
 
 
 def test_save_video_writes_mpeg4_at_high_frame_rates(app, tmp_path, monkeypatch):

@@ -1,0 +1,268 @@
+"""Descriptors for node ports and stack rows."""
+
+from __future__ import annotations
+
+import copy
+import typing
+from collections.abc import Callable
+from math import inf
+from numbers import Real
+from typing import TYPE_CHECKING, Generic, Self, TypeVar, overload
+
+from labdag import types
+from labdag.types import DataType
+
+if TYPE_CHECKING:
+    from labdag.node import Node
+
+
+Value = TypeVar("Value")
+
+
+class In(Generic[Value]):
+    """Input descriptor. Read it on a node for the current value or on the class for the port.
+
+    Assigning to it on a node delivers the value to it. An omitted default uses the type's
+    default. An explicit None starts the input empty. An input with choices takes one of those
+    values. A choice dictionary maps each stored value to its display label. An input `beside`
+    another shares that input's row in the editor and takes values by
+    hand only. Set persist=False for a selection that belongs to the current run.
+    Set multiline=True for a field of several lines.
+    Set row_label on a stack input to name it from its zero-based row index.
+    Set sort_choices=False to display choices in their declared order.
+    Set python_types to accept additional Python classes without a wire type from Any outputs.
+    Set low or high to bound a number, and slider=True to edit a number with both bounds on a
+    slider.
+    Set place="header" to put a Trigger input beside the title, or place="bottom" to put the
+    row below the stacks.
+
+    Each node and stack entry receives a deep copy of the default. Override initial_value()
+    on an In subclass for native values that lack Python's deepcopy protocol.
+    """
+
+    def __init__(
+        self,
+        type: DataType[Value],
+        default: object = ...,
+        choices: tuple | dict[str, str] = (),
+        beside: str | None = None,
+        *,
+        required: bool = False,
+        persist: bool = True,
+        multiline: bool = False,
+        row_label: Callable[[int], str] | None = None,
+        sort_choices: bool = True,
+        drop_files: tuple = (),
+        python_types: tuple[type, ...] = (),
+        low: float = -inf,
+        high: float = inf,
+        slider: bool = False,
+        place: str | None = None,
+    ) -> None:
+        self.type = type
+        self.default = type.default if default is ... else default
+        self.required = required
+        self.choices = choices
+        self.sort_choices = sort_choices
+        self.beside = beside
+        self.persist = persist
+        self.multiline = multiline
+        self.row_label = row_label
+        # File suffixes, media categories, "*", or tests of a path that create this node on a
+        # desktop drop.
+        self.drop_files = drop_files
+        self.python_types = python_types
+        if slider and inf in (-low, high):
+            raise ValueError("A slider needs a low and a high bound.")
+        self.low, self.high = low, high
+        self.bounded = low > -inf or high < inf
+        self.slider = slider
+        self.place = place
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.name = name
+
+    @overload
+    def __get__(self, node: None, owner: type) -> Self: ...
+
+    @overload
+    def __get__(self, node: Node, owner: type | None = None) -> Value | None: ...
+
+    def __get__(self, node: Node | None, owner: type | None = None) -> typing.Any:
+        return self if node is None else node.values[self.name]
+
+    def __set__(self, node: Node, value: object) -> None:
+        node.graph.send(node, self.name, value)
+
+    def initial_value(self) -> object:
+        """Copy the default for a new node or stack entry."""
+        return copy.deepcopy(self.default)
+
+    def check(self, value: object) -> None:
+        if self.choices and value not in self.choices:
+            raise ValueError(f"{self.name} expects one of {self.choices}, received {value!r}.")
+        if (
+            self.bounded
+            and isinstance(value, Real)
+            and not typing.cast(Real, self.low) <= value <= self.high
+        ):
+            raise ValueError(
+                f"{self.name} expects a number from {self.low:g} to {self.high:g}, "
+                f"received {value:g}."
+            )
+
+    def receive(self, value: object) -> object:
+        """Returns the value to store for this input. Raises ValueError to refuse the value."""
+        self.check(value)
+        return value
+
+    def read_file(self, node: Node, path: str) -> object:
+        """Read the selected file. An input can use its node's settings to select the data."""
+        if self.type.load_file is None:
+            raise ValueError(f"{self.type.name} has no file loader.")
+        return self.type.load_file(path)
+
+    def encode(self, value: Value) -> object:
+        """Serialize a local input with its wire type's encoder."""
+        return self.type.encode(value) if self.type.encode else value
+
+    def restore(self, value: object) -> object:
+        """Reads the saved value of this input."""
+        if self.type.decode:
+            value = self.type.decode(value)
+        elif isinstance(value, str) and self.type.parse:
+            value = self.type.parse(value)
+        return self.receive(value)
+
+
+class FileInput(In):
+    """Pick a path. Match dropped files by suffix or folders by a file inside them."""
+
+    def __init__(self, *drop_files: str, directory: bool = False) -> None:
+        super().__init__(types.Path, drop_files=drop_files)
+        self.directory = directory
+
+
+class Out(Generic[Value]):
+    """Output descriptor. Read it on a node to get the last value it sent, or None before it sends.
+
+    Read it on the class to get the port. Assign a value from any thread to send it to linked
+    inputs. If an update sends several values on this port, downstream nodes process each value
+    before the scheduler sends the next.
+
+    Set `like` to an input name to share its editor row. An Any output also forwards that
+    input's wire type.
+    Use `beside` to share a row while keeping the declared output type. For a wire-only input,
+    set `show_value` to use the output as the shared row's display.
+    Set show_label=True to show the port name on a lone output row.
+    Set latest=True on a stream whose newest value replaces one that still waits for the graph.
+    Set place="top" to put the row first.
+    """
+
+    def __init__(
+        self,
+        type: DataType[Value],
+        like: str | None = None,
+        *,
+        beside: str | None = None,
+        show_value: bool = False,
+        show_label: bool = False,
+        latest: bool = False,
+        place: str | None = None,
+    ) -> None:
+        self.type = type
+        self.like = like
+        self.beside = beside or like
+        self.show_value = show_value
+        self.show_label = show_label
+        self.latest = latest
+        self.place = place
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.name = name
+
+    @overload
+    def __get__(self, node: None, owner: type) -> Self: ...
+
+    @overload
+    def __get__(self, node: Node, owner: type | None = None) -> Value | None: ...
+
+    def __get__(self, node: Node | None, owner: type | None = None) -> typing.Any:
+        return self if node is None else node.sent.get(self.name)
+
+    def __set__(self, node: Node, value: Value | None) -> None:
+        node.graph.emit(node, self.name, value)
+
+    def carried_type(self, source: DataType, value: object) -> DataType:
+        """Returns the type an Any output sends for a source type or local value."""
+        return source
+
+
+class Stack:
+    """A list of entries that the user grows, shrinks, and reorders on the node.
+
+    Each entry has its own copy of the ports that the stack declares. Reading the stack on a node
+    gives its entries in order. Set `minimum` to require a number of rows.
+    """
+
+    def __init__(self, *, minimum: int = 0, **ports: In | Out) -> None:
+        for name in ports:
+            if hasattr(Entry, name) or name in Entry.__annotations__:
+                raise TypeError(f"A stack entry uses the port name {name!r}.")
+        self.minimum = minimum
+        self.ports = ports
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.name = name
+
+    @overload
+    def __get__(self, node: None, owner: type) -> Self: ...
+
+    @overload
+    def __get__(self, node: Node, owner: type | None = None) -> list[Entry]: ...
+
+    def __get__(self, node: Node | None, owner: type | None = None) -> Self | list[Entry]:
+        if node is None:
+            return self
+        return [Entry(node, self.name, key) for key in node.stacks[self.name]]
+
+
+class Entry:
+    """Access a stack row by stable key, independent of its current position."""
+
+    node: Node
+    stack: str
+    key: int
+
+    def __init__(self, node: Node, stack: str, key: int) -> None:
+        object.__setattr__(self, "node", node)
+        object.__setattr__(self, "stack", stack)
+        object.__setattr__(self, "key", key)
+
+    @property
+    def index(self) -> int:
+        return self.node.stacks[self.stack].index(self.key)
+
+    def port(self, name: str) -> str:
+        """Return the graph port name for a connection or an editor action."""
+        return self.node.graph.stack_port(self.stack, self.key, name)
+
+    def changed(self, ports: set[str], name: str) -> bool:
+        return self.port(name) in ports
+
+    def wired(self, name: str) -> bool:
+        return self.node.wired(self.port(name))
+
+    def input_type(self, name: str) -> DataType:
+        return self.node.graph.input_type(self.node, self.port(name))
+
+    def __getattr__(self, name: str) -> object:
+        port = self.port(name)
+        if port in self.node.outputs:
+            return self.node.sent.get(port)
+        return self.node.values[port]
+
+    def __setattr__(self, name: str, value: object) -> None:
+        port = self.port(name)
+        descriptor = self.node.inputs.get(port) or self.node.outputs[port]
+        descriptor.__set__(self.node, value)

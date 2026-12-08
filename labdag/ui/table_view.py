@@ -1,0 +1,58 @@
+"""Display a table through a Qt item model."""
+
+from typing import cast
+
+from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt
+from PyQt6.QtWidgets import QHeaderView, QTableView
+
+from labdag.preview import form
+from labdag.tables import Table
+
+
+class Cells(QAbstractTableModel):
+    """Read the cells that the view requests from the latest table."""
+
+    table: Table | None = None
+    names: tuple[str, ...] = ()
+
+    def show(self, table: Table | None) -> None:
+        self.beginResetModel()
+        self.table = table
+        self.names = tuple(table.columns) if table is not None else ()
+        self.endResetModel()
+
+    def rowCount(self, parent=None):
+        if self.table is None or (parent is not None and parent.isValid()):
+            return 0
+        return len(self.table)
+
+    def columnCount(self, parent=None):
+        return 0 if parent is not None and parent.isValid() else len(self.names)
+
+    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> str | None:
+        if role == Qt.ItemDataRole.DisplayRole and self.table is not None and index.isValid():
+            return form(self.table[self.names[index.column()]][index.row()])
+        return None
+
+    def headerData(
+        self, section: int, orientation: Qt.Orientation, role: int = Qt.ItemDataRole.DisplayRole
+    ) -> str | int | None:
+        if role == Qt.ItemDataRole.DisplayRole:
+            if orientation == Qt.Orientation.Horizontal:
+                return self.names[section]
+            return section + 1
+        return None
+
+
+class TableView(QTableView):
+    """Display the cells and column names of a Table."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._cells = Cells(self)
+        self.setModel(self._cells)
+        self.setAlternatingRowColors(True)
+        cast(QHeaderView, self.horizontalHeader()).setStretchLastSection(True)
+
+    def display(self, table: Table | None) -> None:
+        self._cells.show(table)

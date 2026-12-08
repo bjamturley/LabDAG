@@ -351,9 +351,9 @@ class NodeSearch(QWidget):
                 or query == getattr(action.data(), "ABBREVIATION", "").casefold()
             ):
                 yield name, path, action.trigger
-        for thing in scene.looks:
-            if query in scene.title(thing).casefold():
-                yield scene.title(thing), "On the canvas", partial(self.view.reveal, thing)
+        for element in scene.styles:
+            if query in scene.title(element).casefold():
+                yield scene.title(element), "On the canvas", partial(self.view.reveal, element)
 
     def match(self, text):
         self.results.clear()
@@ -484,13 +484,13 @@ class View(QGraphicsView):
         # The search that the window gives the view, for a wire let go on the background.
         self.search = None
         self.chips = QPushButton("Chips", checkable=True, checked=True)
-        self.chips.toggled.connect(self.shelve)
+        self.chips.toggled.connect(self.refresh_chip_shelf)
         self.shelf = QFrame(objectName="chipRows")
         rows = QVBoxLayout(self.shelf)
         rows.setContentsMargins(0, 4, 0, 0)
         rows.setSpacing(2)
         self.saver = QToolButton(text="Save Chip")
-        self.saver.clicked.connect(lambda: self.keep(self.scene().chosen()))
+        self.saver.clicked.connect(lambda: self.save_chip(self.scene().chosen()))
         self.shelf_header = beside(self.chips, self.saver)
         self.shelf_header.layout().setStretch(0, 1)
         panel = QFrame(objectName="chipPanel")
@@ -532,7 +532,7 @@ class View(QGraphicsView):
         scene.released.connect(self.seek)
         # The level that the view showed last.
         self.level = scene.level
-        self.shelve(self.chips.isChecked())
+        self.refresh_chip_shelf(self.chips.isChecked())
         self.arrive()
 
     def seek(self, port, place):
@@ -540,16 +540,16 @@ class View(QGraphicsView):
         if self.search is not None:
             self.search.open((port, place))
 
-    def reveal(self, thing):
+    def reveal(self, element):
         """Shows a node or a chip: enters the chip that holds it, selects it, and centers it."""
         scene = self.scene()
-        if scene.chips.get(thing) is not scene.level:
-            scene.enter(scene.chips.get(thing))
+        if scene.chips.get(element) is not scene.level:
+            scene.enter(scene.chips.get(element))
         scene.clearSelection()
-        scene.node_items[thing].setSelected(True)
-        self.centerOn(scene.node_items[thing])
+        scene.node_items[element].setSelected(True)
+        self.centerOn(scene.node_items[element])
 
-    def shelve(self, on):
+    def refresh_chip_shelf(self, on):
         """Opens or closes the list of the chip configurations, and renews its rows."""
         self.chips.setIcon(icon("chevron-down" if on else "chevron-right"))
         self.shelf.setVisible(on)
@@ -576,7 +576,7 @@ class View(QGraphicsView):
             add.setIconSize(QSize(14, 14))
             add.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             add.clicked.connect(
-                lambda _, name=name: self.scene().fetch(
+                lambda _, name=name: self.scene().insert_chip(
                     name, self.mapToScene(self.viewport().rect().center())
                 )
             )
@@ -622,7 +622,7 @@ class View(QGraphicsView):
             scene.failed.emit(f"A chip named {title} already exists.")
             return
         scene.style_chip(name, title=title)
-        self.shelve(True)
+        self.refresh_chip_shelf(True)
         self.arrive()
 
     def color_chip(self, name):
@@ -631,7 +631,7 @@ class View(QGraphicsView):
         color = QColorDialog.getColor(QColor(start), self, "Chip Color")
         if color.isValid():
             scene.style_chip(name, color=color.name())
-            self.shelve(True)
+            self.refresh_chip_shelf(True)
             self.arrive()
 
     def discard(self, name):
@@ -639,8 +639,8 @@ class View(QGraphicsView):
         title = self.scene().chip_title(name)
         answer = QMessageBox.question(self, "Delete Chip", f"Delete the chip {title} for good?")
         if answer == QMessageBox.StandardButton.Yes:
-            self.scene().forget(name)
-            self.shelve(True)
+            self.scene().delete_chip(name)
+            self.refresh_chip_shelf(True)
 
     def offer(self):
         """Shows the buttons that fit the selection and the level."""
@@ -670,20 +670,20 @@ class View(QGraphicsView):
                 if chip and scene.chips.get(chip) is scene.level
             ]
             frame = QRectF()
-            for thing, item in scene.node_items.items():
-                if item.isVisible() and thing in (left or [thing]):
+            for element, item in scene.node_items.items():
+                if item.isVisible() and element in (left or [element]):
                     frame |= item.sceneBoundingRect()
             self.centerOn(frame.center())
         self.level = scene.level
         self.offer()
 
-    def keep(self, chip):
+    def save_chip(self, chip):
         """Saves the open chip in place or asks for a name for a chip configuration."""
         scene = self.scene()
         self.pill.finish()
         scene.setFocusItem(None)
         if chip is scene.level and chip.name:
-            scene.save(chip, chip.name)
+            scene.save_chip(chip, chip.name)
             return
         name, named = QInputDialog.getText(self, "Save Chip", "Name:", text=scene.title(chip))
         name = name.strip()
@@ -704,8 +704,8 @@ class View(QGraphicsView):
             while key.casefold() in stems:
                 key = f"{name} ({suffix})"
                 suffix += 1
-        scene.save(chip, key, name)
-        self.shelve(self.chips.isChecked())
+        scene.save_chip(chip, key, name)
+        self.refresh_chip_shelf(self.chips.isChecked())
         self.arrive()
 
     def click_tie(self, checked):

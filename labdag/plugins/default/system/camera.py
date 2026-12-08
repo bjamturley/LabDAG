@@ -2,7 +2,7 @@
 
 import labdag as ld
 from labdag.devices import CaptureSource
-from labdag.images import Image, ImagePreview, ImageType
+from labdag.media.images import Image, ImagePreview, ImageType
 
 MENU = "system"
 
@@ -12,7 +12,11 @@ class Camera(ImagePreview, CaptureSource):
 
     KIND = "labdag.camera"
     out = ld.Out(ImageType, latest=True)
-    session = None
+
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.active = None
+        self.session = None
 
     def available_devices(self):
         from PyQt6.QtMultimedia import QMediaDevices
@@ -30,14 +34,10 @@ class Camera(ImagePreview, CaptureSource):
                 self.out = Image(image)
 
     def media_error(self, error, message):
+        self.active = None
         self.report(message)
 
     def start(self):
-        self.touch("device")
-
-    def update(self, ports):
-        if "device" not in ports or (self.session is not None and self.device == self.active):
-            return
         self.stop()
         from PyQt6.QtMultimedia import QCamera, QMediaCaptureSession, QMediaDevices, QVideoSink
 
@@ -46,17 +46,27 @@ class Camera(ImagePreview, CaptureSource):
             device = QMediaDevices.defaultVideoInput()
         if device.isNull():
             raise ValueError("No camera available.")
-        self.session = QMediaCaptureSession()
-        camera = QCamera(device, self.session)
-        sink = QVideoSink(self.session)
-        self.session.setCamera(camera)
-        self.session.setVideoSink(sink)
+        session = QMediaCaptureSession()
+        camera = QCamera(device, session)
+        sink = QVideoSink(session)
+        session.setCamera(camera)
+        session.setVideoSink(sink)
         camera.errorOccurred.connect(self.media_error)
         sink.videoFrameChanged.connect(self.capture)
-        camera.start()
+        self.session = session
         self.active = self.device
+        try:
+            camera.start()
+        except Exception:
+            self.stop()
+            raise
+
+    def update(self, ports):
+        if "device" in ports and self.device != self.active:
+            self.graph.call(self.start)
 
     def stop(self):
+        self.active = None
         if self.session is not None:
             self.session.videoSink().videoFrameChanged.disconnect(self.capture)
             self.session.camera().stop()

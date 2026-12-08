@@ -7,7 +7,7 @@ from labdag.plugins.default.functions import Convert
 from labdag.plugins.default.functions.arrays import Get
 from labdag.plugins.default.functions.text import Format, Match, ParseJSON, Split
 from labdag.plugins.default.system.serial_port import Serial
-from labdag.ui import Window
+from labdag.ui.window import Window
 
 
 def test_editor_finds_text_nodes_by_name(app):

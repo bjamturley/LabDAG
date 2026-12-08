@@ -4,7 +4,7 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -12,9 +12,10 @@ from openpyxl import load_workbook
 
 import labdag as ld
 from labdag.geometry import Point
-from labdag.graph import Graph, value_type
+from labdag.graph import Graph
 from labdag.plugins.default.functions import Convert, Counter, Python
 from labdag.plugins.default.functions.arrays import Get, Iterator, Length, Mean, Slice
+from labdag.plugins.default.functions.geometry import Center
 from labdag.plugins.default.functions.table import Column, Filter, Sort, Transpose
 from labdag.plugins.default.logic import IF
 from labdag.plugins.default.networking.http import HTTP
@@ -23,6 +24,7 @@ from labdag.plugins.default.objects import Table as TableNode
 from labdag.plugins.default.outputs import SaveTable
 from labdag.plugins.default.values import Number, Path
 from labdag.tables import LogColumn, Table, TableType, column
+from labdag.types import value_type
 
 
 def settle(graph):
@@ -144,6 +146,77 @@ def test_saving_inputs_that_receive_table_rows_and_json_records():
     assert copy.a == {"trial": [7, None]} and copy.test == "="
 
 
+def test_union_storage_preserves_text_and_the_codec_of_an_accepted_type():
+    graph = Graph()
+    compare, center, iterator = (graph.add(cls) for cls in (IF, Center, Iterator))
+    compare.a = "007"
+    center.shape = Point(3, 4)
+    iterator.items = {"type": "Point", "value": {"x": 2, "y": 5}}
+    graph.flush()
+    saved = json.loads(json.dumps(graph.dump()))
+    compare, center, iterator = Graph().load(saved, (IF, Center, Iterator))
+    assert compare.a == "007"
+    assert center.shape == Point(3, 4)
+    assert iterator.items == {"type": "Point", "value": {"x": 2, "y": 5}}
+
+
+def test_union_omits_a_record_with_nonpersistable_data():
+    graph = Graph()
+    iterator = graph.add(Iterator)
+    iterator.items = {"samples": np.array([1, 2])}
+    graph.flush()
+    saved = json.loads(json.dumps(graph.dump()))
+    assert "items" not in saved["nodes"][0]["values"]
+
+
+def test_union_preserves_an_untagged_record_and_a_text_subclass(isolated_types):
+    class Packet(dict):
+        pass
+
+    class Label(str):
+        pass
+
+    packet = ld.register_type(ld.DataType("Packet"))
+    label = ld.register_type(ld.DataType("Label", parse=Label))
+    ld.register_python_type(Packet, packet)
+    ld.register_python_type(Label, label)
+    union = packet | label | Point.wire_type
+    for value in (Packet(type="Point", value={"x": 2, "y": 5}), Packet(type=None, value="007")):
+        restored = union.decode(json.loads(json.dumps(union.encode(value))))
+        assert restored == value
+    restored = union.decode(json.loads(json.dumps(union.encode(Label("007")))))
+    assert isinstance(restored, Label) and restored == "007"
+
+
+def test_union_preview_follows_the_accepted_value_type(isolated_types):
+    point_preview, path_preview, text_preview = Mock(), Mock(), Mock()
+    ld.ui.register_preview(Point.wire_type, point_preview)
+    assert ld.ui.preview_for(Center.shape.type, Point(1, 3)) is point_preview
+    assert ld.ui.preview_for(Center.shape.type, "not geometry") is None
+    ld.ui.register_preview(ld.Path, path_preview)
+    ld.ui.register_preview(ld.Text, text_preview)
+    union = ld.Path | ld.Text
+    assert union.decode(union.encode("007")) == "007"
+    assert ld.ui.preview_for(union, "007") is text_preview
+
+
+def test_equivalent_union_ports_accept_each_other():
+    class Source(ld.Node):
+        out = ld.Out(ld.Text | ld.Number)
+
+    class Sink(ld.Node):
+        value = ld.In(ld.Number | ld.Text)
+
+    graph = Graph()
+    source, sink = graph.add(Source), graph.add(Sink)
+    graph.connect(source, "out", sink, "value")
+    graph.play()
+    for value in ("007", 8):
+        source.out = value
+        graph.flush()
+        assert sink.value == value
+
+
 @pytest.mark.parametrize("value", [{}, {"subject": "M-104", "trials": [1, None, {"ok": True}]}])
 def test_local_record_survives_save_and_load(value):
     graph = Graph(failed=pytest.fail)
@@ -196,22 +269,22 @@ def test_record_outputs_link_to_get_and_iterator_and_refuse_a_sequence_input():
         graph.connect(request, "response_headers", length, "array")
 
 
-def test_convert_restores_a_registered_target():
-    with patch.dict(ld.CONVERTIBLE):
-        distance = ld.DataType("Centimeters", convert=lambda meters: meters * 100)
-        graph = Graph(failed=pytest.fail)
-        number, convert = graph.add(Number), graph.add(Convert)
-        graph.connect(number, "out", convert, "value")
-        number.value, convert.to = 2, distance.name
-        graph.play()
-        graph.flush()
-        assert convert.sent["out"] == 200
+def test_convert_restores_a_registered_target(isolated_types):
+    distance = ld.register_type(ld.DataType("Centimeters"))
+    ld.register_converter(distance, lambda meters: meters * 100, sources=(ld.Number,))
+    graph = Graph(failed=pytest.fail)
+    number, convert = graph.add(Number), graph.add(Convert)
+    graph.connect(number, "out", convert, "value")
+    number.value, convert.to = 2, distance.name
+    graph.play()
+    graph.flush()
+    assert convert.sent["out"] == 200
 
-        restored = Graph(failed=pytest.fail)
-        _, copy = restored.load(graph.dump(), [Number, Convert])
-        restored.play()
-        restored.flush()
-        assert copy.to == distance.name and copy.sent["out"] == 200
+    restored = Graph(failed=pytest.fail)
+    _, copy = restored.load(graph.dump(), [Number, Convert])
+    restored.play()
+    restored.flush()
+    assert copy.to == distance.name and copy.sent["out"] == 200
 
 
 def test_table_connects_to_lists_of_records_and_rejects_array_wires():
@@ -1072,8 +1145,25 @@ def test_table_disconnect_restores_local_log():
     assert list(table.sent["out"]["p"]) == [3, 7]
 
 
+def test_table_names_an_unlabeled_column_by_its_wire_type():
+    class Mixed(ld.Node):
+        out = ld.Out(ld.Any)
+
+    graph = Graph(failed=pytest.fail)
+    source, table = graph.add(Mixed), graph.add(TableNode)
+    graph.connect(source, "out", table, "columns.0.value")
+    graph.play()
+    graph.flush()
+    for value in (1.0, "two"):
+        source.out = value
+        graph.flush()
+        assert list(table.sent["out"].columns) == ["Any"]
+    assert list(table.sent["out"]["Any"])[-2:] == [1.0, "two"]
+
+
 def test_column_sends_the_cells_of_the_chosen_column_as_an_array():
-    graph = Graph()
+    errors = []
+    graph = Graph(failed=errors.append)
     column, mean = graph.add(Column), graph.add(Mean)
     graph.connect(column, "out", mean, "array")
     graph.play()
@@ -1084,9 +1174,14 @@ def test_column_sends_the_cells_of_the_chosen_column_as_an_array():
     column.column = "mouse"
     graph.flush()
     assert column.sent["out"].tolist() == ["a", "b"]
+    assert errors == [graph.failures()[mean, "update"]]
     column.table = Table({"weight": [3.0]})
     graph.flush()
-    assert "Unknown column 'mouse'" in graph.failing[column, "update"]
+    assert graph.failures()[column, "update"] == "Column: Unknown column 'mouse'."
     column.table = None
     graph.flush()
     assert column.sent["out"] is None and column.inputs["column"].choices == ("",)
+    column.table = Table({"mouse": [4.0, 6.0]})
+    graph.flush()
+    assert mean.out == 5.0
+    assert [error.node for error in errors] == [mean, column] and not graph.failures()

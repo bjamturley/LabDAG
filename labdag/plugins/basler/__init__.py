@@ -3,7 +3,7 @@
 import threading
 
 import labdag as ld
-from labdag.images import Image, ImagePreview, ImageType
+from labdag.media.images import Image, ImagePreview, ImageType
 
 # Frame fields that require the camera to append a data chunk.
 CHUNKS = {
@@ -45,7 +45,11 @@ class BaslerCamera(ImagePreview, ld.Node):
     raw = ld.Out(ld.Array)
     frame_ready = ld.Out(ld.Trigger)
 
-    camera = None
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.camera = None
+        self.settings = None
+        self.thread = None
 
     def hidden_ports(self):
         if self.mode == "Hardware":
@@ -54,23 +58,25 @@ class BaslerCamera(ImagePreview, ld.Node):
             return {"line"}
         return {"line", "capture"}
 
-    def start(self):
-        self.touch()
-
-    def update(self, ports):
+    def configuration(self):
         chunks = frozenset(CHUNKS[m.field] for m in self.metadata if m.field in CHUNKS)
         line = self.line if self.mode == "Hardware" else ""
-        settings = self.serial, self.mode, line, self.pixel_format, chunks
-        if self.camera is None or self.settings != settings:
-            self.stop()
-            self.connected = False
-            self.open_camera(chunks)
-            self.settings = settings
-            self.connected = True
-        elif ports & {"exposure_us", "gain"}:
+        return self.serial, self.mode, line, self.pixel_format, chunks
+
+    def start(self):
+        self.stop()
+        self.settings = self.configuration()
+        self.connected = False
+        self.open_camera(self.settings[-1])
+        self.connected = True
+
+    def update(self, ports):
+        if self.camera is None or self.configuration() != self.settings:
+            self.graph.call(self.start)
+        elif self.camera is not None and ports & {"exposure_us", "gain"}:
             self.set_controls(self.camera, ports)
 
-        if "capture" in ports and self.mode == "Software":
+        if "capture" in ports and self.mode == "Software" and self.camera is not None:
             from pypylon import pylon
 
             camera = self.camera

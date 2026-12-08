@@ -121,6 +121,7 @@ def test_convert_lists_signal_samples_and_writes_whole_numbers_as_wires_do():
         (ld.Any, [{"a": 1}], ("Text", "Bool", "List", "Table")),
         (ld.Any, np.zeros((3, 2)), ("Text", "Array", "List", "Image", "Shape", "Table")),
         (ld.Any, np.zeros(2), ("Text", "Array", "List", "Image", "Point", "Table")),
+        (ld.Array, [1.0, 2.0], ("Text", "Array", "List")),
     ],
 )
 def test_conversion_choices_follow_the_source(kind, value, expected):

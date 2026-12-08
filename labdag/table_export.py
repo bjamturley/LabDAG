@@ -5,11 +5,11 @@ import hashlib
 import json
 import math
 import os
+import pathlib
 import pickle
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import date, time
-from pathlib import Path
 
 import numpy as np
 from PyQt6.QtCore import QIODevice, QSaveFile
@@ -142,7 +142,7 @@ class TableExport:
         self.stamp = None
 
     def save(self, table, path, file_format, overwrite):
-        path = Path(path).absolute()
+        path = pathlib.Path(path).absolute()
         if self.destination != (path, file_format):
             self.close()
             self.destination = path, file_format

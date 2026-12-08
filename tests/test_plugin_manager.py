@@ -10,8 +10,8 @@ from PyQt6.QtWidgets import QMenuBar, QPushButton, QToolButton
 
 from labdag import loader
 from labdag.loader import load, optional
-from labdag.ui import Window
 from labdag.ui.plugins import installed, set_installed
+from labdag.ui.window import Window
 
 
 @pytest.fixture

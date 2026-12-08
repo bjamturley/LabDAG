@@ -1,9 +1,9 @@
 """Lines of text to and from a serial port."""
 
-from PyQt6.QtCore import QIODevice
-from PyQt6.QtSerialPort import QSerialPort, QSerialPortInfo
+from PyQt6.QtSerialPort import QSerialPort
 
 import labdag as ld
+from labdag.media.serial import open_port
 
 MENU = "system"
 
@@ -24,20 +24,24 @@ class Serial(ld.Node):
     connected = ld.Out(ld.Bool)
     out = ld.Out(ld.Text)
     received = ld.Out(ld.Trigger)
-    link = None
+
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.link = None
+        self.settings = None
 
     def start(self):
-        self.settings = None
-        self.touch()
+        settings = (self.port, self.baud_rate) if self.enabled else ()
+        self.stop()
+        self.settings = settings
+        self.connected = False
+        if settings:
+            self.open(*settings)
 
     def update(self, ports):
         settings = (self.port, self.baud_rate) if self.enabled else ()
         if self.settings != settings:
-            self.stop()
-            self.settings = settings
-            self.connected = False
-            if settings:
-                self.open(*settings)
+            self.graph.call(self.start)
         if "send" in ports:
             if self.link is None:
                 raise ValueError("Enable the port before sending.")
@@ -45,12 +49,7 @@ class Serial(ld.Node):
                 raise OSError(self.link.errorString())
 
     def open(self, port, baud_rate):
-        if not port:
-            found = ", ".join(sorted(info.portName() for info in QSerialPortInfo.availablePorts()))
-            raise ValueError(f"Enter a port. This computer has: {found or 'none'}.")
-        link = QSerialPort(port)
-        if not link.setBaudRate(int(baud_rate)) or not link.open(QIODevice.OpenModeFlag.ReadWrite):
-            raise OSError(f"{port}: {link.errorString()}")
+        link = open_port(port, baud_rate)
         self.link = link
         link.readyRead.connect(self.read)
         link.errorOccurred.connect(self.port_error)

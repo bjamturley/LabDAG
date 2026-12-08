@@ -1,17 +1,13 @@
 """Nodes that collect values and group them."""
 
+import pathlib
 import sqlite3
-from dataclasses import replace
-from pathlib import Path
 
 import numpy as np
 
 import labdag as ld
-from labdag.images import Image as ImageValue
-from labdag.images import ImagePreview, ImageType
-from labdag.preview import RecordView
+from labdag import signals, tables
 from labdag.signals import SAMPLE_RATE, SignalType
-from labdag.signals import Signal as SignalValue
 from labdag.tables import (
     SQLITE_SUFFIXES,
     TABLE_SUFFIXES,
@@ -25,9 +21,6 @@ from labdag.tables import (
     read_relation,
     read_table_file,
 )
-from labdag.tables import Table as TableValue
-from labdag.video import GraphicsNode, ImageBufferType, VideoType, animated_file, check_frame_rate
-from labdag.video import ImageBuffer as BufferValue
 
 from .functions.arrays import sequence
 
@@ -60,8 +53,11 @@ def collector(kind_id, kind, item_type, empty, add):
         size = ld.In(ld.Number, None)
         clear = ld.In(ld.Trigger)
         out = ld.Out(kind, like="value", show_value=True)
-        items = empty
-        last_size = None
+
+        def __init__(self, graph: ld.Graph) -> None:
+            super().__init__(graph)
+            self.items = empty.copy()
+            self.last_size = None
 
         def hidden_ports(self):
             return {"append", "clear"} if self.uses_value else set()
@@ -82,7 +78,7 @@ def collector(kind_id, kind, item_type, empty, add):
                 raise ValueError("Size must be blank or a nonnegative whole number.")
             if not supplied:
                 if "clear" in ports:
-                    self.items = empty
+                    self.items = empty.copy()
                 if "append" in ports:
                     self.items = add(self.items, self.append)
             self.items = newest(self.items, size)
@@ -121,10 +117,12 @@ class Record(ld.Node):
             self.out = self.value
 
     def figure(self):
+        from labdag.widgets import RecordView
+
         return RecordView()
 
     def draw(self, figure):
-        figure.display(self.sent.get("out"))
+        figure.display(self.out)
 
 
 class TableInput(ld.In):
@@ -133,8 +131,8 @@ class TableInput(ld.In):
 
     def receive(self, value):
         if isinstance(value, list):
-            return TableValue.from_records(value)
-        if value is not None and not isinstance(value, (TableValue, str)):
+            return tables.Table.from_records(value)
+        if value is not None and not isinstance(value, (tables.Table, str)):
             raise ValueError(f"{self.name} expects a table, a list of records, or a file path.")
         return value
 
@@ -150,12 +148,7 @@ class Table(TablePreview, ld.ObjectNode):
 
     KIND = "labdag.table"
     value = TableInput(
-        replace(
-            TableType,
-            name="Table or List or Path",
-            takes=(TableType, ld.List, ld.Path, ld.Text),
-            is_union=True,
-        ),
+        TableType.union(ld.List, ld.Path, takes=(ld.Text,)),
         drop_files=TABLE_SUFFIXES,
     )
     reload = ld.In(ld.Trigger)
@@ -178,7 +171,7 @@ class Table(TablePreview, ld.ObjectNode):
 
     def read_path(self, path):
         table = read_table_file(path, read_sqlite=self.read_sqlite)
-        if Path(path).suffix.lower() not in SQLITE_SUFFIXES:
+        if pathlib.Path(path).suffix.lower() not in SQLITE_SUFFIXES:
             self.set_choices("table", ("",), None)
         return table
 
@@ -196,7 +189,7 @@ class Table(TablePreview, ld.ObjectNode):
         hidden = {"clear", "columns"} if self.uses_value else set()
         if not isinstance(path, str) or not path:
             hidden.update(("reload", "table"))
-        elif Path(path).suffix.lower() not in SQLITE_SUFFIXES:
+        elif pathlib.Path(path).suffix.lower() not in SQLITE_SUFFIXES:
             hidden.add("table")
         return hidden
 
@@ -216,14 +209,14 @@ class Table(TablePreview, ld.ObjectNode):
             self.history.clear()
             self.cleared_rows += self.row_count
             self.row_count = 0
-        append = any(port.endswith(".value") for port in ports)
+        append = any(entry.changed(ports, "value") for entry in self.columns)
         history, columns = {}, {}
         entries = self.columns
         for entry, name in zip(entries, distinct_names(column_labels(entries)), strict=True):
-            log = self.history.get(entry.prefix) or LogColumn(self.row_count)
+            log = self.history.get(entry.key) or LogColumn(self.row_count)
             if append:
                 log.append(entry.value)
-            history[entry.prefix] = log
+            history[entry.key] = log
             columns[name] = log.snapshot()
         if tuple(history) != tuple(self.history):
             self.log_token = object() if not self.row_count else None
@@ -236,7 +229,7 @@ class Table(TablePreview, ld.ObjectNode):
             for entry in entries
         ):
             self.log_token = None
-        self.out = TableValue(
+        self.out = tables.Table(
             columns,
             row_count=self.row_count,
             log_token=self.log_token,
@@ -247,57 +240,6 @@ class Table(TablePreview, ld.ObjectNode):
         super().draw(figure)
         if not self.uses_value:
             figure.scrollToBottom()
-
-
-class Image(ImagePreview, ld.Node):
-    """Shows and sends the image from its input wire or selected file."""
-
-    KIND = "labdag.image"
-    value = ld.In(ImageType, drop_files=("image",))
-    out = ld.Out(ImageType, like="value")
-
-    def update(self, ports):
-        if self.value is not None or self.sent:
-            self.out = self.value
-
-
-class ImageBuffer(ld.Node):
-    """Keeps the latest images in arrival order. Capacity sets the maximum frame count.
-
-    Each image sends a snapshot, even before the buffer fills. FPS sets the playback and
-    export rate. A clear trigger empties the buffer.
-    """
-
-    KIND = "labdag.image_buffer"
-    image = ld.In(ImageType)
-    capacity = ld.In(ld.Number, 30)
-    fps = ld.In(ld.Number, 30)
-    clear = ld.In(ld.Trigger)
-    out = ld.Out(ImageBufferType)
-
-    def update(self, ports):
-        if not float(self.capacity).is_integer() or self.capacity < 1:
-            raise ValueError("Capacity must be a positive whole number.")
-        check_frame_rate(self.fps)
-        previous = self.sent.get("out")
-        frames = previous.frames if previous is not None and "clear" not in ports else ()
-        if "image" in ports and self.image is not None:
-            if self.image.isNull():
-                raise ValueError("The image is empty.")
-            frames = (*frames, ImageValue(self.image.copy()))
-        if frames or "clear" in ports:
-            self.out = BufferValue(frames[-int(self.capacity) :], self.fps)
-
-
-class Video(GraphicsNode):
-    """Plays a file or an image buffer, or shows the current frame from another Video.
-
-    Image inputs receive each frame. Video inputs receive the clip with its playback position.
-    """
-
-    KIND = "labdag.video"
-    value = ld.In(VideoType, drop_files=("video", animated_file))
-    out = ld.Out(VideoType, like="value")
 
 
 class Signal(ld.Node):
@@ -312,23 +254,23 @@ class Signal(ld.Node):
     out = ld.Out(SignalType, like="value")
 
     def update(self, ports):
-        if isinstance(self.value, SignalValue):
+        if isinstance(self.value, signals.Signal):
             if "value" in ports or not self.sent:
                 self.out = self.value
         elif self.value is not None:
-            self.out = SignalValue(self.value, self.sample_rate)
-        elif self.sent and self.sent["out"] is not None:
+            self.out = signals.Signal(self.value, self.sample_rate)
+        elif self.out is not None:
             self.out = None
 
     def figure(self):
-        from .figures import Chart
+        from labdag.widgets import Chart
 
         return Chart(bars=False, dots=False)
 
     def draw(self, figure):
-        from .figures import plot_waveform
+        from labdag.widgets import plot_waveform
 
-        plot_waveform(figure, self.sent.get("out"))
+        plot_waveform(figure, self.out)
 
 
 class Bundle(ld.Node):

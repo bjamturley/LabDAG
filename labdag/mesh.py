@@ -1,18 +1,23 @@
 """Cartesian 3D points, primitives, and indexed triangle meshes."""
 
+from __future__ import annotations
+
 import json
-from dataclasses import dataclass, replace
+import pathlib
+from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import cached_property
 from math import dist, isfinite
 from numbers import Real
 from operator import attrgetter
-from pathlib import Path
+from typing import ClassVar
 
 import numpy as np
 import shapely
+from numpy.typing import ArrayLike
 
+import labdag as ld
 from labdag.geometry import Shape
-from labdag.graph import DataType, In, List, Text
 
 MESH_SUFFIXES = (".obj", ".stl", ".ply", ".off", ".glb", ".gltf")
 
@@ -26,11 +31,11 @@ def mesh_preview():
     return view, lambda value: view.set_mesh(getattr(value, "mesh", value))
 
 
-def read_mesh(path):
+def read_mesh(path: str | pathlib.Path) -> Mesh:
     """Reads triangle geometry from a local file in scene coordinates."""
     import trimesh
 
-    path = Path(path)
+    path = pathlib.Path(path)
     suffix = path.suffix.lower()
     if suffix not in MESH_SUFFIXES:
         raise ValueError(f"Unsupported mesh format. Choose one of {', '.join(MESH_SUFFIXES)}.")
@@ -46,71 +51,78 @@ class Point3D:
     x: float
     y: float
     z: float
+    wire_type: ClassVar[ld.DataType[Point3D]]
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if not all(
             isinstance(n, Real) and not isinstance(n, bool) and isfinite(n) for n in self.xyz
         ):
             raise ValueError("A 3D point requires three finite numbers.")
 
     @property
-    def xyz(self):
+    def xyz(self) -> tuple[float, float, float]:
         return (self.x, self.y, self.z)
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{self.x:g}, {self.y:g}, {self.z:g}"
 
     @classmethod
-    def parse(cls, text):
+    def parse(cls, text: str) -> Point3D:
         x, y, z = text.split(",")
         return cls(float(x), float(y), float(z))
 
-    def distance(self, other):
+    def distance(self, other: Point3D) -> float:
         return dist(self.xyz, other.xyz)
 
-    def center(self):
+    def center(self) -> Point3D:
         return self
 
+    def coordinates(self) -> dict[str, float]:
+        return {"x": float(self.x), "y": float(self.y), "z": float(self.z)}
 
-Point3DType = Point3D.wire_type = DataType(
-    "Point3D",
-    Point3D(0, 0, 0),
-    "#6d86b5",
-    parse=Point3D.parse,
-    encode=lambda p: {"x": float(p.x), "y": float(p.y), "z": float(p.z)},
-    decode=lambda data: Point3D(**data),
+
+Point3DType = Point3D.wire_type = ld.register_type(
+    ld.DataType(
+        "Point3D",
+        Point3D(0, 0, 0),
+        "#6d86b5",
+        parse=Point3D.parse,
+        encode=Point3D.coordinates,
+        decode=lambda data: Point3D(**data),
+    )
 )
-MeshType = DataType(
-    "Mesh",
-    color="#7976ad",
-    preview=mesh_preview,
-    encode=lambda m: {"vertices": m.vertices.tolist(), "faces": m.faces.tolist()},
-    decode=lambda data: Mesh(**data),
-    load_file=read_mesh,
-    file_filter=f"Mesh files ({' '.join('*' + suffix for suffix in MESH_SUFFIXES)});;All files (*)",
+MeshType: ld.DataType[Mesh] = ld.register_type(
+    ld.DataType(
+        "Mesh",
+        color="#7976ad",
+        encode=lambda m: {"vertices": m.vertices.tolist(), "faces": m.faces.tolist()},
+        decode=lambda data: Mesh(**data),
+        load_file=read_mesh,
+        file_filter=f"Mesh files ({' '.join('*' + ext for ext in MESH_SUFFIXES)});;All files (*)",
+    )
 )
-CubeType = DataType(
-    "Cube",
-    color="#718ac4",
-    preview=mesh_preview,
-    casts={MeshType: attrgetter("mesh")},
-    encode=lambda c: {"center": Point3DType.encode(c.center()), "side": float(c.side)},
-    decode=lambda data: Cube(Point3DType.decode(data["center"]), data["side"]),
+CubeType: ld.DataType[Cube] = ld.register_type(
+    ld.DataType(
+        "Cube",
+        color="#718ac4",
+        encode=lambda c: {"center": c.origin.coordinates(), "side": float(c.side)},
+        decode=lambda data: Cube(Point3D(**data["center"]), data["side"]),
+    )
 )
-SphereType = DataType(
-    "Sphere",
-    color="#857bc0",
-    preview=mesh_preview,
-    casts={MeshType: attrgetter("mesh")},
-    encode=lambda s: {
-        "center": Point3DType.encode(s.center()),
-        "radius": float(s.radius),
-        "resolution": int(s.resolution),
-    },
-    decode=lambda data: Sphere(
-        Point3DType.decode(data["center"]), data["radius"], data["resolution"]
-    ),
+ld.register_cast(CubeType, MeshType, attrgetter("mesh"))
+SphereType: ld.DataType[Sphere] = ld.register_type(
+    ld.DataType(
+        "Sphere",
+        color="#857bc0",
+        encode=lambda s: {
+            "center": s.origin.coordinates(),
+            "radius": float(s.radius),
+            "resolution": int(s.resolution),
+        },
+        decode=lambda data: Sphere(Point3D(**data["center"]), data["radius"], data["resolution"]),
+    )
 )
+ld.register_cast(SphereType, MeshType, attrgetter("mesh"))
 
 
 def numeric_rows(values, label):
@@ -131,16 +143,14 @@ def numeric_rows(values, label):
     return rows
 
 
-class MeshRowsInput(In):
+class MeshRowsInput(ld.In):
     """Accepts editable JSON rows and numeric rows from List or Array wires."""
 
     def __init__(self):
-        kind = replace(
-            Text | List,
-            default=None,
-            encode=lambda rows: rows if isinstance(rows, str) else json.dumps(rows.tolist()),
-        )
-        super().__init__(kind, "[]")
+        super().__init__(ld.Text | ld.List, "[]")
+
+    def encode(self, value: str | np.ndarray) -> str:
+        return value if isinstance(value, str) else json.dumps(value.tolist())
 
     def receive(self, value):
         if value is None:
@@ -155,9 +165,9 @@ class Mesh:
     faces: np.ndarray
     wire_type = MeshType
 
-    def __post_init__(self):
-        vertices = numeric_rows(self.vertices, "Vertices").astype(float)
-        faces = numeric_rows(self.faces, "Faces")
+    def __init__(self, vertices: ArrayLike | Sequence[Point3D], faces: ArrayLike) -> None:
+        vertices = numeric_rows(vertices, "Vertices").astype(float)
+        faces = numeric_rows(faces, "Faces")
         if faces.dtype.kind == "f" and not np.equal(faces, np.floor(faces)).all():
             raise ValueError("Face indexes must be whole numbers.")
         if (faces < 0).any() or (faces >= len(vertices)).any():
@@ -169,27 +179,28 @@ class Mesh:
         if (self.face_areas == 0).any():
             raise ValueError("Each face needs three vertices that span a triangle.")
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"{len(self.vertices)} vertices, {len(self.faces)} faces"
 
     @cached_property
-    def edges(self):
+    def edges(self) -> np.ndarray:
         edges = self.faces[:, [(0, 1), (1, 2), (2, 0)]].reshape(-1, 2)
         return np.unique(np.sort(edges, axis=1), axis=0)
 
     @cached_property
-    def face_areas(self):
+    def face_areas(self) -> np.ndarray:
         a, b, c = self.vertices[self.faces].transpose(1, 0, 2)
-        return np.hypot.reduce(np.cross(b - a, c - a), axis=1) / 2
+        x, y, z = np.cross(b - a, c - a).T
+        return np.hypot(np.hypot(x, y), z) / 2
 
-    def center(self):
+    def center(self) -> Point3D | None:
         if not len(self.faces):
             return None
         centers = self.vertices[self.faces].mean(axis=1)
         centroid = np.average(centers, axis=0, weights=self.face_areas)
         return Point3D(*centroid)
 
-    def project(self, plane):
+    def project(self, plane: str) -> Shape:
         """Unites the projected face areas in the chosen plane's coordinate units."""
         axes = {"XY": (0, 1), "XZ": (0, 2), "YZ": (1, 2)}[plane]
         triangles = self.vertices[:, axes][self.faces]
@@ -214,17 +225,17 @@ class Cube:
     side: float
     wire_type = CubeType
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         positive_length(self.side, "Side length")
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"Cube at {self.origin}, side {self.side:g}"
 
-    def center(self):
+    def center(self) -> Point3D:
         return self.origin
 
     @cached_property
-    def mesh(self):
+    def mesh(self) -> Mesh:
         corners = np.array(
             [
                 (-1, -1, -1),
@@ -261,20 +272,20 @@ class Sphere:
     resolution: int = 24
     wire_type = SphereType
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         positive_length(self.radius, "Radius")
         n = self.resolution
         if not isinstance(n, Real) or not 3 <= n <= 256 or int(n) != n:
             raise ValueError("Sphere resolution must be a whole number from 3 to 256.")
 
-    def __str__(self):
+    def __str__(self) -> str:
         return f"Sphere at {self.origin}, radius {self.radius:g}"
 
-    def center(self):
+    def center(self) -> Point3D:
         return self.origin
 
     @cached_property
-    def mesh(self):
+    def mesh(self) -> Mesh:
         sectors = int(self.resolution)
         bands = max(2, (sectors + 1) // 2)
         latitude = np.linspace(0, np.pi, bands + 1)[1:-1, None]

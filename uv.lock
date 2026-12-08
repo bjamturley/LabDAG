@@ -1292,6 +1292,8 @@ mouselite = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "av", version = "18.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "av", version = "19.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -1320,6 +1322,7 @@ provides-extras = ["basler", "mne", "mouselite"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "av" },
     { name = "pytest" },
     { name = "ruff" },
 ]

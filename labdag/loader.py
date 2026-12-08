@@ -3,21 +3,25 @@
 import ast
 import importlib
 import logging
+import pathlib
 import pkgutil
 import re
 import shutil
 import sys
+import sysconfig
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
+from importlib.machinery import PathFinder
 from importlib.metadata import PackageNotFoundError, distribution, entry_points, metadata
 from itertools import chain
-from pathlib import Path
 
-from labdag.graph import CONVERTIBLE, DataType, Node, node_kinds
+from labdag.node import Node, node_kinds
+from labdag.types import DataType, TypeNameConflict, registration_scope
+from labdag.ui import ui_registration_scope
 
 log = logging.getLogger(__name__)
 
-BUNDLED = Path(__file__).resolve().with_name("plugins")
+BUNDLED = pathlib.Path(__file__).resolve().with_name("plugins")
 
 # The folder of a plugin folder that holds the built-in plugins, which always load. Each
 # module or package beside it is an optional plugin.
@@ -92,7 +96,7 @@ def extras() -> dict[str, tuple[str, ...]]:
     return {name: tuple(packages) for name, packages in found.items()}
 
 
-def describe(path: Path) -> tuple[str | None, str]:
+def describe(path: pathlib.Path) -> tuple[str | None, str]:
     """The MENU constant and the first line of the docstring of a module, without importing it."""
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -108,12 +112,12 @@ def describe(path: Path) -> tuple[str | None, str]:
     return menu, summary
 
 
-def package_name(folder: Path) -> str:
+def package_name(folder: pathlib.Path) -> str:
     """The import name of a plugin folder."""
     return "labdag.plugins" if folder.resolve() == BUNDLED else folder.name
 
 
-def optional(folder: Path = BUNDLED) -> list[Plugin]:
+def optional(folder: pathlib.Path = BUNDLED) -> list[Plugin]:
     """Lists the plugins that a user can turn on.
 
     The modules and packages beside the default folder come first, by name, then the plugins
@@ -149,7 +153,7 @@ def install_command(extra: str) -> tuple[list[str], str | None]:
     present, as a sync removes the packages of the extras it does not name. Any other
     installation adds the extra with pip.
     """
-    root = Path(__file__).resolve().parents[1]
+    root = pathlib.Path(__file__).resolve().parents[1]
     uv = shutil.which("uv")
     if uv and (root / "pyproject.toml").is_file():
         present = [
@@ -162,7 +166,7 @@ def install_command(extra: str) -> tuple[list[str], str | None]:
     return [sys.executable, "-m", "pip", "install", f"{DISTRIBUTION}[{extra}]"], None
 
 
-def modules(folder: Path, package: str, menu: str = "") -> Iterator[tuple[str, str]]:
+def modules(folder: pathlib.Path, package: str, menu: str = "") -> Iterator[tuple[str, str]]:
     """Names each module and package under a folder, with its place in the menu.
 
     A package holds its modules as a menu below its own, so its place is "<package>.<module>".
@@ -189,11 +193,11 @@ def claim(module, owners: dict[str, tuple[DataType, str]], plugin: str):
         if isinstance(value, DataType) and not value.is_union:
             kind, owner = owners.setdefault(value.name, (value, plugin))
             if kind is not value and owner != plugin:
-                raise ValueError(f"{owner} defines another type named {value.name}.")
+                raise TypeNameConflict(value.name)
 
 
 def load(
-    folder: Path = BUNDLED,
+    folder: pathlib.Path = BUNDLED,
     failed: dict[str, str] | None = None,
     enabled: Collection[str] | None = None,
 ) -> dict[str, list[type[Node]]]:
@@ -217,49 +221,83 @@ def load(
             claim(module, owners, "labdag")
     plugins = {}
     kinds = {}
+    available = optional(folder)
+    package = package_name(folder)
+    plugin_roots = {"labdag", package.partition(".")[0]}
+    plugin_roots.update(plugin.module.partition(".")[0] for plugin in available)
+    local_root = folder.resolve()
+    if local_root != BUNDLED:
+        local_root = local_root.parent
+    libraries = {
+        pathlib.Path(sysconfig.get_path(kind)).resolve()
+        for kind in ("purelib", "platlib", "stdlib", "platstdlib")
+    }
 
     def add_module(name, place, plugin):
         nonlocal kinds, owners
-        converters = CONVERTIBLE.copy()
+        loaded = set(sys.modules)
         try:
-            module = importlib.import_module(name)
-            classes = [
-                cls
-                for cls in vars(module).values()
-                if isinstance(cls, type) and issubclass(cls, Node) and cls.__module__ == name
-            ]
-            claimed = owners.copy()
-            claim(module, claimed, plugin)
-            kinds = node_kinds(classes, kinds)
-            owners = claimed
+            with registration_scope(), ui_registration_scope():
+                module = importlib.import_module(name)
+                classes = [
+                    cls
+                    for cls in vars(module).values()
+                    if isinstance(cls, type) and issubclass(cls, Node) and cls.__module__ == name
+                ]
+                claimed = owners.copy()
+                claim(module, claimed, plugin)
+                kinds = node_kinds(classes, kinds)
+                owners = claimed
         except Exception as error:
-            CONVERTIBLE.clear()
-            CONVERTIBLE.update(converters)
-            log.exception("Plugin %s failed to load", name)
+            # Retry imports whose type and widget registrations the scopes rolled back.
+            imported = sys.modules.keys() - loaded
+            spec = PathFinder.find_spec(plugin.partition(".")[0])
+            package_dirs = [
+                pathlib.Path(path).resolve()
+                for path in (spec.submodule_search_locations if spec else ()) or ()
+            ]
+            for path in sorted(imported, key=len, reverse=True):
+                if path.partition(".")[0] not in plugin_roots:
+                    origin = getattr(sys.modules[path], "__file__", None)
+                    if not origin or not origin.endswith((".py", ".pyc")):
+                        continue
+                    file = pathlib.Path(origin).resolve()
+                    if not any(file.is_relative_to(directory) for directory in package_dirs) and (
+                        not file.is_relative_to(local_root)
+                        or any(file.is_relative_to(library) for library in libraries)
+                    ):
+                        continue
+                module = sys.modules.pop(path)
+                parent_name, _, attr = path.rpartition(".")
+                package_module = sys.modules.get(parent_name)
+                if package_module and vars(package_module).get(attr) is module:
+                    delattr(package_module, attr)
+            message = str(error)
+            if isinstance(error, TypeNameConflict) and error.name in owners:
+                owner = owners[error.name][1]
+                message = f"{owner} defines another type named {error.name}."
+            log.exception("Plugin %s failed to load: %s", name, message)
             if failed is not None:
-                failed[place] = str(error)
+                failed[place] = message
             return None
+        if failed is not None:
+            failed.pop(place, None)
         menu = getattr(module, "MENU", place)
         plugins.setdefault(menu, [])
         for cls in classes:
             plugins.setdefault(getattr(cls, "MENU", menu), []).append(cls)
         return module
 
-    built_in = f"{package_name(folder)}.{DEFAULT}"
+    built_in = f"{package}.{DEFAULT}"
     for name, place in modules(folder / DEFAULT, built_in):
         add_module(name, place, built_in)
-    for plugin in optional(folder):
+    for plugin in available:
         if enabled is not None and plugin.name not in enabled:
             continue
         module = add_module(plugin.module, plugin.name, plugin.module)
         for path in getattr(module, "__path__", ()):
-            for name, place in modules(Path(path), plugin.module, plugin.name + "."):
+            for name, place in modules(pathlib.Path(path), plugin.module, plugin.name + "."):
                 add_module(name, place, plugin.module)
-
-    # A module can already be in the import cache when the loader accepts its types.
-    CONVERTIBLE.update(
-        {name: kind for name, (kind, _) in owners.items() if kind.convert is not None}
-    )
 
     def rank(plugin):
         top = plugin[0].partition(".")[0]

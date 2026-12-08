@@ -25,7 +25,7 @@ uv sync
 uv run labdag
 ```
 
-Plugins can also be managed in editor. Click `+` beside the component menu to install extra plugins and LabDAG will handle its dependencies (via `uv sync --extra mne`, for example). 
+Manage optional plugins inside the editor as well. Click `+` beside the component menu to install extra plugins and their dependencies (for example, `uv sync --extra mne`).
 
 Pass a `.dag` file to open it at launch:
 
@@ -35,38 +35,50 @@ uv run labdag experiment.dag
 
 ## How It Works
 
-A node subclasses `labdag.Node` and declares its ports as class attributes: `In` for an input, `Out` for an output, `Stack` for rows that users add and remove, and `FileInput` for a file picker. Each port carries a `DataType`, which sets the color of its wires and the types it accepts. The built-in types cover numbers, text, Booleans, triggers, colors, arrays, lists, records, tables, signals, images, video, 2D and 3D geometry, and dates.
+### Ports and types
 
-A `Graph` holds the nodes and the wires between them. One thread owns the graph, and the graph plays or pauses as a unit:
+Declare ports on a subclass of `labdag.Node`. On the class, `In` and `Out` return their descriptors. On a node, an input returns its current value and an output returns the last value it sent. An output starts at `None`. Assign an input to deliver a value or assign an output to send one. Call `node.fire("trigger")` or `graph.fire(node, "trigger")` for a discrete trigger action.
 
-- `play()` calls `start()` on every node. `pause()` calls `stop()`, and each node keeps its values.
-- A node's `update()` runs when its inputs receive values, after the nodes upstream of it.
-- A device thread hands data to the graph thread with `self.post()`, or assigns an output. `self.background()` runs slow work on a worker thread.
-- Wires pass references. Copy a value before you change it in place.
+A `Stack` holds ordered rows. Each `Entry` has a stable `key` and a current zero-based `index`. Use `row.changed(ports, "value")`, `row.wired("value")`, and `row.input_type("value")` inside a node. Use `row.port("value")` as the port name in a graph connection.
 
-The docstrings in [labdag/graph.py](labdag/graph.py) cover every port option, node method, and scheduling rule.
+A `DataType` defines wire color, default value, text parsing, file loading, and serialization. Use `A | B` for inputs that accept either type. A union keeps the first member's default and color and dispatches to member file loaders, codecs, and previews. An `Out(ld.Any, like="value")` forwards the wire type of its input. A plugin can register a type, Python class, implicit wire cast, explicit conversion, port editor, or preview. See the [plugin guide](docs/plugin-guide.md).
 
-### Headless Use
+## Execution Model
 
-The graph runs without the editor. Call `graph.flush()` after `play()` and after each value you push:
+The thread that creates the graph owns topology and runs node callbacks. A GUI connects `wake` to its event loop. A headless script calls `flush()` on the graph thread.
+
+- `play()` applies queued input edits and calls each node's `start()`. Call `flush()` to run the first updates. `pause()` calls `stop()`, cancels queued worker jobs, and retains port values. A node can request an update on resume with `self.touch()` in `start()`.
+- The scheduler marks new nodes dirty. While the graph plays, `flush()` calls `update(ports)` in topological order. The set contains input names, stack names for row edits, names of changed row ports, and names passed to `touch(name)`. The initial set can be empty or include populated stacks and pending input changes. The scheduler skips an update while a required input holds `None`. It drops the port names and trigger pulses of each skipped update.
+- Input assignment outside a flush queues delivery. Call `flush()` before reading the new value. Inside an update, output assignment propagates to connected inputs. A second emission on the same output waits for downstream nodes to process the first. A trigger input reads `True` during its pulse and resets afterward. A Boolean input on a trigger wire receives both levels.
+- A generator update can `yield` between outputs. The scheduler resumes the coroutine after downstream updates and their background jobs. A new input or a stopped node cancels the suspended coroutine.
+- Call `self.background(work, done)` on the graph thread to run work on the node's worker thread. The graph calls `done(result)` during a later flush. A device thread can call `self.post(action, *args)` to queue a callback for the graph thread. The graph drops callbacks from an earlier run after a pause. A flush processes available work. Call it again when a worker posts a result.
+- Wires pass Python object references. Copy an array or other mutable value before changing data that another node still uses.
+- A headless `Graph()` raises node exceptions at the call that runs the work, usually `flush()`. Its `load()` raises when a plugin is absent or a saved file fails to open, and leaves the graph unchanged. The editor passes a `failed` callback to display the failure and continue. Scripts can pass their own callback for the same behavior.
+
+### Headless example
 
 ```python
-from labdag.graph import Graph
+import labdag as ld
 from labdag.plugins.default.functions.arrays import Mean
 from labdag.plugins.default.objects import List
 
-graph = Graph()
+graph = ld.Graph()
 samples = graph.add(List)
 mean = graph.add(Mean)
 samples.size = 2
 graph.connect(samples, "out", mean, "array")
 graph.play()
-for sample in (10, 20, 30):
-    samples.append = sample
+try:
     graph.flush()
-print(mean.sent["out"])  # 25.0
-graph.pause()
+    for sample in (10, 20, 30):
+        samples.append = sample
+        graph.flush()
+    print(mean.out)  # 25.0
+finally:
+    graph.pause()
 ```
+
+The graph, descriptors, registry, and pure data classes work without Qt. The editor and Qt media nodes use the Qt bindings. Import the `Image`, `ImageBuffer`, and `Video` nodes from `labdag.plugins.default.media` and reusable widgets from `labdag.widgets`.
 
 ## Using the Editor
 
@@ -85,7 +97,7 @@ Copy, paste, duplicate (`Ctrl+D`), undo, and redo use the standard shortcuts.
 
 ### Chips
 
-Select two or more connected nodes and click `Create Chip` to collapse them into one reusable node. A chip exposes every unwired, unlocked port and every port wired outside the chip. Right-click a port to lock it. Double-click below the chip's header to edit inside, and press `Escape` to return.
+Select two or more connected nodes and click `Create Chip` to collapse them into one reusable node. A chip exposes every unwired, unlocked port and every port that connects outside the chip. Right-click a port to lock it. Double-click below the chip's header to edit inside, and press `Escape` to return.
 
 `Save Chip` adds the chip to the `Chips` shelf, which keeps its files in your user data folder (`%LOCALAPPDATA%\LabDAG\chips` on Windows). Chips nest.
 
@@ -126,71 +138,14 @@ LabDAG discovers node classes in `labdag.plugins` and in installed packages that
 sensors = "lab_sensors"
 ```
 
-Give each node class its own `KIND`, such as `"lab_sensors.scale"`. Saved canvases find the class by this name, so keep it when you rename or move the class. The modules in [labdag/plugins/default](labdag/plugins/default) show each pattern in use.
+Give each node class a unique `KIND` in `plugin.name` form, such as `"lab_sensors.scale"`. Saved canvases find the class by this name, so keep it when you rename or move the class. The modules in [labdag/plugins/default](labdag/plugins/default) show each pattern in use.
 
-### Minimal Processing Node
-
-```python
-import labdag as ld
-
-
-class Scale(ld.Node):
-    """Multiplies an incoming number by a factor."""
-
-    KIND = "lab_sensors.scale"
-    value = ld.In(ld.Number)
-    factor = ld.In(ld.Number, 1.0)
-    out = ld.Out(ld.Number, like="value")
-
-    def update(self, ports):
-        self.out = self.value * self.factor
-```
-
-### Hardware or Streaming Node
-
-Open sockets, threads, or device handles in `start()`, close them in `stop()`, and hand incoming data to the graph thread with `self.post()`:
-
-```python
-import threading
-
-import labdag as ld
-
-
-class SensorStream(ld.Node):
-    """Reads samples from a device on a thread of its own."""
-
-    KIND = "lab_sensors.stream"
-    address = ld.In(ld.Text, "localhost:5000")
-    reading = ld.Out(ld.Number)
-    ready = ld.Out(ld.Trigger)
-
-    def start(self):
-        self.stopped = threading.Event()
-        self.thread = threading.Thread(target=self.read, args=(self.stopped,), daemon=True)
-        self.thread.start()
-
-    def read(self, stopped):
-        while not stopped.is_set():
-            self.post(self.publish, read_device_sample(self.address))
-
-    def publish(self, value):
-        self.reading = value
-        self.ready = True
-
-    def stop(self):
-        self.stopped.set()
-        self.thread.join()
-```
-
-### Slow Work and Figures
-
-`update()` runs on the graph thread. Hand work that outlasts a frame to `self.background(work, done)`: `work` runs on a worker thread, and `done` takes its result on the graph thread. An `Iterator` upstream waits for that result before it sends its next item.
-
-Override `figure()` to return a `QWidget` and `draw(figure)` to update it after each `update()`. [Plot example](labdag/plugins/default/_figure.py)
+Use the [plugin guide](docs/plugin-guide.md) for examples of processing, hardware streaming, custom wire types, and interactive figures.
 
 ### Testing a Plugin
 
-`tests/test_contract.py` runs on every node that the loader finds, including the nodes of an installed plugin. It checks that each node has a docstring, saves and loads without a change, stops its threads on pause, and hides only ports that exist.
+`tests/test_contract.py` runs on every node that the loader finds, including the nodes of an installed plugin. It checks initialization, mutable state, initial updates, port names, serialization, and thread cleanup.
 
 ```bash
 uv run pytest tests/test_contract.py
+```

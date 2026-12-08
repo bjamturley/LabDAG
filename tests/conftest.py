@@ -60,3 +60,15 @@ def slot_errors(monkeypatch):
     yield
     if errors:
         raise errors[0]
+
+
+@pytest.fixture
+def isolated_types(monkeypatch):
+    from labdag import types, ui
+
+    for module, names in (
+        (types, ("_types", "_casts", "_converters", "_python_types")),
+        (ui, ("_editors", "_previews")),
+    ):
+        for name in names:
+            monkeypatch.setattr(module, name, getattr(module, name).copy())

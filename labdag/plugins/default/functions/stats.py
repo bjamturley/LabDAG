@@ -270,7 +270,10 @@ class ChiSquareGoodnessOfFit(HypothesisTest):
     TITLE = "Chi-Square Goodness of Fit"
     observed = ld.In(COLLECTION)
     expected = ld.In(COLLECTION)
-    optional_inputs = ("expected",)
+
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.optional_inputs = ("expected",)
 
     def relinked(self):
         optional = () if self.wired("expected") else ("expected",)
