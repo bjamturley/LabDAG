@@ -28,7 +28,7 @@ class Console(ld.Node):
 
     KIND = "labdag.console"
     shell = ld.In(ld.Text, "PowerShell" if os.name == "nt" else "Bash", choices=tuple(SHELLS))
-    command = ld.In(ld.Text, multiline=True)
+    command = ld.In(ld.Text, is_multiline=True)
     trigger = ld.In(ld.Trigger, place="header")
     stdout = ld.Out(ld.Text)
     stderr = ld.Out(ld.Text)

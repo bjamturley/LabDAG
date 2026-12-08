@@ -6,9 +6,7 @@
 
 [![CI](https://github.com/bjamturley/LabDAG/actions/workflows/ci.yml/badge.svg)](https://github.com/bjamturley/LabDAG/actions/workflows/ci.yml)
 
-LabDAG is a Python dataflow workbench and editor. Because all functionality lives as simple visual Python modules, writing plugins for custom hardware and software is a breeze. LabDAG comes with several third-party integrations available.
-
-It also plays very friendly with your AI coding agent of choice for simple iteration. All key functions are exposed for headless development.
+LabDAG is a Python dataflow workbench and editor. Plugins connect custom hardware and software to LabDAG. Python scripts can build and run graphs without the editor.
 
 <p align="center">
   <img src="labdag/media/example.gif" alt="LabDAG example" width="80%">
@@ -25,7 +23,7 @@ uv sync
 uv run labdag
 ```
 
-Manage optional plugins inside the editor as well. Click `+` beside the component menu to install extra plugins and their dependencies (for example, `uv sync --extra mne`).
+Click `+` beside the component menu to enable or disable optional plugins. Choose **Install and enable** when a plugin needs dependencies.
 
 Pass a `.dag` file to open it at launch:
 

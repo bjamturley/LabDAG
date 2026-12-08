@@ -248,9 +248,9 @@ class Python(ld.Node):
     """
 
     KIND = "labdag.python"
-    code = ld.In(ld.Text, "out = a", multiline=True)
+    code = ld.In(ld.Text, "out = a", is_multiline=True)
     args = ld.Stack(minimum=1, value=ld.In(ld.Any, row_label=argument_name))
-    out = ld.Out(ld.Any, show_label=True)
+    out = ld.Out(ld.Any, should_show_label=True)
 
     def update(self, ports):
         scope = {"np": np} | {argument_name(i): row.value for i, row in enumerate(self.args)}
@@ -297,7 +297,7 @@ class Type(ld.Node):
 
     KIND = "labdag.type"
     value = ld.In(ld.Any)
-    out = ld.Out(ld.Text, beside="value", show_value=True)
+    out = ld.Out(ld.Text, beside="value", should_show_value=True)
 
     def update(self, ports):
         if "value" in ports:
@@ -344,7 +344,7 @@ class Convert(ld.Node):
     """
 
     KIND = "labdag.convert"
-    value = ld.In(ld.Any, required=True)
+    value = ld.In(ld.Any, is_required=True)
     to = ld.In(ld.Text, "Number")
     out = ld.Out(ld.Any)
 

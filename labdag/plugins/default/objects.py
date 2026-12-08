@@ -1,5 +1,6 @@
 """Nodes that collect values and group them."""
 
+import datetime
 import pathlib
 import sqlite3
 
@@ -7,6 +8,7 @@ import numpy as np
 
 import labdag as ld
 from labdag import signals, tables
+from labdag.geometry import Point
 from labdag.signals import SAMPLE_RATE, SignalType
 from labdag.tables import (
     SQLITE_SUFFIXES,
@@ -15,14 +17,15 @@ from labdag.tables import (
     Name,
     TablePreview,
     TableType,
-    column_labels,
     distinct_names,
-    labeled_columns,
     read_relation,
     read_table_file,
 )
 
 from .functions.arrays import sequence
+
+# Classes of cells that keep their value, so a log of them keeps its earlier rows intact.
+IMMUTABLE = (np.integer, np.floating, np.bool_, datetime.date, datetime.time, Point)
 
 
 class CollectionInput(ld.In):
@@ -52,7 +55,7 @@ def collector(kind_id, kind, item_type, empty, add):
         append = ld.In(item_type)
         size = ld.In(ld.Number, None)
         clear = ld.In(ld.Trigger)
-        out = ld.Out(kind, like="value", show_value=True)
+        out = ld.Out(kind, like="value", should_show_value=True)
 
         def __init__(self, graph: ld.Graph) -> None:
             super().__init__(graph)
@@ -154,7 +157,7 @@ class Table(TablePreview, ld.ObjectNode):
     reload = ld.In(ld.Trigger)
     table = Name()
     clear = ld.In(ld.Trigger)
-    columns = labeled_columns()
+    columns = ld.Stack(value=ld.In(ld.Any), label=ld.In(ld.Text, beside="value"))
     out = ld.Out(TableType, like="value")
 
     def __init__(self, graph):
@@ -212,7 +215,10 @@ class Table(TablePreview, ld.ObjectNode):
         append = any(entry.changed(ports, "value") for entry in self.columns)
         history, columns = {}, {}
         entries = self.columns
-        for entry, name in zip(entries, distinct_names(column_labels(entries)), strict=True):
+        labels = [
+            entry.label or self.graph.resolve(self, entry.port("value")).name for entry in entries
+        ]
+        for entry, name in zip(entries, distinct_names(labels), strict=True):
             log = self.history.get(entry.key) or LogColumn(self.row_count)
             if append:
                 log.append(entry.value)
@@ -225,7 +231,7 @@ class Table(TablePreview, ld.ObjectNode):
             self.row_count += 1
         if append and any(
             type(entry.value) not in (int, float, bool, str, bytes, type(None))
-            and not isinstance(entry.value, np.integer | np.floating | np.bool_)
+            and not isinstance(entry.value, IMMUTABLE)
             for entry in entries
         ):
             self.log_token = None
@@ -265,7 +271,7 @@ class Signal(ld.Node):
     def figure(self):
         from labdag.widgets import Chart
 
-        return Chart(bars=False, dots=False)
+        return Chart(has_bars=False, has_dots=False)
 
     def draw(self, figure):
         from labdag.widgets import plot_waveform

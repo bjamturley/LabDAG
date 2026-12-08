@@ -22,7 +22,7 @@ from labdag.ui.scene import Scene
 def wait_for(graph, condition, seconds=5):
     timeout = time.monotonic() + seconds
     while time.monotonic() < timeout:
-        graph.flush(through_current=True)
+        graph.flush(should_limit_to_pending=True)
         if condition():
             return
         time.sleep(0.002)
@@ -402,7 +402,7 @@ def test_play_retries_stalled_startup_and_worker_exit_leaves_graph_running(monke
         wait_for(graph, lambda: bool(errors), seconds=20)
         assert first.poll() is not None and node.worker is None
         assert "worker disconnected" in node.sent["status"]
-        assert graph.playing and "annotated" not in node.sent
+        assert graph.is_playing and "annotated" not in node.sent
     finally:
         graph.pause()
 

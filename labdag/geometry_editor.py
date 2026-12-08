@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import QWidget
 import labdag as ld
 from labdag.geometry import GeometryObject, Point, Shape, closest_point
 from labdag.media.images import ImageType
-from labdag.media.video import ImageBuffer, Video, VideoType
+from labdag.media.video import VideoType, still
 
 if TYPE_CHECKING:
     from labdag.ui.scene import Scene
@@ -81,11 +81,7 @@ class GeometryEditor(QWidget, Generic[Key]):
         return None
 
     def layout_canvas(self) -> tuple[QRectF, QTransform, QRectF, QImage | None]:
-        reference = self.node.reference
-        if isinstance(reference, Video):
-            reference = reference.image
-        elif isinstance(reference, ImageBuffer):
-            reference = reference.frames[-1] if reference.frames else None
+        reference = still(self.node.reference)
         metrics = self.fontMetrics()
         footer = (
             metrics.boundingRect(

@@ -1,1 +1,1 @@
-"""Qt media values, file readers, and device interfaces."""
+"""Qt media values and file readers."""

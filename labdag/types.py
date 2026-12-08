@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import typing
 from collections.abc import Callable, Generator, Iterable
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from fnmatch import fnmatch
 from pathlib import PurePath
@@ -195,9 +196,8 @@ def registered_type(name: str) -> DataType:
 
 
 @contextmanager
-def registration_scope() -> Generator[None, None, None]:
-    """Roll back registrations if plugin discovery rejects a module."""
-    registries: list[dict[typing.Any, typing.Any]] = [_types, _casts, _converters, _python_types]
+def rollback(*registries: dict[typing.Any, typing.Any]) -> Generator[None, None, None]:
+    """Restore the registries if the block raises."""
     snapshots = [registry.copy() for registry in registries]
     try:
         yield
@@ -206,6 +206,11 @@ def registration_scope() -> Generator[None, None, None]:
             registry.clear()
             registry.update(snapshot)
         raise
+
+
+def registration_scope() -> AbstractContextManager[None]:
+    """Roll back registrations if plugin discovery rejects a module."""
+    return rollback(_types, _casts, _converters, _python_types)
 
 
 def number_text(value: object) -> str:
@@ -221,7 +226,7 @@ def color_text(text: str) -> str:
     return "#" + digits
 
 
-def read_json(path: str) -> object:
+def read_json(path: str | os.PathLike[str]) -> object:
     with open(path, "rb") as file:
         return json.load(file)
 

@@ -80,8 +80,8 @@ from labdag.ui.scene import DIM, Scene
 from labdag.ui.view import ZOOM
 from labdag.ui.widgets import SLIDER, Viewer
 from labdag.ui.window import SETTLE, Window
+from labdag.ui.wires import SPACING, Wire
 from labdag.widgets import Chart
-from labdag.wires import SPACING, Wire
 
 
 def test_viewer_lists_the_items_of_an_array(app):
@@ -154,6 +154,36 @@ def test_collection_viewer_and_get_follow_a_wire_and_reopen(app, kind):
     restored.graph.pause()
     scene.deleteLater()
     restored.deleteLater()
+
+
+@pytest.mark.parametrize(
+    ("node_type", "port", "valid"),
+    [(Gain, "decibels", "7"), (Date, "value", "28.02.2032")],
+)
+def test_rejected_edit_restores_the_value_and_reports_the_reason(app, node_type, port, valid):
+    scene = Scene({"tools": [node_type]})
+    scene.add(node_type, QPointF())
+    (node,) = scene.graph.nodes
+    widget = scene.node_items[node].fields[node, port][0]
+    field = widget if isinstance(widget, QLineEdit) else widget.findChild(QLineEdit)
+    previous_value = node.values[port]
+    previous_text = field.text()
+    reasons = []
+    scene.failed.connect(reasons.append)
+
+    field.setText("invalid")
+    field.setModified(True)
+    field.returnPressed.emit()
+    field.editingFinished.emit()
+    assert field.text() == previous_text and node.values[port] == previous_value
+    assert len(reasons) == 1 and reasons[0]
+
+    field.setText(valid)
+    field.setModified(True)
+    field.editingFinished.emit()
+    scene.graph.flush()
+    assert node.values[port] == node.inputs[port].type.parse(valid)
+    assert len(reasons) == 1
 
 
 def test_operation_keeps_two_rows_and_waits_for_a_cleared_operand(app):
@@ -1270,7 +1300,7 @@ def test_new_canvas_starts_blank_and_saves_to_a_new_file(app, monkeypatch, tmp_p
     buttons["New canvas"].click()
     assert window.scene is window.view.scene()
     assert not window.scene.graph.nodes
-    assert not original.graph.playing and not window.player.isChecked()
+    assert not original.graph.is_playing and not window.player.isChecked()
     assert window.view.transform().isIdentity()
     assert window.file is None and window.windowTitle() == "LabDAG"
 
@@ -1326,7 +1356,7 @@ def test_failed_autosave_keeps_the_graph_open_for_save_as(app, tmp_path, monkeyp
     scene.add(Number, QPointF())
     window.player.setChecked(True)
     window.new_canvas()
-    assert not window.close() and window.scene is scene and scene.graph.playing
+    assert not window.close() and window.scene is scene and scene.graph.is_playing
     assert "graph.dag did not save" in window.view.message.text.text()
     path = tmp_path / "recovered.dag"
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(path), ""))
@@ -1373,7 +1403,7 @@ def test_open_replaces_the_scene_only_after_the_file_loads(app, monkeypatch, tmp
     broken["nodes"].append(broken["nodes"][0] | {"position": ["invalid", 20]})
     path.write_text(json.dumps(broken), encoding="utf-8")
     window.open()
-    assert window.scene is original and original.graph.playing
+    assert window.scene is original and original.graph.is_playing
     assert window.file == str(previous)
     assert original.dump() == saved
     assert window.view.message.text.text()
@@ -1383,7 +1413,7 @@ def test_open_replaces_the_scene_only_after_the_file_loads(app, monkeypatch, tmp
     next(button for button in buttons if button.accessibleName() == "Open").click()
     assert window.file == str(path)
     assert window.scene is window.view.scene() and window.scene is not original
-    assert not window.player.isChecked() and not original.graph.playing
+    assert not window.player.isChecked() and not original.graph.is_playing
     assert window.scene.dump() == saved
     menu = window.findChild(QMenuBar)
     menu.actions()[0].menu().actions()[0].trigger()
@@ -2618,8 +2648,8 @@ def test_recent_files_list_the_latest_first_and_open(app, tmp_path):
 
 def test_inputs_show_the_editor_of_their_options(app):
     class Knobs(ld.Node):
-        level = ld.In(ld.Number, 0.25, low=0, high=1, slider=True)
-        notes = ld.In(ld.Text, multiline=True)
+        level = ld.In(ld.Number, 0.25, low=0, high=1, has_slider=True)
+        notes = ld.In(ld.Text, is_multiline=True)
         ink = ld.In(ld.Color, "#336699")
 
     scene = Scene({"probe": [Knobs]})
@@ -2647,7 +2677,7 @@ def test_inputs_show_the_editor_of_their_options(app):
     scene.graph.flush()
     assert knobs.level == 0.5
     with pytest.raises(ValueError, match="slider"):
-        ld.In(ld.Number, slider=True)
+        ld.In(ld.Number, has_slider=True)
 
 
 def test_outputs_show_the_editor_of_their_type(app):

@@ -15,7 +15,10 @@ from labdag.ui.items import NodeItem
 
 
 class FileDrop:
-    def configure_file_drops(self, plugins):
+    def set_plugins(self, plugins):
+        """Use these plugins for node selection and file drops on the canvas."""
+        self.clear_file_previews()
+        self.plugins = plugins
         # The node and the input that take a dropped file, by its suffix or its media category,
         # or by the file that a folder holds. A test of the path comes before those.
         self.file_nodes = {}
@@ -24,14 +27,13 @@ class FileDrop:
         for cls in chain.from_iterable(plugins.values()):
             for name, port in cls.ports.items():
                 if isinstance(port, ld.In) and port.drop_files:
-                    folders = isinstance(port, ld.FileInput) and port.directory
+                    folders = isinstance(port, ld.FileInput) and port.is_directory
                     targets = self.folder_nodes if folders else self.file_nodes
                     for match in port.drop_files:
                         if callable(match):
                             self.file_tests.append((match, (cls, name)))
                         else:
                             targets[match] = cls, name
-        self.file_previews = []
 
     def file_node(self, path):
         """Match a folder by its contents or a file by a test, its suffix, or its media type."""

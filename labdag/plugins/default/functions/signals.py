@@ -20,7 +20,7 @@ class Gain(ld.Node):
     """Adds gain in decibels to every sample."""
 
     KIND = "labdag.gain"
-    signal = ld.In(SignalType, required=True)
+    signal = ld.In(SignalType, is_required=True)
     decibels = ld.In(ld.Number)
     out = ld.Out(SignalType, like="signal")
 
@@ -62,25 +62,20 @@ class Resample(ld.Node):
     """
 
     KIND = "labdag.resample"
-    signal = ld.In(SignalType, required=True)
+    signal = ld.In(SignalType, is_required=True)
     input_rate = ld.In(ld.Number, SAMPLE_RATE)
     output_rate = ld.In(ld.Number, SAMPLE_RATE)
     out = ld.Out(SignalType, like="signal")
 
     def update(self, ports):
         source = Signal.of(self.signal, self.input_rate)
-        data = source.samples
+        samples = source.samples
         ratio = rate(self.output_rate) / source.sample_rate
-        frames = len(data)
+        frames = len(samples)
         count = max(1, round(frames * ratio)) if frames else 0
         if count != frames:
-            bins = np.fft.rfft(data, axis=0)
-            shared = min(frames, count)
-            if shared % 2 == 0:
-                # The real Nyquist bin splits on expansion and merges on reduction.
-                bins[shared // 2] *= 0.5 if count > frames else 2
-            data = np.fft.irfft(bins, n=count, axis=0) * (count / frames)
-        self.out = replace(source, samples=data, sample_rate=self.output_rate)
+            samples = scipy.signal.resample(samples, count, axis=0)
+        self.out = replace(source, samples=samples, sample_rate=self.output_rate)
 
 
 class FrequencyFilter(ld.Node):
@@ -153,14 +148,10 @@ class Spectrum(ld.Node):
     """
 
     KIND = "labdag.spectrum"
-    signal = ld.In(SignalType, required=True)
+    signal = ld.In(SignalType, is_required=True)
     sample_rate = ld.In(ld.Number, SAMPLE_RATE)
     frequencies = ld.Out(ld.Array)
     power = ld.Out(ld.Array)
-
-    def __init__(self, graph: ld.Graph) -> None:
-        super().__init__(graph)
-        self.spectrum = None
 
     def update(self, ports):
         source = Signal.of(self.signal, self.sample_rate)
@@ -191,7 +182,7 @@ class Peaks(ld.Node):
     """
 
     KIND = "labdag.peaks"
-    signal = ld.In(SignalType, required=True)
+    signal = ld.In(SignalType, is_required=True)
     channel = ld.In(ld.Number, 0, low=0)
     prominence = ld.In(ld.Number, 0.0, low=0)
     distance = ld.In(ld.Number, 1, low=1)
@@ -214,7 +205,7 @@ class Level(ld.Node):
     """
 
     KIND = "labdag.level"
-    signal = ld.In(SignalType, required=True)
+    signal = ld.In(SignalType, is_required=True)
     channel = ld.In(ld.Number, 0, low=0)
     rms = ld.Out(ld.Number)
     peak = ld.Out(ld.Number)

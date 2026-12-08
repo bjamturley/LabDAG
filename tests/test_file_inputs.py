@@ -246,6 +246,27 @@ def test_directory_lists_files_on_selection_and_refresh(app, tmp_path, monkeypat
     scene.graph.pause()
 
 
+def test_missing_plugin_keeps_its_selected_files_across_save_as(tmp_path, monkeypatch):
+    original = tmp_path / "original"
+    original.mkdir()
+    path = original / "sample.bin"
+    path.write_bytes(b"recording")
+    graph = Graph()
+    sink = graph.add(BinarySink)
+    graph.set_file(sink, "rows.0.value", str(path))
+    saved = graph.dump(folder=original)
+
+    missing = Graph(failed=[].append)
+    monkeypatch.chdir(tmp_path)
+    missing.load(saved, [], folder=original.name)
+    monkeypatch.chdir(original)
+    assert missing.dump(folder=original) == saved
+    assert missing.dump()["nodes"][0]["files"] == {"rows.0.value": str(path)}
+    restored = Graph()
+    (sink,) = restored.load(missing.dump(folder=tmp_path), [BinarySink], folder=tmp_path)
+    assert sink.rows[0].value == b"recording" and sink.files["rows.0.value"] == str(path)
+
+
 def test_graph_keeps_file_separate_from_wire_across_save_and_load(tmp_path):
     graph = Graph()
     source, sink = graph.add(BinarySource), graph.add(BinarySink)

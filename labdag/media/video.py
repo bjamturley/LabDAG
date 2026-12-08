@@ -24,6 +24,11 @@ from PyQt6.QtGui import QImage, QImageReader
 import labdag as ld
 from labdag.media.images import IMAGE_PATTERNS, Image, ImagePreview, ImageType, image_preview
 
+# The producer waits for the encoder once this many additional frames fill the queue.
+MP4_QUEUE_FRAMES = 4
+# A full queue wakes the producer at this interval to check whether the encoder exited.
+MP4_QUEUE_WAIT_SECONDS = 0.05
+
 
 @dataclass(frozen=True, eq=False)
 class ImageBuffer:
@@ -61,7 +66,7 @@ class Mp4Recording:
             raise ValueError(
                 "All frames in a video must have the same dimensions and contain pixels."
             )
-        self.incoming = Queue(maxsize=4)
+        self.incoming = Queue(maxsize=MP4_QUEUE_FRAMES)
         images = chain(iter(frames), iter(self.incoming.get, None))
         self.thread = threading.Thread(target=self.run, args=(images, failed))
         self.thread.start()
@@ -71,7 +76,7 @@ class Mp4Recording:
             raise ValueError("All frames in a video must have the same dimensions.")
         while self.thread.is_alive():
             try:
-                self.incoming.put(image, timeout=0.05)
+                self.incoming.put(image, timeout=MP4_QUEUE_WAIT_SECONDS)
                 return
             except Full:
                 continue
@@ -171,16 +176,17 @@ class Video:
         return f"{name} at {self.position:g} s"
 
 
+def still(clip):
+    """Gives the current frame of a video, the newest frame of an image buffer, or the image."""
+    if isinstance(clip, ImageBuffer):
+        return clip.frames[-1] if clip.frames else None
+    return clip.image if isinstance(clip, Video) else clip
+
+
 def frame_preview():
     """Builds a view of the current frame of a video or the newest frame of an image buffer."""
     view, show = image_preview()
-
-    def display(clip):
-        if isinstance(clip, ImageBuffer):
-            clip = clip.frames[-1] if clip.frames else None
-        show(clip.image if isinstance(clip, Video) else clip)
-
-    return view, display
+    return view, lambda clip: show(still(clip))
 
 
 VIDEO_PATTERNS = "*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.mpeg *.mpg *.gif"
@@ -396,5 +402,4 @@ class GraphicsNode(ImagePreview, ld.Node):
             self.source = self.capture = self.arrived = None
 
     def draw(self, figure):
-        clip = self.out
-        figure.set_image(clip.image if isinstance(clip, Video) else clip)
+        figure.set_image(still(self.out))

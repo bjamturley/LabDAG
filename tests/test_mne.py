@@ -155,6 +155,36 @@ def test_first_read_obeys_pause_and_path_changes(graph, monkeypatch, action):
     assert not graph.failures() and not graph.blocked
 
 
+def test_failed_read_clears_the_recording_and_releases_downstream_updates(graph, files, tmp_path):
+    seen = []
+
+    class Observer(ld.Node):
+        recording = ld.In(m.RecordingType)
+        label = ld.In(ld.Text)
+
+        def update(self, ports):
+            seen.append((self.recording, self.label))
+
+    errors = []
+    graph.failed = errors.append
+    read, observer = chain(graph, m.Recording, Observer)
+    read.path = files[0]
+    graph.play()
+    settle(graph)
+    assert read.out is not None and seen[-1][0] is read.out
+
+    read.path = str(tmp_path / "missing_raw.fif")
+    settle(graph)
+    observer.label = "next trial"
+    graph.flush()
+    assert len(errors) == 1 and "missing_raw.fif" in errors[0]
+    assert read.out is None and seen[-1] == (None, "next trial")
+
+    read.path = files[1]
+    settle(graph)
+    assert read.out is not None and seen[-1] == (read.out, "next trial")
+
+
 def test_plot_queue_releases_old_values_and_survives_scene_disposal(app, graph, monkeypatch):
     scene = Scene({})
     old, current = scene.graph.add(m.Recording), graph.add(m.Recording)
@@ -183,7 +213,7 @@ def test_plot_queue_releases_old_values_and_survives_scene_disposal(app, graph, 
         assert obsolete() is None
         scene.deleteLater()
         QCoreApplication.sendPostedEvents(scene, QEvent.Type.DeferredDelete)
-        assert scene.graph.closed
+        assert scene.graph.is_closed
     finally:
         release.set()
     wait_for(graph, lambda: current.image is image)

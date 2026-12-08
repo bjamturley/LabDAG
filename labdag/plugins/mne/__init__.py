@@ -126,7 +126,7 @@ class Plot(ImagePreview):
 
     def render(self):
         """Takes the newest request when the worker reaches this node."""
-        if self.graph.closed:
+        if self.graph.is_closed:
             return
         request = self.asked
         image = message = None
@@ -169,9 +169,16 @@ class Step:
         self.background(
             partial(work, *inputs),
             receive,
-            latest=True,
+            should_keep_latest=True,
             active=lambda: self.request is request,
+            on_error=self.fail_request,
         )
+
+    def fail_request(self):
+        try:
+            self.send(None)
+        finally:
+            self.end_request()
 
     def end_request(self):
         """Releases downstream nodes and discards later results for this request."""
@@ -487,7 +494,7 @@ class Average(Plot, ld.Node):
     """Averages the trials of one condition, or every trial for a blank choice."""
 
     KIND = "labdag.mne.average"
-    epochs = ld.In(EpochsType, required=True)
+    epochs = ld.In(EpochsType, is_required=True)
     condition = Name()
     out = ld.Out(EvokedType)
 
@@ -500,8 +507,8 @@ class Contrast(Plot, ld.Node):
     """Subtracts response b from response a."""
 
     KIND = "labdag.mne.contrast"
-    a = ld.In(EvokedType, required=True)
-    b = ld.In(EvokedType, required=True)
+    a = ld.In(EvokedType, is_required=True)
+    b = ld.In(EvokedType, is_required=True)
     out = ld.Out(EvokedType)
 
     def update(self, ports):
@@ -557,8 +564,11 @@ class Spectrum(Plot, Step, ld.Node):
 
     def send(self, spectrum):
         self.spectrum = spectrum
-        self.frequencies = spectrum.freqs
-        self.power = spectrum.get_data() * scale(spectrum) ** 2
+        if spectrum is None:
+            self.frequencies = self.power = None
+        else:
+            power = spectrum.get_data() * scale(spectrum) ** 2
+            self.frequencies, self.power = spectrum.freqs, power
 
     def plotted(self):
         return self.spectrum
@@ -591,7 +601,7 @@ class Samples(Step, ld.Node):
         return data.times, np.squeeze(data.get_data(picks) * scale(data, picks))
 
     def send(self, result):
-        self.time, self.samples = result
+        self.time, self.samples = result if result is not None else (None, None)
 
 
 class Measure(ld.Node):
@@ -602,7 +612,7 @@ class Measure(ld.Node):
     """
 
     KIND = "labdag.mne.measure"
-    evoked = ld.In(EvokedType, required=True)
+    evoked = ld.In(EvokedType, is_required=True)
     channel = Name()
     begin = ld.In(ld.Number, 0.0)
     end = ld.In(ld.Number, 0.5)

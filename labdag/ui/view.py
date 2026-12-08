@@ -400,6 +400,12 @@ class NodeSearch(QWidget):
         self.view.setFocus()
         action()
 
+    def hideEvent(self, event):
+        """Releases the canvas that the results and the wire refer to."""
+        super().hideEvent(event)
+        self.results.clear()
+        self.wire = None
+
 
 class View(QGraphicsView):
     """A window onto a scene. A drag on the background pans. The wheel zooms.

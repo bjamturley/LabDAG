@@ -27,7 +27,7 @@ def function(
 
     class Function(ld.Node):
         KIND = kind_id
-        array = ld.In(accepts, required=True)
+        array = ld.In(accepts, is_required=True)
         out = ld.Out(kind, like="array" if kind == ld.Any else None)
 
         def update(self, ports):
@@ -111,7 +111,7 @@ class Iterator(ld.Node):
             yield
         if self.loop and len(rows):
             # The next pass starts in the next flush.
-            self.graph.queue(self.touch, self, next_flush=True)
+            self.graph.queue(self.touch, self, should_defer=True)
 
 
 class Get(ld.Node):
@@ -148,7 +148,7 @@ class Slice(ld.Node):
     """Sends `count` items from `first`. A negative `first` counts from the end."""
 
     KIND = "labdag.slice"
-    array = ld.In(SEQUENCE, required=True)
+    array = ld.In(SEQUENCE, is_required=True)
     first = ld.In(ld.Number)
     count = ld.In(ld.Number, 1.0)
     out = ld.Out(ld.Any, like="array")
@@ -163,7 +163,7 @@ class Pop(ld.Node):
     """Sends the last item and the remaining list or array."""
 
     KIND = "labdag.pop"
-    array = ld.In(COLLECTION, required=True)
+    array = ld.In(COLLECTION, is_required=True)
     item = ld.Out(ld.Any)
     rest = ld.Out(ld.Any, like="array")
 

@@ -47,13 +47,13 @@ def test_image_grayscale_array_conversion_clips_and_rounds_floats():
 
 def test_bgr_round_trip_preserves_colors_across_padded_rows():
     rgb = np.arange(45, dtype=np.uint8).reshape(3, 5, 3)
-    bgr = pixels(Image.from_array(rgb), bgr=True)
+    bgr = pixels(Image.from_array(rgb), is_bgr=True)
     np.testing.assert_array_equal(bgr, rgb[..., ::-1])
     assert bgr.flags.c_contiguous
-    annotated = Image.from_array(bgr, bgr=True)
+    annotated = Image.from_array(bgr, is_bgr=True)
     bgr[:] = 0
     np.testing.assert_array_equal(pixels(annotated)[..., :3], rgb)
-    np.testing.assert_array_equal(pixels(annotated, bgr=True), rgb[..., ::-1])
+    np.testing.assert_array_equal(pixels(annotated, is_bgr=True), rgb[..., ::-1])
 
 
 @pytest.mark.parametrize(

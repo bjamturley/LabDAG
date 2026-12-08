@@ -71,6 +71,16 @@ def test_email_sends_the_message_from_each_trigger(monkeypatch, port):
         graph.pause()
 
 
+def test_email_credentials_round_trip_with_the_canvas_and_selection():
+    graph = Graph()
+    email = graph.add(Email)
+    email.username, email.password = "lab", "test-password"
+    graph.flush()
+    for saved in (graph.dump(), graph.dump([email])):
+        (restored,) = Graph().load(saved, [Email])
+        assert (restored.username, restored.password) == ("lab", "test-password")
+
+
 def test_email_reports_tls_failure_before_login_or_delivery(monkeypatch):
     connect = MagicMock()
     monkeypatch.setattr(smtplib, "SMTP", connect)

@@ -44,8 +44,17 @@ from PyQt6.QtWidgets import (
 import labdag as ld
 from labdag.preview import FIGURE, SMALLEST
 from labdag.ui.chips import Chip
-from labdag.ui.widgets import FAILED, Viewer, beside, editor, icon, icon_button, path_editor
-from labdag.wires import Wire
+from labdag.ui.widgets import (
+    FAILED,
+    PortLineEdit,
+    Viewer,
+    beside,
+    editor,
+    icon,
+    icon_button,
+    path_editor,
+)
+from labdag.ui.wires import Wire
 
 PORT_RADIUS = 7
 # The look of a new note: its text, the color of the text, and its point size.
@@ -281,7 +290,7 @@ class NodeItem(QGraphicsItem):
             self.figure = scene.graph.call(node.figure)
         self.editable_figure = hasattr(self.figure, "bind_editor")
         self.hidden = {
-            owner: scene.hidden(owner)
+            owner: scene.graph.hidden_ports(owner)
             for owner in (scene.members(node) if self.is_chip else [node])
             if type(owner).hidden_ports is not ld.Node.hidden_ports
         }
@@ -344,6 +353,8 @@ class NodeItem(QGraphicsItem):
             self.resize_target = self.fields[node, field][0]
             if "size" in look:
                 self.resize_target.setFixedSize(QSize(*look["size"]))
+        for field in self.panel.findChildren(PortLineEdit):
+            field.rejected.connect(scene.failed)
         self.panel.ensurePolished()
         self.fit_panel()
         self.proxy = Panel(self)
@@ -534,7 +545,7 @@ class NodeItem(QGraphicsItem):
         else:
             made = editor(port, partial(scene.send, owner, name))
         self.fields[owner, name] = made
-        made[1](owner.values.get(name, owner.sent.get(name)))
+        made[1](scene.latest(owner, name))
         return made[0]
 
     def label(self, owner, name, named):
@@ -580,7 +591,7 @@ class NodeItem(QGraphicsItem):
             return [
                 (
                     [
-                        self.label(owner, name, ports[name].show_label or len(alone) > 1),
+                        self.label(owner, name, ports[name].should_show_label or len(alone) > 1),
                         self.field(owner, port_name(name)),
                     ],
                     [name],
@@ -605,7 +616,7 @@ class NodeItem(QGraphicsItem):
             out = passed.get(name)
             if out and shown(out):
                 handles.append(out)
-                if ports[out].show_value:
+                if ports[out].should_show_value:
                     display = out
             named = (
                 len(inputs) > 1
@@ -642,11 +653,9 @@ class NodeItem(QGraphicsItem):
                 self.column.addWidget(self.anchors[owner, name])
 
     def add_figure(self):
-        node = self.node
-        size = getattr(node, "figure_size", FIGURE)
-        self.figure.setFixedSize(QSize(*self.look["size"]) if "size" in self.look else size)
+        self.figure.setFixedSize(QSize(*self.look["size"]) if "size" in self.look else FIGURE)
         self.column.addWidget(self.figure)
-        self.editor.graph.call(node.draw, self.figure)
+        self.editor.graph.call(self.node.draw, self.figure)
 
     def flip(self, flipped):
         with self.editor.edit():
@@ -661,8 +670,8 @@ class NodeItem(QGraphicsItem):
         self.editor.rebuild_later(self.node)
 
     def visibility_changed(self):
-        scene = self.editor
-        return any(scene.hidden(owner) != hidden for owner, hidden in self.hidden.items())
+        graph = self.editor.graph
+        return any(graph.hidden_ports(owner) != hidden for owner, hidden in self.hidden.items())
 
     def fit_panel(self):
         """Keep rows at their preferred height even when a stack grows taller than the screen."""

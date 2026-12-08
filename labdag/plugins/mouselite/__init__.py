@@ -99,13 +99,18 @@ class MouseLite(ImagePreview, ld.Node):
     )
     custom_weights = ld.FileInput()
     max_mice = ld.In(ld.Number, None)
-    threshold = ld.In(ld.Number, 0.5, low=0, high=1, slider=True)
-    nms_threshold = ld.In(ld.Number, 0.5, low=0, high=1, slider=True)
+    threshold = ld.In(ld.Number, 0.5, low=0, high=1, has_slider=True)
+    nms_threshold = ld.In(ld.Number, 0.5, low=0, high=1, has_slider=True)
     status = ld.Out(ld.Text, place="top")
     mice = ld.Stack(
         label=ld.In(ld.Text),
         track=ld.In(
-            ld.Text, UNBOUND, choices=(UNBOUND,), beside="label", persist=False, sort_choices=False
+            ld.Text,
+            UNBOUND,
+            choices=(UNBOUND,),
+            beside="label",
+            should_persist=False,
+            should_sort_choices=False,
         ),
         present=ld.Out(ld.Bool),
         center=ld.Out(PointType),
@@ -161,9 +166,9 @@ class MouseLite(ImagePreview, ld.Node):
                 partial(self.touch, "image"),
                 self,
                 active=lambda: (
-                    self.graph.playing and self.settings is not None and self.next_index == 0
+                    self.graph.is_playing and self.settings is not None and self.next_index == 0
                 ),
-                next_flush=True,
+                should_defer=True,
             )
 
     def stop(self):

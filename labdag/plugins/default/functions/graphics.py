@@ -18,7 +18,7 @@ import labdag as ld
 from labdag.geometry import BoxType, GeometryInput, Line, Point, Shape, ShapeType
 from labdag.media import images
 from labdag.media.images import Image, ImageType
-from labdag.media.video import GraphicsNode, Video
+from labdag.media.video import GraphicsNode, still
 
 SMOOTH = Qt.TransformationMode.SmoothTransformation
 
@@ -32,8 +32,7 @@ class Dimensions(GraphicsNode):
 
     def update(self, ports):
         super().update(ports)
-        frame = self.current_frame
-        image = frame.image if isinstance(frame, Video) else frame
+        image = still(self.current_frame)
         self.width = image.width() if image is not None else None
         self.height = image.height() if image is not None else None
 

@@ -41,6 +41,7 @@ import labdag as ld
 from labdag.loader import ORDER
 from labdag.node import Failure
 from labdag.preview import form
+from labdag.types import read_json
 from labdag.ui.canvas_style import GRID, LOOK
 from labdag.ui.chip_ops import ChipOperations
 from labdag.ui.chips import Chip, configurations
@@ -48,7 +49,7 @@ from labdag.ui.file_drop import FileDrop
 from labdag.ui.history import History
 from labdag.ui.items import NOTE, PORT_RADIUS, NodeItem, Note, Port, title
 from labdag.ui.widgets import Inspector, Viewer
-from labdag.wires import Wire, ZipTie
+from labdag.ui.wires import Wire, ZipTie
 
 log = logging.getLogger(__name__)
 
@@ -105,15 +106,14 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
 
     def __init__(self, plugins):
         super().__init__(-10000, -10000, 20000, 20000)
-        self.plugins = plugins
-        self.configure_file_drops(plugins)
+        self.file_previews = []
+        self.set_plugins(plugins)
         self.graph = ld.Graph(
             self.wake,
             lambda node, port: self.notice(self.stale, (node, port)),
             lambda link: self.notice(self.active_links, link),
             lambda node: self.notice(self.drawn, node),
             failed=self.report,
-            edited=self.edited.emit,
         )
         self.destroyed.connect(self.graph.close)
         self.wake_signal = WakeSignal()
@@ -132,7 +132,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         self.chip_styles = {}
         for name, path in configurations().items():
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = read_json(path)
                 self.chip_styles[name] = data.get("appearance", {})
             except (OSError, ValueError, AttributeError) as error:
                 log.warning("Could not read the appearance of chip %s: %s", name, error)
@@ -205,7 +205,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         """Shows a failure. The message of a node's failure starts with the title of the node."""
         text = str(message)
         if isinstance(message, Failure):
-            text = self.title(message.node) + text.removeprefix(type(message.node).__name__)
+            text = self.title(message.node) + message.detail
             self.refresh_soon()
         self.failed.emit(text)
 
@@ -231,6 +231,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         """Opens the popup that shows the latest value of a port, at a place on the screen."""
         if self.inspector is None:
             self.inspector = Inspector(self.views()[0])
+            self.destroyed.connect(self.inspector.deleteLater)
         self.inspector.open(self, node, port, position)
 
     def offered(self, port):
@@ -239,18 +240,20 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
             return self.graph.resolve(port.node, port.name)
         return port.node.inputs[port.name].type
 
-    def fits(self, a, b) -> bool:
+    def can_connect_ports(self, first_port, second_port) -> bool:
         """Return whether a wire can connect the two port handles."""
-        if a.is_output == b.is_output or a.node is b.node:
+        if first_port.is_output == second_port.is_output or first_port.node is second_port.node:
             return False
-        source, target = (a, b) if a.is_output else (b, a)
+        source, target = (
+            (first_port, second_port) if first_port.is_output else (second_port, first_port)
+        )
         return self.offered(target).accepts(self.offered(source))
 
     def highlight(self, origin):
         """Dims the handles that take no link with a handle. Without one, shows them all."""
         for item in self.node_items.values():
             for port in item.ports.values():
-                clear = origin is None or port is origin or self.fits(origin, port)
+                clear = origin is None or port is origin or self.can_connect_ports(origin, port)
                 port.setOpacity(1 if clear else DIM)
 
     def port_at(self, position):
@@ -283,7 +286,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         node = self.graph.create(cls)
         links = []
         if wire is not None:
-            name = partner(node, wire, self.offered(wire), self.hidden(node))
+            name = partner(node, wire, self.offered(wire), self.graph.hidden_ports(node))
             if name is None:
                 self.failed.emit(f"{title(cls)} has no visible port that takes this wire.")
                 return None
@@ -478,14 +481,18 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
             for action in sorted(submenu.actions(), key=lambda action: action.text().casefold()):
                 submenu.addAction(action)
 
-    def link(self, a: Port, b: Port | None, *, replace=None):
+    def link(self, first_port: Port, second_port: Port | None, *, replace=None):
         """Connect a pair of ports or release a wire on the background."""
         try:
             with self.edit():
-                if b is None and replace:
+                if second_port is None and replace:
                     self.graph.disconnect(*replace)
-                elif b is not None and a.is_output != b.is_output:
-                    source, target = (a, b) if a.is_output else (b, a)
+                elif second_port is not None and first_port.is_output != second_port.is_output:
+                    source, target = (
+                        (first_port, second_port)
+                        if first_port.is_output
+                        else (second_port, first_port)
+                    )
                     self.graph.connect(
                         source.node, source.name, target.node, target.name, replace=replace
                     )
@@ -677,7 +684,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
                 if item and node in item.hidden and item.isVisible():
                     conditional.add(item)
                 if item and (node, port) in item.fields:
-                    item.fields[node, port][1](node.values.get(port, node.sent.get(port)))
+                    item.fields[node, port][1](self.latest(node, port))
                     shown.add(item)
         if any(item.visibility_changed() for item in conditional):
             self.rewire()

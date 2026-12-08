@@ -59,6 +59,11 @@ def missing(value):
     )
 
 
+def numeric(cells):
+    """Recognize a column of numbers or Booleans, which numpy sorts and tests as a whole."""
+    return isinstance(cells, np.ndarray) and cells.dtype.kind in "biuf"
+
+
 class Sort(TableSelection):
     """Sort whole rows by a column, or sort the cells of one row or column.
 
@@ -69,6 +74,16 @@ class Sort(TableSelection):
     descending = ld.In(ld.Bool)
 
     def positions(self, cells):
+        if numeric(cells):
+            absent = np.isnan(cells)
+            present = np.flatnonzero(~absent)
+            keys = cells[present]
+            if self.descending:
+                # A stable sort of the reversed keys keeps equal values in source order.
+                order = (len(keys) - 1 - np.argsort(keys[::-1], kind="stable"))[::-1]
+            else:
+                order = np.argsort(keys, kind="stable")
+            return [*present[order].tolist(), *np.flatnonzero(absent).tolist()]
         present, absent = [], []
         for i, cell in enumerate(cells):
             (absent if missing(cell) else present).append(i)
@@ -93,6 +108,10 @@ class Filter(TableSelection):
 
     def positions(self, cells):
         compare = TESTS[self.test]
+        if numeric(cells) and isinstance(self.value, int | float):
+            indexes = np.arange(len(cells)).astype(object)
+            indexes[np.isnan(cells) | ~compare(cells, self.value)] = None
+            return indexes.tolist()
         return [
             i if not missing(cell) and compare(cell, self.value) else None
             for i, cell in enumerate(cells)

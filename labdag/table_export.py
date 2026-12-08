@@ -10,6 +10,7 @@ import pickle
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import date, time
+from decimal import Decimal, InvalidOperation
 
 import numpy as np
 from PyQt6.QtCore import QIODevice, QSaveFile
@@ -36,10 +37,14 @@ def cell(value):
 
 
 def rows(table, start=0):
+    """Gives the exported cells of each row. A column of numbers or text converts in one call."""
     if not table.columns:
         return (() for _ in range(start, len(table)))
-    columns = (values[start:] for values in table.columns.values())
-    return (tuple(map(cell, row)) for row in zip(*columns, strict=True))
+    columns = (
+        values[start:].tolist() if values.dtype.kind in "biufcUS" else map(cell, values[start:])
+        for values in table.columns.values()
+    )
+    return zip(*columns, strict=True)
 
 
 def csv_text(value):
@@ -52,20 +57,35 @@ def csv_rows(table, start=0):
     return (tuple(map(csv_text, row)) for row in rows(table, start))
 
 
+def is_same_csv_cell(value, stored):
+    """Compare numeric fields by value and preserve the spelling of text fields."""
+    if csv_text(value) == stored:
+        return True
+    if type(value) not in (int, float, complex) or value.imag:
+        return False
+    text = csv_text(value.real)
+    if not text or not stored:
+        return text == stored
+    try:
+        return Decimal(text) == Decimal(stored)
+    except InvalidOperation:
+        return False
+
+
 def fingerprints(table, count, file_format):
     """Hash native columns in bulk. Object columns need their exported scalar values."""
-    result = []
+    digests = []
     for values in table.columns.values():
         prefix = values[:count]
         if values.dtype.hasobject:
             cells = map(cell, prefix)
             if file_format == "CSV":
                 cells = map(csv_text, cells)
-            data = pickle.dumps(tuple(cells), protocol=5)
+            column_bytes = pickle.dumps(tuple(cells), protocol=5)
         else:
-            data = np.ascontiguousarray(prefix).view(np.uint8)
-        result.append(hashlib.sha256(data).digest())
-    return tuple(result)
+            column_bytes = np.ascontiguousarray(prefix).view(np.uint8)
+        digests.append(hashlib.sha256(column_bytes).digest())
+    return tuple(digests)
 
 
 @contextmanager
@@ -98,13 +118,15 @@ def verify_prefix(table, header, saved, file_format, archived):
                 f"Row {archived + count} is missing. Turn on overwrite to replace the table."
             )
         if file_format == "CSV":
-            row = tuple(map(csv_text, row))
-        elif file_format == "XLSX":
-            row = tuple(excel_value(v) for v in row)
-            stored = tuple(excel_value(v) for v in stored)
+            is_match = len(row) == len(stored) and all(map(is_same_csv_cell, row, stored))
         else:
-            row = tuple(None if isinstance(v, float) and math.isnan(v) else v for v in row)
-        if row != tuple(stored):
+            if file_format == "XLSX":
+                row = tuple(excel_value(v) for v in row)
+                stored = tuple(excel_value(v) for v in stored)
+            else:
+                row = tuple(None if isinstance(v, float) and math.isnan(v) else v for v in row)
+            is_match = row == tuple(stored)
+        if not is_match:
             raise ValueError(
                 f"Row {archived + count} differs. Turn on overwrite to replace the table."
             )

@@ -22,13 +22,13 @@ from PyQt6.QtWidgets import QApplication, QWidget
 import labdag as ld
 
 
-def pixels(image, *, bgr=False):
+def pixels(image, *, is_bgr=False):
     """Copies the pixels into an RGBA array, or a three-channel BGR array."""
-    channels = 3 if bgr else 4
+    channels = 3 if is_bgr else 4
     if image.isNull():
         return np.empty((0, 0, channels), np.uint8)
     frame = image.convertToFormat(
-        QImage.Format.Format_BGR888 if bgr else QImage.Format.Format_RGBA8888
+        QImage.Format.Format_BGR888 if is_bgr else QImage.Format.Format_RGBA8888
     )
     data = frame.constBits().asarray(frame.sizeInBytes())
     return np.ndarray(
@@ -53,14 +53,14 @@ class Image(QImage):
         return f"{self.width()} x {self.height()} pixels"
 
     @classmethod
-    def from_array(cls, data: np.ndarray, *, bgr: bool = False) -> Image:
-        """Copies grayscale, RGB, or RGBA pixels. Set bgr for three-channel BGR input."""
+    def from_array(cls, data: np.ndarray, *, is_bgr: bool = False) -> Image:
+        """Copies grayscale, RGB, or RGBA pixels. Set is_bgr for three-channel BGR input."""
         if not isinstance(data, np.ndarray):
             raise ValueError("Image conversion requires an array.")
         if data.ndim == 2:
             encoding = QImage.Format.Format_Grayscale8
         elif data.ndim == 3 and data.shape[2] == 3:
-            encoding = QImage.Format.Format_BGR888 if bgr else QImage.Format.Format_RGB888
+            encoding = QImage.Format.Format_BGR888 if is_bgr else QImage.Format.Format_RGB888
         elif data.ndim == 3 and data.shape[2] == 4:
             encoding = QImage.Format.Format_RGBA8888
         else:

@@ -37,7 +37,7 @@ def emulated(monkeypatch):
 def wait_for(graph, condition):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
-        graph.flush(through_current=True)
+        graph.flush(should_limit_to_pending=True)
         if condition():
             return
         time.sleep(0.005)

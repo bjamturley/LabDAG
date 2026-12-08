@@ -1,4 +1,4 @@
-"""The window that installs and uninstalls the optional plugins."""
+"""Choose which optional plugins the editor loads."""
 
 import importlib
 import logging
@@ -23,27 +23,21 @@ from labdag.ui.widgets import icon
 
 log = logging.getLogger(__name__)
 
-# The setting that lists the names of the installed plugins.
+# QSettings stores the names of enabled plugins under this key.
 SETTING = "plugins"
 
 
-def installed() -> set[str]:
-    """The names of the optional plugins that the user installed."""
+def enabled_plugins() -> set[str]:
+    """Return the names of the optional plugins the editor loads."""
     return set(QSettings().value(SETTING, [], list))
 
 
-def set_installed(names: set[str]):
+def set_enabled_plugins(names: set[str]):
     QSettings().setValue(SETTING, sorted(names))
 
 
-class PluginManager(QDialog):
-    """Lists the optional plugins, each with a check when it is installed.
-
-    Install fetches the libraries of a plugin that lacks them, then turns the plugin on.
-    Uninstall turns a plugin off and leaves its libraries in place. `changed` fires after
-    either, for the window to load the plugins again. `failed` holds why a plugin did not
-    load, by name, as the loader records it.
-    """
+class PluginDialog(QDialog):
+    """Enable or disable optional plugins and install their missing dependencies."""
 
     changed = pyqtSignal()
 
@@ -91,38 +85,42 @@ class PluginManager(QDialog):
             if widget := item.widget():
                 widget.deleteLater()
         self.rows.clear()
-        on = installed()
+        enabled = enabled_plugins()
         for row, plugin in enumerate(optional()):
+            is_enabled = plugin.name in enabled
+            missing = plugin.missing
             check = QLabel()
             check.setFixedWidth(20)
-            check.setAccessibleName(f"{plugin.title} installed")
-            if plugin.name in on:
+            check.setAccessibleName(f"{plugin.title} {'enabled' if is_enabled else 'disabled'}")
+            if is_enabled:
                 check.setPixmap(icon("check").pixmap(18, 18))
             text = QLabel(f"<b>{plugin.title}</b><br>{plugin.summary}")
             text.setWordWrap(True)
             text.setTextFormat(Qt.TextFormat.RichText)
-            status = QLabel(self.status(plugin, plugin.name in on))
+            if is_enabled and plugin.name in self.failed:
+                detail = f"Did not load: {self.failed[plugin.name]}"
+            elif missing:
+                detail = "Needs " + ", ".join(missing)
+            else:
+                detail = "" if is_enabled else "Ready"
+            status = QLabel(detail)
             status.setStyleSheet("color: palette(mid);")
             status.setWordWrap(True)
             status.setFixedWidth(150)
-            button = QPushButton("Uninstall" if plugin.name in on else "Install")
+            action = "Install and enable" if missing and plugin.extra else "Enable"
+            button = QPushButton("Disable" if is_enabled else action)
             button.setAccessibleName(f"{plugin.title} {button.text().lower()}")
             button.setEnabled(self.process is None)
-            if plugin.name in on:
-                button.clicked.connect(lambda _, plugin=plugin: self.uninstall(plugin))
+            if is_enabled:
+                button.clicked.connect(
+                    lambda _, plugin=plugin: self.set_plugin_enabled(plugin, False)
+                )
             else:
                 button.clicked.connect(lambda _, plugin=plugin: self.install(plugin))
             for column, widget in enumerate((check, text, status, button)):
                 self.grid.addWidget(widget, row, column, Qt.AlignmentFlag.AlignTop)
             self.rows[plugin.name] = check, text, status, button
         self.grid.setRowStretch(len(self.rows), 1)
-
-    def status(self, plugin: Plugin, on: bool) -> str:
-        if on and plugin.name in self.failed:
-            return f"Did not load: {self.failed[plugin.name]}"
-        if missing := plugin.missing:
-            return "Needs " + ", ".join(missing)
-        return "Ready" if not on else ""
 
     def install(self, plugin: Plugin):
         """Fetches the libraries that a plugin lacks, then turns it on."""
@@ -144,12 +142,12 @@ class PluginManager(QDialog):
                 row[3].setEnabled(False)
             self.process.start(command[0], command[1:])
             return
-        self.turn(plugin, True)
+        self.set_plugin_enabled(plugin, True)
 
     def read(self):
-        data = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
-        if data:
-            self.output.appendPlainText(data.rstrip("\n"))
+        output = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
+        if output:
+            self.output.appendPlainText(output.rstrip("\n"))
 
     def installed_libraries(self, plugin: Plugin, code: int, error: str = ""):
         """Turns the plugin on once its libraries installed, or shows why they did not."""
@@ -160,22 +158,19 @@ class PluginManager(QDialog):
         self.process = None
         if code == 0:
             importlib.invalidate_caches()
-            self.turn(plugin, True)
+            self.set_plugin_enabled(plugin, True)
         else:
             reason = error or f"exit code {code}"
             log.error("Installing %s failed: %s", plugin.name, reason)
             self.refresh()
             self.rows[plugin.name][2].setText(f"Install failed: {reason}")
 
-    def uninstall(self, plugin: Plugin):
-        self.turn(plugin, False)
-
-    def turn(self, plugin: Plugin, on: bool):
-        names = installed()
-        if on:
+    def set_plugin_enabled(self, plugin: Plugin, is_enabled: bool):
+        names = enabled_plugins()
+        if is_enabled:
             names.add(plugin.name)
         else:
             names.discard(plugin.name)
-        set_installed(names)
+        set_enabled_plugins(names)
         self.changed.emit()
         self.refresh()

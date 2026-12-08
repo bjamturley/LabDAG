@@ -14,7 +14,7 @@ class Directory(ld.Node):
     """List files in a folder and its subfolders. Fire refresh to scan the folder again."""
 
     KIND = "labdag.directory"
-    path = ld.FileInput(directory=True)
+    path = ld.FileInput(is_directory=True)
     refresh = ld.In(ld.Trigger)
     out = ld.Out(ld.List)
 

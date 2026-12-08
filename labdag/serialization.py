@@ -35,7 +35,7 @@ def from_relative_path(path: str, folder: str | os.PathLike[str]) -> str:
     """Resolve a relative file path against the saved graph's folder."""
     if not path or pathlib.PurePath(path).is_absolute():
         return path
-    return str(pathlib.PurePath(folder, path))
+    return os.path.abspath(os.path.join(folder, path))
 
 
 def dump(
@@ -51,7 +51,7 @@ def dump(
 
     def encoded(node):
         for name, port in node.inputs.items():
-            if not port.persist or node.values[name] is None or name in node.files:
+            if not port.should_persist or node.values[name] is None or name in node.files:
                 continue
             if any(source in index for source, _ in graph.sources(node, name)):
                 continue
@@ -77,15 +77,20 @@ def dump(
 
     def described(node):
         if isinstance(node, Missing):
-            return copy.deepcopy(node.saved)
-        files = {port: place(path) for port, path in node.files.items()}
-        return {
-            "kind": type(node).KIND,
-            "stacks": {name: keys.copy() for name, keys in node.stacks.items()},
-            "values": dict(encoded(node)),
-            **({"locked": sorted(node.locked)} if node.locked else {}),
-            **({"files": files} if files else {}),
-        }
+            saved = copy.deepcopy(node.saved)
+            files = saved.pop("files", {})
+        else:
+            saved = {
+                "kind": type(node).KIND,
+                "stacks": {name: keys.copy() for name, keys in node.stacks.items()},
+                "values": dict(encoded(node)),
+            }
+            if node.locked:
+                saved["locked"] = sorted(node.locked)
+            files = node.files
+        if files:
+            saved["files"] = {port: place(path) for port, path in files.items()}
+        return saved
 
     return {
         "version": VERSION,
@@ -128,7 +133,10 @@ def load(
         if kind not in kinds:
             absent[kind] = None
             inputs, outputs = ends.get((number, In), ()), ends.get((number, Out), ())
-            nodes.append(Missing(graph, saved, inputs, outputs))
+            node = Missing(graph, saved, inputs, outputs)
+            if "files" in saved:
+                node.saved["files"] = {port: place(path) for port, path in saved["files"].items()}
+            nodes.append(node)
             continue
         node = graph.create(kinds[kind], saved["stacks"])
         nodes.append(node)

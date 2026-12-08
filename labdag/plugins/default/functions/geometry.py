@@ -49,7 +49,7 @@ class Center(ld.Node):
 
     KIND = "labdag.center"
     shape = ld.In(ShapeType | MeshType | CubeType | SphereType | Point3DType)
-    out = CenterOutput(ld.Any, like="shape", show_value=True)
+    out = CenterOutput(ld.Any, like="shape", should_show_value=True)
 
     def update(self, ports):
         self.out = self.shape.center() if self.shape is not None else None
@@ -96,7 +96,7 @@ def boundary_offset(kind_id, name, sign):
         KIND = kind_id
         shape = ld.In(ShapeType)
         distance = ld.In(ld.Number, 1)
-        out = ld.Out(ShapeType, like="shape", show_value=True)
+        out = ld.Out(ShapeType, like="shape", should_show_value=True)
 
         def update(self, ports):
             if self.distance is None:

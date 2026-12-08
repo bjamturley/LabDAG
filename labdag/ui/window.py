@@ -1,6 +1,5 @@
 """The main window: the menus, the files, and the autosave."""
 
-import json
 import logging
 import pathlib
 from functools import partial
@@ -28,8 +27,9 @@ from PyQt6.QtWidgets import (
 )
 
 from labdag.loader import ORDER, load
+from labdag.types import read_json
 from labdag.ui.chips import BUNDLED, in_library, store
-from labdag.ui.plugins import PluginManager, installed
+from labdag.ui.plugins import PluginDialog, enabled_plugins
 from labdag.ui.scene import Scene
 from labdag.ui.view import NodeSearch, View
 from labdag.ui.widgets import BUTTON, beside, icon, icon_button
@@ -49,14 +49,14 @@ class Window(QWidget):
     From left to right, the bar holds the button that plays and pauses the graph, the menu of
     components, which adds a component at the center of the view, the file menu, Open, and
     New Canvas. The component menu shows the default categories on one line and the other plugins
-    below a rule, beside the button that opens the plugin manager. A plugin that failed to load
+    below a rule, beside the button that opens the plugin dialog. A plugin that failed to load
     has a menu that holds the reason. The graph starts paused, and pauses when a file opens.
     """
 
     def __init__(self, plugins, failed=None):
         super().__init__()
         self.failed = failed or {}
-        self.manager = None
+        self.plugin_dialog = None
         self.scene = Scene(plugins)
         self.saver = QTimer(self, interval=SETTLE, singleShot=True, timeout=self.autosave)
         self.scene.edited.connect(self.schedule_save)
@@ -138,20 +138,20 @@ class Window(QWidget):
         self.search = self.view.search = NodeSearch(self.view, (self.defaults, self.others))
 
     def manage_plugins(self):
-        """Opens the plugin manager, which loads the plugins again after a change."""
-        if self.manager is None:
-            self.manager = PluginManager(self, self.failed)
-            self.manager.changed.connect(self.reload_plugins)
-            self.manager.finished.connect(self.manager.deleteLater)
-            self.manager.destroyed.connect(lambda: setattr(self, "manager", None))
-        self.manager.show()
-        self.manager.raise_()
-        self.manager.activateWindow()
+        """Opens the plugin dialog, which loads the plugins again after a change."""
+        if self.plugin_dialog is None:
+            self.plugin_dialog = PluginDialog(self, self.failed)
+            self.plugin_dialog.changed.connect(self.reload_plugins)
+            self.plugin_dialog.finished.connect(self.plugin_dialog.deleteLater)
+            self.plugin_dialog.destroyed.connect(lambda: setattr(self, "plugin_dialog", None))
+        self.plugin_dialog.show()
+        self.plugin_dialog.raise_()
+        self.plugin_dialog.activateWindow()
 
     def reload_plugins(self):
-        """Loads the installed plugins again and lists them in the menus."""
+        """Loads the enabled plugins again and lists them in the menus."""
         self.failed.clear()
-        self.scene.plugins = load(failed=self.failed, enabled=installed())
+        self.scene.set_plugins(load(failed=self.failed, enabled=enabled_plugins()))
         self.fill_menus()
 
     def report(self, kind, error, trace):
@@ -250,7 +250,7 @@ class Window(QWidget):
         if not self.leave():
             return
         try:
-            data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+            data = read_json(path)
             replacement = Scene.from_data(self.scene.plugins, data, pathlib.Path(path).parent)
         except Exception as error:
             log.exception("%s failed to open", path)
@@ -289,7 +289,7 @@ class Window(QWidget):
         self.write(self.file)
 
     def write(self, path):
-        self.scene.graph.flush(through_current=True)
+        self.scene.graph.flush(should_limit_to_pending=True)
         try:
             data = self.scene.dump(folder=pathlib.Path(path).parent)
             if (

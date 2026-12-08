@@ -3,7 +3,7 @@
 from math import cos, pi, sin
 
 import numpy as np
-from PyQt6.QtCore import QLineF, QPointF, Qt
+from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QColor, QMouseEvent, QPainter, QPaintEvent, QPen, QWheelEvent
 from PyQt6.QtWidgets import QWidget
 
@@ -16,7 +16,7 @@ class MeshObject(GeometryObject):
         return MeshPreview()
 
     def draw(self, figure):
-        value = self.out if self.graph.playing else self.current_value()
+        value = self.out if self.graph.is_playing else self.current_value()
         figure.set_mesh(getattr(value, "mesh", value))
 
 
@@ -42,6 +42,8 @@ class MeshPreview(QWidget):
             centered = mesh.vertices - (low / 2 + high / 2)
             radius = np.hypot.reduce(centered, axis=1, keepdims=True).max()
             self.positions = centered / radius if radius else centered
+            # The two vertex indexes of each edge, one edge after another.
+            self.pairs = mesh.edges.ravel().tolist()
         self.update()
 
     def paintEvent(self, event: QPaintEvent) -> None:
@@ -58,10 +60,10 @@ class MeshPreview(QWidget):
             scale = 0.45 * min(self.width(), self.height()) * self.zoom
             xy = self.positions @ np.array((right, down)).T * scale
             xy += (self.width() / 2, self.height() / 2)
-            points = [QPointF(x, y) for x, y in xy]
+            points = [QPointF(x, y) for x, y in xy.tolist()]
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setPen(QPen(QColor("#9cd9d0"), 1))
-            painter.drawLines([QLineF(points[a], points[b]) for a, b in self.mesh.edges])
+            painter.drawLines([points[index] for index in self.pairs])
             painter.drawPoints(points)
 
     def mousePressEvent(self, event: QMouseEvent) -> None:

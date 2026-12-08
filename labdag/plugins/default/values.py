@@ -34,7 +34,7 @@ class Textfield(ld.Node):
 
     KIND = "labdag.note"
     resizable_field = "text"
-    text = ld.In(ld.Text, multiline=True)
+    text = ld.In(ld.Text, is_multiline=True)
     out = ld.Out(ld.Text, like="text")
 
     def update(self, ports):

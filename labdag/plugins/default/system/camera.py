@@ -1,8 +1,9 @@
 """Live images from a selected camera."""
 
 import labdag as ld
-from labdag.devices import CaptureSource
 from labdag.media.images import Image, ImagePreview, ImageType
+
+from .._devices import CaptureSource
 
 MENU = "system"
 
@@ -11,7 +12,7 @@ class Camera(ImagePreview, CaptureSource):
     """Shows and sends images from the selected camera while the graph plays."""
 
     KIND = "labdag.camera"
-    out = ld.Out(ImageType, latest=True)
+    out = ld.Out(ImageType, should_keep_latest=True)
 
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)

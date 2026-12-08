@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from labdag import types
@@ -30,9 +29,9 @@ def register_preview(dtype: DataType, factory: PreviewFactory) -> None:
     _previews[dtype] = factory
 
 
-def editor_for(dtype: DataType, *, output: bool = False) -> EditorFactory | None:
+def editor_for(dtype: DataType, *, is_output: bool = False) -> EditorFactory | None:
     """Select the editor of a port. An output shows the editor of a built-in type only."""
-    if not output and dtype in _editors:
+    if not is_output and dtype in _editors:
         return _editors[dtype]
     from labdag.ui.factories import EDITORS
 
@@ -55,15 +54,6 @@ def preview_for(dtype: DataType, value: object = None) -> PreviewFactory | None:
     return PREVIEWS.get(dtype)
 
 
-@contextmanager
 def ui_registration_scope():
     """Discard widget factories from a rejected plugin."""
-    editors, previews = _editors.copy(), _previews.copy()
-    try:
-        yield
-    except Exception:
-        _editors.clear()
-        _editors.update(editors)
-        _previews.clear()
-        _previews.update(previews)
-        raise
+    return types.rollback(_editors, _previews)

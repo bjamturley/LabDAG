@@ -3,9 +3,10 @@
 from math import isfinite
 
 import labdag as ld
-from labdag.devices import CaptureSource
 from labdag.signals import SAMPLE_RATE, Signal, SignalType
 from labdag.widgets import Chart, plot_waveform
+
+from .._devices import CaptureSource
 
 MENU = "system"
 
@@ -75,7 +76,7 @@ class Microphone(CaptureSource):
                 return
             if status and status.input_overflow:
                 self.overflows += 1
-            if not self.post(publish, data[:, 0].copy(), active=current, block=False):
+            if not self.post(publish, data[:, 0].copy(), active=current, should_block=False):
                 self.dropped += frames
 
         stream = sd.InputStream(
@@ -118,7 +119,7 @@ class Microphone(CaptureSource):
         self.report(" ".join(messages))
 
     def figure(self):
-        return Chart(bars=False, dots=False)
+        return Chart(has_bars=False, has_dots=False)
 
     def draw(self, figure):
         plot_waveform(figure, self.out)

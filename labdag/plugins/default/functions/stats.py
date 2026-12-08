@@ -6,9 +6,9 @@ import numpy as np
 import scipy
 
 import labdag as ld
-from labdag.stats import HypothesisTest, SampleStatistic, matched, numbers, sample
 from labdag.tables import Table
 
+from .._stats import HypothesisTest, SampleStatistic, matched, numbers, sample
 from .arrays import COLLECTION, SEQUENCE
 
 
@@ -21,7 +21,7 @@ class Percentile(SampleStatistic):
 
     KIND = "labdag.percentile"
     ABBREVIATION = "%ile"
-    percentile = ld.In(ld.Number, 50, low=0, high=100, slider=True)
+    percentile = ld.In(ld.Number, 50, low=0, high=100, has_slider=True)
 
     def calculate(self, data):
         return np.percentile(data.astype(float, copy=False), self.percentile)
@@ -314,7 +314,7 @@ class BinomialTest(HypothesisTest):
     KIND = "labdag.binomial_test"
     successes = ld.In(ld.Number, None)
     trials = ld.In(ld.Number, None)
-    probability = ld.In(ld.Number, 0.5, low=0, high=1, slider=True)
+    probability = ld.In(ld.Number, 0.5, low=0, high=1, has_slider=True)
     alternative = alternative()
 
     def calculate(self):

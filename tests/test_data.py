@@ -97,7 +97,7 @@ def test_loop_waits_for_the_last_rows_cells_across_flushes():
     graph.play()
     expected = [value for row in table for value in row.values()] * 2
     for _ in range(50):
-        graph.flush(through_current=True)
+        graph.flush(should_limit_to_pending=True)
         if len(values) >= len(expected):
             break
     graph.pause()
@@ -475,12 +475,19 @@ def test_save_table_log_only_serializes_new_rows(tmp_path, file_format):
     log.columns[0].label = "value"
     graph.connect(log, "out", save, "table")
     graph.play()
-    with patch.object(export, "cell", wraps=export.cell) as convert:
+    serialized = []
+
+    def serialize(table, start=0, rows=export.rows):
+        for row in rows(table, start):
+            serialized.append(row)
+            yield row
+
+    with patch.object(export, "rows", serialize):
         for value in range(30):
             log.columns[0].value = value
             graph.flush()
         settle(graph)
-        assert convert.call_count == 30
+        assert len(serialized) == 30
     graph.pause()
 
 
@@ -772,6 +779,38 @@ def test_failed_append_leaves_no_partial_rows(tmp_path, file_format):
     settle(graph)
     assert not errors
     graph.pause()
+
+
+def test_csv_log_appends_after_numeric_column_promotion(tmp_path):
+    graph = Graph()
+    log, save = graph.add(TableNode), graph.add(SaveTable)
+    path = tmp_path / "samples.csv"
+    save.path = str(path)
+    graph.connect(log, "out", save, "table")
+    log.columns[0].label = "sample"
+    graph.play()
+    try:
+        for sample in (1, 2.5, 3 + 4j):
+            log.columns[0].value = sample
+            settle(graph)
+    finally:
+        graph.pause()
+    assert path.read_text().splitlines() == ["sample", "1", "2.5", "(3+4j)"]
+
+
+@pytest.mark.parametrize(
+    ("stored", "current"),
+    [("001", "1"), ("1", "1.0"), ("9007199254740993", 9007199254740992.0), ("missing", 1.0)],
+)
+def test_csv_append_rejects_changed_text_and_numbers(tmp_path, stored, current):
+    from labdag.table_export import TableExport
+
+    path = tmp_path / "samples.csv"
+    original = f"sample\n{stored}\n"
+    path.write_text(original)
+    with pytest.raises(ValueError, match="Row 1 differs"):
+        TableExport().save(Table({"sample": [current, current]}), path, "CSV", False)
+    assert path.read_text() == original
 
 
 def test_save_table_appends_after_csv_without_a_final_newline(tmp_path):

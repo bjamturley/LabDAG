@@ -29,7 +29,7 @@ class HTTP(ld.Node):
     url = ld.In(ld.Text)
     headers = ld.Stack(name=ld.In(ld.Text), value=ld.In(ld.Text))
     authorization = ld.In(ld.Text)
-    body = ld.In(ld.Text, multiline=True)
+    body = ld.In(ld.Text, is_multiline=True)
     send = ld.In(ld.Trigger)
     status = ld.Out(ld.Number, place="top")
     response_headers = ld.Out(ld.Record)
@@ -108,7 +108,7 @@ class WebhookHandler(BaseHTTPRequestHandler):
             publish, node, target=self.path, headers=dict(self.headers), out=body, received=True
         )
         if node.server is not self.server or not node.post(
-            action, active=lambda: node.server is self.server, block=False
+            action, active=lambda: node.server is self.server, should_block=False
         ):
             self.send_error(503)
             return

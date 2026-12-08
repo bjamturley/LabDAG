@@ -13,6 +13,7 @@ from PyQt6.QtCore import (
     QRect,
     QSize,
     Qt,
+    pyqtSignal,
 )
 from PyQt6.QtGui import (
     QColor,
@@ -86,14 +87,18 @@ def icon_button(
 # widget and a function that shows a value in it.
 
 
+class PortLineEdit(QLineEdit):
+    rejected = pyqtSignal(str)
+
+
 def line_editor(
     parse: Callable[[str], Value], send: Callable[[Value], object]
 ) -> tuple[QLineEdit, Callable[[object], None]]:
     """A text field that sends its content on Enter, or when it loses focus after an edit.
 
-    The field returns to the value it showed when `parse` rejects the content.
+    The field restores the last value and reports the reason when an edit fails.
     """
-    edit = QLineEdit()
+    edit = PortLineEdit()
     edit.setMinimumWidth(110)
     latest = None
 
@@ -108,8 +113,9 @@ def line_editor(
         edit.setModified(False)
         try:
             send(parse(edit.text()))
-        except ValueError:
+        except ValueError as error:
             show(latest)
+            edit.rejected.emit(str(error))
 
     edit.returnPressed.connect(commit)
     edit.editingFinished.connect(lambda: edit.isModified() and commit())
@@ -120,6 +126,13 @@ class Items(QAbstractListModel):
     """The items of an array or a list, one to a row."""
 
     rows = ()
+
+    def show(self, value):
+        self.beginResetModel()
+        if isinstance(value, np.ndarray):
+            value = value.ravel()
+        self.rows = value if isinstance(value, np.ndarray | list) else ()
+        self.endResetModel()
 
     def rowCount(self, parent=None):
         return len(self.rows)
@@ -147,11 +160,7 @@ class Viewer(QLineEdit):
     def display(self, value):
         self.setText(form(value))
         self.setCursorPosition(0)
-        self.items.beginResetModel()
-        if isinstance(value, np.ndarray):
-            value = value.ravel()
-        self.items.rows = value if isinstance(value, np.ndarray | list) else ()
-        self.items.endResetModel()
+        self.items.show(value)
 
     def mousePressEvent(self, event):
         if len(self.items.rows):
@@ -163,15 +172,7 @@ def items_preview():
     """Builds a list of the items of an array or a list."""
     view, items = QListView(), Items()
     view.setModel(items)
-
-    def show(value):
-        items.beginResetModel()
-        if isinstance(value, np.ndarray):
-            value = value.ravel()
-        items.rows = value if isinstance(value, np.ndarray | list) else ()
-        items.endResetModel()
-
-    return view, show
+    return view, items.show
 
 
 def path_editor(
@@ -230,7 +231,7 @@ def choice_editor(port, send):
             items = (
                 choices.items() if isinstance(choices, dict) else ((key, key) for key in choices)
             )
-            if port.sort_choices:
+            if port.should_sort_choices:
                 items = sorted(items, key=lambda item: item[1].casefold())
             for key, label in items:
                 box.addItem(label, key)
@@ -316,16 +317,18 @@ def editor(port: ld.In | ld.Out, send):
     if isinstance(port, ld.FileInput):
         return path_editor(
             send,
-            QFileDialog.FileMode.Directory if port.directory else QFileDialog.FileMode.ExistingFile,
+            QFileDialog.FileMode.Directory
+            if port.is_directory
+            else QFileDialog.FileMode.ExistingFile,
         )
     if getattr(port, "choices", ()):
         return choice_editor(port, send)
     if isinstance(port, ld.In):
-        if port.slider:
+        if port.has_slider:
             return slider_editor(port, send)
-        if port.multiline:
+        if port.is_multiline:
             return text_editor(send)
-    if factory := ld.ui.editor_for(port.type, output=isinstance(port, ld.Out)):
+    if factory := ld.ui.editor_for(port.type, is_output=isinstance(port, ld.Out)):
         return factory(port, send)
     if parse := port.type.parse:
         if isinstance(port, ld.In) and port.default is None:

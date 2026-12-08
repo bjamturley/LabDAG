@@ -11,7 +11,7 @@ from labdag.ui.chart import paint_chart
 from ._figure import FigureNode, SeriesPlot
 
 
-def plot(kind_id, name, bars=False, dots=False):
+def plot(kind_id, name, has_bars=False, has_dots=False):
     class Plot(SeriesPlot):
         """Plot one or more Y series on the same axes. Add a series and label it in the legend.
 
@@ -32,15 +32,15 @@ def plot(kind_id, name, bars=False, dots=False):
         def data(self):
             items = self.read_series()
             axes = [(axis.label, axis.x if axis.x is not None else []) for axis in self.axes]
-            return (axes, items, bars, dots, self.share_scale) if items else ()
+            return (axes, items, has_bars, has_dots, self.share_scale) if items else ()
 
     Plot.__name__ = name
     return Plot
 
 
 LinePlot = plot("labdag.line_plot", "LinePlot")
-BarPlot = plot("labdag.bar_plot", "BarPlot", bars=True)
-ScatterPlot = plot("labdag.scatter_plot", "ScatterPlot", dots=True)
+BarPlot = plot("labdag.bar_plot", "BarPlot", has_bars=True)
+ScatterPlot = plot("labdag.scatter_plot", "ScatterPlot", has_dots=True)
 
 
 class Histogram(SeriesPlot):

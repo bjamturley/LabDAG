@@ -30,18 +30,18 @@ class Node:
     ports: ClassVar[dict[str, In | Out | Stack]] = {}
     # The names that a node sets on itself. A port takes another name, and not that of a method.
     USED: ClassVar[set[str]] = {
-        *(
-            "graph",
-            "port_specs",
-            "inputs",
-            "outputs",
-            "stacks",
-            "fresh",
-            "values",
-            "sent",
-            "sent_types",
-        ),
-        *("files", "locked", "required_inputs"),
+        "graph",
+        "port_specs",
+        "inputs",
+        "outputs",
+        "stacks",
+        "fresh",
+        "values",
+        "sent",
+        "sent_types",
+        "files",
+        "locked",
+        "required_inputs",
     }
 
     def __init_subclass__(cls) -> None:
@@ -71,7 +71,7 @@ class Node:
         self.inputs = {
             name: copy.copy(port) for name, port in self.port_specs.items() if isinstance(port, In)
         }
-        self.required_inputs = {name for name, port in self.inputs.items() if port.required}
+        self.required_inputs = {name for name, port in self.inputs.items() if port.is_required}
         self.outputs = {
             name: port for name, port in self.port_specs.items() if isinstance(port, Out)
         }
@@ -181,7 +181,7 @@ class Node:
 
     def report(self, message: object) -> None:
         """Send a node failure to the graph's failure handler. Any thread may call this method."""
-        failure = Failure(f"{type(self).__name__}: {message}", self)
+        failure = Failure(f": {message}", self)
         if threading.get_ident() == self.graph.owner:
             self.graph.failed(failure)
         else:
@@ -192,12 +192,12 @@ class Node:
         action: Callable,
         *args: object,
         active: Callable[[], bool] | None = None,
-        block: bool = True,
+        should_block: bool = True,
     ) -> bool:
         """Queue action(*args) for the graph thread. Any thread may call this method.
 
         Skip the callback if the node stops first or active() returns false. When the queue
-        is full, a worker waits for space unless block=False requests an immediate False.
+        is full, a worker waits for space unless should_block=False requests an immediate False.
         The graph handles callback exceptions as node failures.
         """
         run = self._run
@@ -205,27 +205,31 @@ class Node:
         def current():
             return run is not None and self._run is run and (active is None or active())
 
-        return self.graph.queue(partial(action, *args), self, active=current, block=block)
+        return self.graph.queue(
+            partial(action, *args), self, active=current, should_block=should_block
+        )
 
     def background(
         self,
         work: Callable[[], Result],
         done: Callable[[Result], object] | None = None,
         *,
-        latest: bool = False,
+        should_keep_latest: bool = False,
         active: Callable[[], bool] | None = None,
+        on_error: Callable[[], None] | None = None,
     ) -> None:
         """Run work() on the node's worker thread, one job at a time.
 
         Call this method on the graph thread. That thread calls done(result) or handles
-        the exception as a node failure. Set latest=True to replace queued jobs. When the
-        node stops, it cancels queued jobs and discards outstanding results. An upstream
+        the exception as a node failure. Set should_keep_latest=True to replace queued jobs.
+        When the node stops, it cancels queued jobs and discards outstanding results. An upstream
         coroutine that yields waits for these jobs. If active() returns false when a job
-        finishes, the graph discards its result or exception.
+        finishes, the graph discards its result or exception. If work or done raises,
+        the graph calls on_error() before it reports the exception.
         """
         if self._worker is None:
             self._worker = ThreadPoolExecutor(1, thread_name_prefix=type(self).__name__)
-        if latest:
+        if should_keep_latest:
             for token, job in list(self._jobs.items()):
                 if job.cancel():
                     del self._jobs[token]
@@ -239,10 +243,15 @@ class Node:
             self.graph.release()
             if active is not None and not active():
                 return
-            if failed:
-                raise result
-            if done is not None:
-                done(result)
+            try:
+                if failed:
+                    raise result
+                if done is not None:
+                    done(result)
+            except Exception:
+                if on_error is not None:
+                    on_error()
+                raise
 
         def job():
             try:
@@ -318,12 +327,14 @@ def node_kinds(classes: Iterable[type[Node]], known: dict[str, type[Node]] | Non
 
 
 class Failure(str):
-    """The message of a failure, with the node that failed."""
+    """The message of a failure: the class name of the node that failed, then the detail."""
 
+    detail: str
     node: Node
 
-    def __new__(cls, text: str, node: Node) -> Failure:
-        message = super().__new__(cls, text)
+    def __new__(cls, detail: str, node: Node) -> Failure:
+        message = super().__new__(cls, type(node).__name__ + detail)
+        message.detail = detail
         message.node = node
         return message
 

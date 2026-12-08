@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 
 # Straight segments per quarter turn in a polygonal offset.
 ARC_SEGMENTS = 64
+# Allow roundoff relative to the unit radius or the bounding-box diagonal.
+RELATIVE_BOUNDARY_TOLERANCE = 1e-12
 ORIGIN = shapely.Point(0, 0)
 
 
@@ -350,7 +352,7 @@ class Ellipse(Shape):
                 low = angle
             else:
                 high = angle
-        return hypot(x + a * c, y + b * s) <= 1 + 1e-12
+        return hypot(x + a * c, y + b * s) <= 1 + RELATIVE_BOUNDARY_TOLERANCE
 
 
 def is_oval(shape):
@@ -362,7 +364,7 @@ def boundary_tolerance(geometry):
     if geometry.is_empty:
         return 0.0
     left, bottom, right, top = geometry.bounds
-    return 1e-12 * hypot(right - left, top - bottom)
+    return RELATIVE_BOUNDARY_TOLERANCE * hypot(right - left, top - bottom)
 
 
 def contains(outer, inner):
@@ -373,11 +375,16 @@ def contains(outer, inner):
         if is_oval(inner):
             return outer.covers_ellipse(inner)
         points = shapely.get_coordinates(outer.in_unit_circle(inner.geometry))
-        return bool(len(points)) and all(hypot(x, y) <= 1 + 1e-12 for x, y in points)
+        return bool(len(points)) and all(
+            hypot(x, y) <= 1 + RELATIVE_BOUNDARY_TOLERANCE for x, y in points
+        )
     if is_oval(inner):
         # Only the filled area can enclose a disk. Its nearest boundary must clear the radius.
         area = inner.in_unit_circle(outer.geometry).buffer(0)
-        return area.contains(ORIGIN) and area.boundary.distance(ORIGIN) >= 1 - 1e-12
+        return (
+            area.contains(ORIGIN)
+            and area.boundary.distance(ORIGIN) >= 1 - RELATIVE_BOUNDARY_TOLERANCE
+        )
     a, b = outer.geometry, inner.geometry
     if a.covers(b):
         return True
@@ -398,7 +405,7 @@ def intersects(a, b):
         first, second = a.geometry, b.geometry
         return first.dwithin(second, max(boundary_tolerance(first), boundary_tolerance(second)))
     if not is_oval(b):
-        return a.in_unit_circle(b.geometry).distance(ORIGIN) <= 1 + 1e-12
+        return a.in_unit_circle(b.geometry).distance(ORIGIN) <= 1 + RELATIVE_BOUNDARY_TOLERANCE
 
     # Map a to the unit circle and find the nearest point of b to its center.
     x, y, rx, ry = a.relative_axes(b)
@@ -412,7 +419,7 @@ def intersects(a, b):
             low = t
         else:
             high = t
-    return hypot(x * t / (t + rx * rx), y * t / (t + ry * ry)) <= 1 + 1e-12
+    return hypot(x * t / (t + rx * rx), y * t / (t + ry * ry)) <= 1 + RELATIVE_BOUNDARY_TOLERANCE
 
 
 def offset(shape, distance):

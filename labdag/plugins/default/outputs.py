@@ -18,12 +18,16 @@ from PyQt6.QtGui import QImageWriter
 from PyQt6.QtWidgets import QApplication, QStyle, QSystemTrayIcon
 
 import labdag as ld
-from labdag.devices import Device
 from labdag.media.images import ImageType
 from labdag.media.video import ImageBuffer, ImageBufferType, Mp4Recording
 from labdag.signals import SAMPLE_RATE, Signal, SignalType
 from labdag.table_export import TableExport
 from labdag.tables import TableType
+
+from ._devices import Device
+from .networking import port_number
+
+SMTP_TIMEOUT = 15  # Seconds for SMTP socket operations.
 
 
 class Speaker:
@@ -189,7 +193,7 @@ class Email(ld.Node):
     password = ld.In(ld.Text)
     to = ld.In(ld.Text)
     subject = ld.In(ld.Text, "LabDAG")
-    body = ld.In(ld.Text, multiline=True)
+    body = ld.In(ld.Text, is_multiline=True)
     send = ld.In(ld.Trigger)
 
     def update(self, ports):
@@ -204,9 +208,7 @@ class Email(ld.Node):
             raise ValueError("Enter the SMTP host.")
         if not sender:
             raise ValueError("Enter the sender address.")
-        port = self.port
-        if port is None or not 1 <= port <= 65535 or int(port) != port:
-            raise ValueError("SMTP port must be a whole number from 1 to 65535.")
+        port = port_number(self.port)
         if bool(self.username) != bool(self.password):
             raise ValueError("Enter both a username and a password for SMTP login.")
 
@@ -216,19 +218,17 @@ class Email(ld.Node):
         message["Subject"] = self.subject
         message["Date"] = formatdate(localtime=True)
         message.set_content(self.body)
-        self.background(
-            partial(self.deliver, message, host, int(port), self.username, self.password)
-        )
+        self.background(partial(self.deliver, message, host, port, self.username, self.password))
 
     @staticmethod
     def deliver(message, host, port, username, password):
         context = ssl.create_default_context()
-        if port == 465:
-            connection = smtplib.SMTP_SSL(host, port, timeout=15, context=context)
+        if port == smtplib.SMTP_SSL_PORT:
+            connection = smtplib.SMTP_SSL(host, port, timeout=SMTP_TIMEOUT, context=context)
         else:
-            connection = smtplib.SMTP(host, port, timeout=15)
+            connection = smtplib.SMTP(host, port, timeout=SMTP_TIMEOUT)
         with connection as smtp:
-            if port != 465:
+            if port != smtplib.SMTP_SSL_PORT:
                 smtp.starttls(context=context)
             if username:
                 smtp.login(username, password)

@@ -26,12 +26,11 @@ class In(Generic[Value]):
     default. An explicit None starts the input empty. An input with choices takes one of those
     values. A choice dictionary maps each stored value to its display label. An input `beside`
     another shares that input's row in the editor and takes values by
-    hand only. Set persist=False for a selection that belongs to the current run.
-    Set multiline=True for a field of several lines.
+    hand only. Set should_persist=False for a selection that belongs to the current run.
+    Set is_multiline=True for a field of several lines.
     Set row_label on a stack input to name it from its zero-based row index.
-    Set sort_choices=False to display choices in their declared order.
-    Set python_types to accept additional Python classes without a wire type from Any outputs.
-    Set low or high to bound a number, and slider=True to edit a number with both bounds on a
+    Set should_sort_choices=False to display choices in their declared order.
+    Set low or high to bound a number, and has_slider=True to edit a number with both bounds on a
     slider.
     Set place="header" to put a Trigger input beside the title, or place="bottom" to put the
     row below the stacks.
@@ -47,36 +46,34 @@ class In(Generic[Value]):
         choices: tuple | dict[str, str] = (),
         beside: str | None = None,
         *,
-        required: bool = False,
-        persist: bool = True,
-        multiline: bool = False,
+        is_required: bool = False,
+        should_persist: bool = True,
+        is_multiline: bool = False,
         row_label: Callable[[int], str] | None = None,
-        sort_choices: bool = True,
+        should_sort_choices: bool = True,
         drop_files: tuple = (),
-        python_types: tuple[type, ...] = (),
         low: float = -inf,
         high: float = inf,
-        slider: bool = False,
+        has_slider: bool = False,
         place: str | None = None,
     ) -> None:
         self.type = type
         self.default = type.default if default is ... else default
-        self.required = required
+        self.is_required = is_required
         self.choices = choices
-        self.sort_choices = sort_choices
+        self.should_sort_choices = should_sort_choices
         self.beside = beside
-        self.persist = persist
-        self.multiline = multiline
+        self.should_persist = should_persist
+        self.is_multiline = is_multiline
         self.row_label = row_label
         # File suffixes, media categories, "*", or tests of a path that create this node on a
         # desktop drop.
         self.drop_files = drop_files
-        self.python_types = python_types
-        if slider and inf in (-low, high):
+        if has_slider and inf in (-low, high):
             raise ValueError("A slider needs a low and a high bound.")
         self.low, self.high = low, high
-        self.bounded = low > -inf or high < inf
-        self.slider = slider
+        self.is_bounded = low > -inf or high < inf
+        self.has_slider = has_slider
         self.place = place
 
     def __set_name__(self, owner: type, name: str) -> None:
@@ -102,7 +99,7 @@ class In(Generic[Value]):
         if self.choices and value not in self.choices:
             raise ValueError(f"{self.name} expects one of {self.choices}, received {value!r}.")
         if (
-            self.bounded
+            self.is_bounded
             and isinstance(value, Real)
             and not typing.cast(Real, self.low) <= value <= self.high
         ):
@@ -138,9 +135,9 @@ class In(Generic[Value]):
 class FileInput(In):
     """Pick a path. Match dropped files by suffix or folders by a file inside them."""
 
-    def __init__(self, *drop_files: str, directory: bool = False) -> None:
+    def __init__(self, *drop_files: str, is_directory: bool = False) -> None:
         super().__init__(types.Path, drop_files=drop_files)
-        self.directory = directory
+        self.is_directory = is_directory
 
 
 class Out(Generic[Value]):
@@ -153,9 +150,9 @@ class Out(Generic[Value]):
     Set `like` to an input name to share its editor row. An Any output also forwards that
     input's wire type.
     Use `beside` to share a row while keeping the declared output type. For a wire-only input,
-    set `show_value` to use the output as the shared row's display.
-    Set show_label=True to show the port name on a lone output row.
-    Set latest=True on a stream whose newest value replaces one that still waits for the graph.
+    set `should_show_value` to use the output as the shared row's display.
+    Set should_show_label=True to show the port name on a lone output row.
+    Set should_keep_latest=True to replace a stream's pending value with its newest value.
     Set place="top" to put the row first.
     """
 
@@ -165,17 +162,17 @@ class Out(Generic[Value]):
         like: str | None = None,
         *,
         beside: str | None = None,
-        show_value: bool = False,
-        show_label: bool = False,
-        latest: bool = False,
+        should_show_value: bool = False,
+        should_show_label: bool = False,
+        should_keep_latest: bool = False,
         place: str | None = None,
     ) -> None:
         self.type = type
         self.like = like
         self.beside = beside or like
-        self.show_value = show_value
-        self.show_label = show_label
-        self.latest = latest
+        self.should_show_value = should_show_value
+        self.should_show_label = should_show_label
+        self.should_keep_latest = should_keep_latest
         self.place = place
 
     def __set_name__(self, owner: type, name: str) -> None:

@@ -709,7 +709,7 @@ def test_failed_chip_import_restores_the_running_canvas(app, monkeypatch):
     library.store(path, data)
     scene.insert_chip("Broken", QPointF())
     assert "coordinates" in failures[-1] and calls == ["start", "stop"]
-    assert scene.graph.playing and scene.graph.nodes == [original]
+    assert scene.graph.is_playing and scene.graph.nodes == [original]
     assert scene.dump() == before and scene.selected_nodes() == [original]
     assert set(scene.node_items) == {original}
     scene.graph.pause()

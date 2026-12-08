@@ -174,8 +174,8 @@ def test_stack_rejects_names_reserved_by_entries(name):
 
 def test_required_inputs_and_explicit_triggers():
     class Processor(ld.Node):
-        value = ld.In(ld.Number, None, required=True)
-        rows = ld.Stack(value=ld.In(ld.Number, None, required=True))
+        value = ld.In(ld.Number, None, is_required=True)
+        rows = ld.Stack(value=ld.In(ld.Number, None, is_required=True))
         trigger = ld.In(ld.Trigger)
         pulse = ld.Out(ld.Trigger)
         out = ld.Out(ld.Number)
@@ -306,7 +306,7 @@ from labdag.signals import Signal
 from labdag.tables import Table
 
 class RowCount(ld.Node):
-    table = ld.In(Table.wire_type, required=True)
+    table = ld.In(Table.wire_type, is_required=True)
     out = ld.Out(ld.Number)
 
     def update(self, ports):
@@ -373,6 +373,6 @@ def test_failed_start_releases_resources_and_keeps_the_running_graph():
     graph.play()
     with pytest.raises(LookupError, match="device unavailable"):
         graph.add(Broken)
-    assert graph.nodes == [existing] and graph.playing
+    assert graph.nodes == [existing] and graph.is_playing
     assert events == ["start", "stop"]
     graph.close()

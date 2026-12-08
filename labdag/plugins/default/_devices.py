@@ -20,7 +20,7 @@ class Device(ld.In):
 class CaptureSource(ld.Node):
     """Resolve a saved device choice against the current capture devices."""
 
-    device = Device(ld.Text, SYSTEM_DEFAULT, choices=(SYSTEM_DEFAULT,), sort_choices=False)
+    device = Device(ld.Text, SYSTEM_DEFAULT, choices=(SYSTEM_DEFAULT,), should_sort_choices=False)
 
     def __init__(self, graph):
         super().__init__(graph)

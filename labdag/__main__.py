@@ -8,7 +8,7 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
 from labdag.loader import load
-from labdag.ui.plugins import installed
+from labdag.ui.plugins import enabled_plugins
 from labdag.ui.widgets import icon
 from labdag.ui.window import Window
 
@@ -27,7 +27,7 @@ def main():
     app.setApplicationName("LabDAG")
     app.setWindowIcon(icon("app/node-dog"))
     failed = {}
-    window = Window(load(failed=failed, enabled=installed()), failed)
+    window = Window(load(failed=failed, enabled=enabled_plugins()), failed)
     # Qt ends the process on an error that reaches it from a slot, unless a hook takes the error.
     sys.excepthook = window.report
     # Python starts a collection on the thread that allocates next. One that finalizes a canvas

@@ -85,18 +85,6 @@ class LogColumn:
         return cells
 
 
-def labeled_columns():
-    return ld.Stack(value=ld.In(ld.Any), label=ld.In(ld.Text, beside="value"))
-
-
-def column_labels(columns):
-    """Use the label or the wire type name for each column."""
-    return [
-        column.label or column.node.graph.resolve(column.node, column.port("value")).name
-        for column in columns
-    ]
-
-
 def distinct_names(names):
     """Number duplicate headings without taking another column's name."""
     reserved = set(names)
@@ -283,14 +271,14 @@ class TablePreview(ld.Node):
         return table_view()[0]
 
     def draw(self, figure):
-        figure.model().show(self.out)
+        figure.display(self.out)
 
 
 class Name(ld.In):
     """Accept a saved or wired name before the source supplies its choices."""
 
     def __init__(self):
-        super().__init__(ld.Text, None, choices=("",), sort_choices=False)
+        super().__init__(ld.Text, None, choices=("",), should_sort_choices=False)
 
     def check(self, value):
         if value is not None and not isinstance(value, str):
@@ -313,7 +301,7 @@ class TableSelection(TablePreview):
     """Apply a selection to whole rows or to the cells of one row or column."""
 
     table = ld.In(TableType)
-    scope = ld.In(ld.Text, "Table", choices=("Table", "Row", "Column"), sort_choices=False)
+    scope = ld.In(ld.Text, "Table", choices=("Table", "Row", "Column"), should_sort_choices=False)
     column = Name()
     row = ld.In(ld.Number, 1)
     out = ld.Out(TableType)

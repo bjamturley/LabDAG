@@ -14,7 +14,7 @@ class Split(ld.Node):
     """
 
     KIND = "labdag.split"
-    text = ld.In(ld.Text, None, required=True)
+    text = ld.In(ld.Text, None, is_required=True)
     separator = ld.In(ld.Text, ",")
     out = ld.Out(ld.List)
 
@@ -48,7 +48,7 @@ class Match(ld.Node):
     """
 
     KIND = "labdag.match"
-    text = ld.In(ld.Text, None, required=True)
+    text = ld.In(ld.Text, None, is_required=True)
     pattern = ld.In(ld.Text, ".+")
     out = ld.Out(ld.Text)
     groups = ld.Out(ld.List)
@@ -66,7 +66,7 @@ class ParseJSON(ld.Node):
 
     KIND = "labdag.parse_json"
     ABBREVIATION = "ParseJSON"
-    text = ld.In(ld.Text, None, multiline=True)
+    text = ld.In(ld.Text, None, is_multiline=True)
     path = ld.FileInput()
     reload = ld.In(ld.Trigger)
     out = ld.Out(ld.Any)

@@ -77,10 +77,10 @@ class Tracker:
         self.session = frame.session
         self.pipeline.threshold, self.pipeline.nms_threshold = frame.threshold, frame.nms
         self.pipeline.top_k = frame.limit
-        bgr = pixels(frame.image, bgr=True)
+        bgr = pixels(frame.image, is_bgr=True)
         detections = self.pipeline.process_frame(bgr, frame.index)
         annotated = self.pipeline.annotate(bgr, detections)
-        return Image.from_array(annotated, bgr=True), track_records(detections)
+        return Image.from_array(annotated, is_bgr=True), track_records(detections)
 
 
 def main():

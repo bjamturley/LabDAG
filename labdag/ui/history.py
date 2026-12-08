@@ -121,7 +121,7 @@ class History:
             for key, value in target.items()
             if value is not ABSENT and key[0] in self.styles
         }
-        # The elements whose items no longer show them.
+        # Rebuild the canvas items for these elements.
         rebuilt = set(returned)
         for (node, part, *_), stacks in kept.items():
             if part == "stacks" and node not in returned:

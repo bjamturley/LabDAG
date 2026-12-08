@@ -125,7 +125,7 @@ def test_explicit_and_wired_pulses_set_required_trigger_during_update():
     levels = []
 
     class Button(ld.Node):
-        trigger = ld.In(ld.Trigger, required=True)
+        trigger = ld.In(ld.Trigger, is_required=True)
 
         def update(self, ports):
             levels.append((ports, self.trigger))
@@ -145,7 +145,7 @@ def test_explicit_and_wired_pulses_set_required_trigger_during_update():
 
 def test_empty_required_input_drops_the_pulses_that_arrive():
     class Gate(ld.Node):
-        value = ld.In(ld.Number, None, required=True)
+        value = ld.In(ld.Number, None, is_required=True)
         trigger = ld.In(ld.Trigger)
 
         def __init__(self, graph):
@@ -279,6 +279,24 @@ def test_attachment_and_links_reject_nodes_outside_the_graph():
     assert graph.nodes == [target] and list(graph.rank) == [target] and not graph.links
     graph.readmit([detached], [(detached, "out", target, "value")])
     assert graph.sources(target, "value") == [(detached, "out")]
+
+
+def test_link_requires_an_output_and_an_input():
+    graph = Graph()
+    source, first, second = graph.add(Source), graph.add(Above), graph.add(Above)
+    graph.connect(source, "out", second, "value")
+    with pytest.raises(ValueError, match=r"Above\.limit is not an output"):
+        graph.connect(first, "limit", second, "value")
+    with pytest.raises(ValueError, match=r"Above\.out is not an input"):
+        graph.connect(source, "out", second, "out")
+    assert graph.links == [(source, "out", second, "value")]
+
+    saved = graph.dump()
+    saved["links"] = [[1, "limit", 2, "value"]]
+    with pytest.raises(ValueError, match=r"Above\.limit is not an output"):
+        graph.load(saved, [Above, Source])
+    assert graph.nodes == [source, first, second]
+    assert graph.links == [(source, "out", second, "value")]
 
 
 def test_failed_start_restores_link_replaced_during_attachment():
@@ -1329,13 +1347,13 @@ def test_update_that_yields_continues_after_downstream_and_gives_way_to_new_inpu
     graph.flush()
     assert log.seen == [1, 2, 3] and not graph.active_generators
     walk.items = [4, 5, 6]
-    graph.flush(through_current=True)
+    graph.flush(should_limit_to_pending=True)
     assert log.seen[-1] == 4 and walk in graph.active_generators
     walk.items = [7]
     graph.flush()
     assert log.seen == [1, 2, 3, 4, 5, 7] and walk.closed == 1
     walk.items = [8, 9]
-    graph.flush(through_current=True)
+    graph.flush(should_limit_to_pending=True)
     graph.pause()
     assert not graph.active_generators and walk.closed == 2
     graph.play()
@@ -1345,7 +1363,7 @@ def test_update_that_yields_continues_after_downstream_and_gives_way_to_new_inpu
 
 def test_latest_output_sends_only_its_newest_waiting_value():
     class Camera(ld.Node):
-        out = ld.Out(ld.Number, latest=True)
+        out = ld.Out(ld.Number, should_keep_latest=True)
 
     graph = playing()
     camera, log = graph.add(Camera), graph.add(Log)
@@ -1441,7 +1459,7 @@ class Slow(ld.Node):
 
     def update(self, ports):
         if self.value is not None:
-            self.background(partial(self.double, self.value), self.done, latest=True)
+            self.background(partial(self.double, self.value), self.done, should_keep_latest=True)
 
     def double(self, value):
         self.gate.wait(5)

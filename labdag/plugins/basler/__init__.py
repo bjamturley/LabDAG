@@ -73,7 +73,7 @@ class BaslerCamera(ImagePreview, ld.Node):
     def update(self, ports):
         if self.camera is None or self.configuration() != self.settings:
             self.graph.call(self.start)
-        elif self.camera is not None and ports & {"exposure_us", "gain"}:
+        elif ports & {"exposure_us", "gain"}:
             self.set_controls(self.camera, ports)
 
         if "capture" in ports and self.mode == "Software" and self.camera is not None:

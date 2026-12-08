@@ -57,7 +57,6 @@ class Graph:
         carried: Callable[[Link], None] = ignore,
         updated: Callable[[Node], None] = ignore,
         failed: Callable[[str], None] | None = None,
-        edited: Callable[[], None] = ignore,
     ) -> None:
         self.wake = wake
         # Called when the latest value of a port changes.
@@ -67,10 +66,8 @@ class Graph:
         # Called after a node updates.
         self.updated = updated
         self.failed = raise_failure if failed is None else failed
-        # A node calls this when it edits its saved configuration during execution.
-        self.edited = edited
-        self.playing = False
-        self.closed = False
+        self.is_playing = False
+        self.is_closed = False
         self.generation = 0
         self.nodes: list[Node] = []
         self.links: list[Link] = []
@@ -113,10 +110,10 @@ class Graph:
 
     def play(self) -> None:
         """Apply queued edits, start each node, and wake the scheduler."""
-        if self.playing or self.closed:
+        if self.is_playing or self.is_closed:
             return
         self.flush()
-        self.playing = True
+        self.is_playing = True
         try:
             for node in self.nodes:
                 self.begin(node)
@@ -127,8 +124,8 @@ class Graph:
 
     def close(self) -> None:
         """Detaches the editor and stops the graph, including callbacks from its workers."""
-        self.closed = True
-        self.wake = self.changed = self.carried = self.updated = self.edited = ignore
+        self.is_closed = True
+        self.wake = self.changed = self.carried = self.updated = ignore
         if self.failed is not raise_failure:
             self.failed = ignore
         try:
@@ -138,9 +135,9 @@ class Graph:
 
     def pause(self) -> None:
         """Stops every node. Each keeps its values."""
-        if not self.playing:
+        if not self.is_playing:
             return
-        self.playing = False
+        self.is_playing = False
         self.generation += 1
         self.stack.clear()
         self.suspended_generators.clear()
@@ -219,7 +216,7 @@ class Graph:
                         self.set_file(node, port, node.files[port])
                     else:
                         self.restore_file(node, port)
-            if self.playing:
+            if self.is_playing:
                 for node in nodes:
                     self.begin(node)
         except Exception:
@@ -246,7 +243,7 @@ class Graph:
             key for key in self.pending_pulse_resets if key[0] not in removed
         )
         for target, port in dict.fromkeys(link[2:] for link in incident):
-            self._unwire(target, port, restore_file=target not in removed)
+            self._unwire(target, port, should_restore_file=target not in removed)
         for node in removed:
             self.dirty.pop(node, None)
         self._stop_nodes(removed)
@@ -282,7 +279,7 @@ class Graph:
             if isinstance(port, In):
                 if (stack, name) in node._stack_choices:
                     port.choices, port.default = node._stack_choices[stack, name]
-                if port.required:
+                if port.is_required:
                     node.required_inputs.add(port.name)
                 node.inputs[port.name] = port
                 node.values[port.name] = port.initial_value()
@@ -301,7 +298,7 @@ class Graph:
             into = target is node and port.startswith(prefix)
             out_of = source is node and out.startswith(prefix)
             if into or out_of:
-                self.disconnect(source, out, target, port, restore_file=not into)
+                self.disconnect(source, out, target, port, should_restore_file=not into)
         node.stacks[stack].remove(key)
         node.locked = {name for name in node.locked if not name.startswith(prefix)}
         self.pending_pulse_resets = deque(
@@ -349,7 +346,7 @@ class Graph:
         links.append(link)
         self.relink(links)
         if replace is not None:
-            self._unwire(*replace[2:], restore_file=True)
+            self._unwire(*replace[2:], should_restore_file=True)
         self.settle(link)
 
     def adopt(self, links: list[Link]) -> None:
@@ -364,7 +361,7 @@ class Graph:
         kept = set(self.links)
         for target, port in dict.fromkeys(link[2:] for link in old if link not in kept):
             if port in target.inputs:
-                self._unwire(target, port, restore_file=True)
+                self._unwire(target, port, should_restore_file=True)
         old = set(old)
         for link in self.links:
             if link not in old:
@@ -387,17 +384,17 @@ class Graph:
             self.mark_dirty(target)
 
     def disconnect(
-        self, source: Node, out: str, target: Node, port: str, *, restore_file: bool = True
+        self, source: Node, out: str, target: Node, port: str, *, should_restore_file: bool = True
     ) -> None:
         """Removes a link. An input without a value of its own forgets the value it has."""
         self.relink([link for link in self.links if link != (source, out, target, port)])
-        self._unwire(target, port, restore_file=restore_file)
+        self._unwire(target, port, should_restore_file=should_restore_file)
 
-    def _unwire(self, target: Node, port: str, *, restore_file: bool) -> None:
+    def _unwire(self, target: Node, port: str, *, should_restore_file: bool) -> None:
         if self.sources(target, port):
             return
         self.replays.pop((target, port), None)
-        if restore_file and port in target.files:
+        if should_restore_file and port in target.files:
             self.restore_file(target, port)
         elif target.inputs[port].default is None and target.values[port] is not None:
             target.values[port] = None
@@ -498,13 +495,9 @@ class Graph:
             self.mark_dirty(node, port)
             self.pending_pulse_resets.append((node, port))
 
-    def sources(
-        self, node: Node, port: str, links: list[Link] | None = None
-    ) -> list[tuple[Node, str]]:
+    def sources(self, node: Node, port: str) -> list[tuple[Node, str]]:
         """Lists the node and output name for each data source of an input."""
-        if links is None:
-            return list(self._incoming.get((node, port), ()))
-        return [link[:2] for link in links if link[2:] == (node, port)]
+        return list(self._incoming.get((node, port), ()))
 
     def resolve(self, node: Node, port: str, links: list[Link] | None = None) -> DataType:
         """Finds the type that a port carries.
@@ -564,7 +557,7 @@ class Graph:
         updated on the first. `kind` names the type that an output of type Any carries.
         """
         generation = self.generation
-        if not self.playing:
+        if not self.is_playing:
             return
         if threading.get_ident() == self.flushing:
             if (node, port) in self.sent_now:
@@ -572,7 +565,7 @@ class Graph:
             else:
                 self.sent_now.add((node, port))
                 self.propagate(node, port, value, generation, kind)
-        elif port in node.outputs and node.outputs[port].latest:
+        elif port in node.outputs and node.outputs[port].should_keep_latest:
             with self.lock:
                 waits = (node, port) in self.newest
                 self.newest[node, port] = value, generation, kind
@@ -594,29 +587,29 @@ class Graph:
         node: Node | None = None,
         *,
         active: Callable[[], bool] | None = None,
-        next_flush: bool = False,
-        block: bool = True,
+        should_defer: bool = False,
+        should_block: bool = True,
     ) -> bool:
-        """Queues work for the graph. With block=False, a full backlog returns False.
+        """Queues work for the graph. With should_block=False, a full backlog returns False.
 
-        Work of a node runs as `call` runs plugin code. Use next_flush to let a flush end first.
+        Work of a node runs as `call` runs plugin code. Use should_defer to let a flush end first.
         """
-        if not block or threading.get_ident() != self.owner:
+        if not should_block or threading.get_ident() != self.owner:
             while (
-                self.playing
-                and not self.closed
+                self.is_playing
+                and not self.is_closed
                 and node in self.rank
                 and self.pending.qsize() + self.deferred.qsize() >= BACKLOG
             ):
-                if not block or (active is not None and not active()):
+                if not should_block or (active is not None and not active()):
                     return False
                 time.sleep(0.001)
-        if self.closed:
+        if self.is_closed:
             return False
         if node is not None:
             action = partial(self.call, action, node=node)
         work = action if active is None else lambda: active() and action()
-        queue = self.deferred if next_flush else self.pending
+        queue = self.deferred if should_defer else self.pending
         queue.put(work)
         self.wake()
         return True
@@ -689,11 +682,11 @@ class Graph:
         for stack in suspended_generators:
             self.queue(partial(self.resume, stack))
 
-    def wait_for_update(self, node: Node, waiting: bool) -> None:
+    def wait_for_update(self, node: Node, is_waiting: bool) -> None:
         """Holds a node's descendants until its asynchronous update supplies its outputs."""
-        if waiting == (node in self.unfinished):
+        if is_waiting == (node in self.unfinished):
             return
-        if waiting:
+        if is_waiting:
             self.unfinished.add(node)
         else:
             self.unfinished.remove(node)
@@ -703,22 +696,22 @@ class Graph:
         blocked = set(self.descendants(self.unfinished))
         released = self.blocked - blocked
         self.blocked = blocked
-        if self.playing and self.flushing is None and not self.dirty.keys().isdisjoint(released):
+        if self.is_playing and self.flushing is None and not self.dirty.keys().isdisjoint(released):
             self.wake()
 
-    def flush(self, seconds: float | None = None, *, through_current: bool = False) -> None:
+    def flush(self, seconds: float | None = None, *, should_limit_to_pending: bool = False) -> None:
         """Runs queued values through the graph, for at most a number of seconds if given.
 
         While the graph plays, a node updates once per queued value, after every node upstream
-        of it. With `through_current`, later arrivals wait for the next flush.
+        of it. With `should_limit_to_pending`, later arrivals wait for the next flush.
         Calls `wake` if work remains.
         """
-        if self.closed:
+        if self.is_closed:
             return
         deadline = None if seconds is None else time.monotonic() + seconds
         for _ in range(self.deferred.qsize()):
             self.pending.put(self.deferred.get())
-        remaining = self.pending.qsize() if through_current else None
+        remaining = self.pending.qsize() if should_limit_to_pending else None
         self.flushing = threading.get_ident()
         idle = False
         try:
@@ -730,7 +723,7 @@ class Graph:
                     if self.active_generators
                     else available
                 )
-                if self.playing and ready:
+                if self.is_playing and ready:
                     node = min(ready, key=self.rank.__getitem__)
                     self.sent_now.clear()
                     ports = self.dirty.pop(node)
@@ -741,7 +734,7 @@ class Graph:
                     else:
                         self.updated(node)
                 elif (
-                    self.playing
+                    self.is_playing
                     and self.pending_pulse_resets
                     and any(
                         node not in self.blocked and port not in self.dirty.get(node, ())
@@ -758,7 +751,7 @@ class Graph:
                         else:
                             self.deliver(node, port, False)
                 elif (
-                    self.playing
+                    self.is_playing
                     and self.triggers
                     and not available
                     and (pulses := [key for key in self.triggers if key[0] not in self.blocked])
@@ -798,7 +791,7 @@ class Graph:
             scheduled = (
                 self.pending_pulse_resets
                 or self.stack
-                or (self.playing and (self.dirty or self.triggers))
+                or (self.is_playing and (self.dirty or self.triggers))
             )
             if (not idle and scheduled) or not self.pending.empty() or not self.deferred.empty():
                 self.wake()
@@ -829,7 +822,7 @@ class Graph:
                 if target.values[port] is not False:
                     self.deliver(target, port, False)
             elif self.accepts_delivery(link, kind, value):
-                self.deliver(target, port, value, kind, wired=True)
+                self.deliver(target, port, value, kind, is_wired=True)
 
     def pulse_input(self, node: Node, port: str) -> bool:
         """A Bool input follows pulses when its source carries Trigger values."""
@@ -838,10 +831,9 @@ class Graph:
     def accepts_delivery(self, link: Link, kind: DataType, value: object) -> bool:
         """Checks the value on a dynamic wire against its receiving input."""
         target, port = link[2:]
-        descriptor = target.inputs[port]
-        takes = descriptor.type
+        takes = target.inputs[port].type
         if kind == types.Any and value is not None:
-            if types.Any in (takes, *takes.takes) or isinstance(value, descriptor.python_types):
+            if types.Any in (takes, *takes.takes):
                 return True
             name = type(value).__name__
         else:
@@ -851,14 +843,14 @@ class Graph:
         error = ValueError(f"{port}: {name} -> {takes.name} input mismatch")
         return self.refuse(target, port, error)
 
-    def refuse(self, node: Node, port: str, error: Exception, *, wired: bool = True) -> bool:
+    def refuse(self, node: Node, port: str, error: Exception, *, is_wired: bool = True) -> bool:
         """Reports a rejected value. A wire repeats a message only after the failure changes."""
         if self.failed is raise_failure:
             raise error
         key = node, f"{port} input"
         detail = error if isinstance(error, ValueError) else f"{port}: {error}"
-        message = f"{type(node).__name__}.{detail}"
-        if wired:
+        message = Failure(f".{detail}", node)
+        if is_wired:
             if self._failures.get(key) == message:
                 return False
             self._failures[key] = message
@@ -866,7 +858,7 @@ class Graph:
             log.warning("%s", message)
         else:
             log.exception("%s.%s failed to take a value", type(node).__name__, port)
-        self.failed(Failure(message, node))
+        self.failed(message)
         return False
 
     def clear_input_failure(self, node: Node, port: str) -> None:
@@ -894,7 +886,7 @@ class Graph:
         value: object,
         kind: DataType = types.Any,
         *,
-        wired: bool = False,
+        is_wired: bool = False,
     ) -> bool:
         """Gives an input a value. A Trigger input fires if the value changes to true.
 
@@ -906,7 +898,7 @@ class Graph:
         try:
             value = _input_value(node.inputs[port], value, kind)
         except Exception as error:
-            return self.refuse(node, port, error, wired=wired)
+            return self.refuse(node, port, error, is_wired=is_wired)
         if self._failures:
             self._failures.pop((node, f"{port} input"), None)
         previous, node.values[port] = node.values[port], value
@@ -947,7 +939,7 @@ class Graph:
                 self.replays.pop((target, name), None)
                 continue
             if target.inputs[name].type != Trigger:
-                if self.deliver(target, name, value, kind, wired=True):
+                if self.deliver(target, name, value, kind, is_wired=True):
                     self.replays.pop((target, name), None)
                     if pulse and target.inputs[name].type == Bool:
                         self.pending_pulse_resets.append((target, name))
@@ -984,7 +976,11 @@ class Graph:
         # Keep the last link into each input, or each distinct link into a Trigger.
         kept = {}
         for link in links:
-            target, port = link[2:]
+            source, out, target, port = link
+            if out not in source.outputs:
+                raise ValueError(f"{type(source).__name__}.{out} is not an output port.")
+            if port not in target.inputs:
+                raise ValueError(f"{type(target).__name__}.{port} is not an input port.")
             key = link if target.inputs[port].type == Trigger else (target, port)
             kept.pop(key, None)
             kept[key] = link
@@ -1071,10 +1067,10 @@ class Graph:
         except Exception as error:
             if self.failed is raise_failure:
                 raise
-            message = f"{type(owner).__name__}: {error}"
+            message = Failure(f": {error}", owner)
             if self._failures.get(key) != message:
                 log.exception("%s.%s failed", type(owner).__name__, key[1])
-                self.failed(Failure(message, owner))
+                self.failed(message)
             self._failures[key] = message
             return None
         if self._failures:

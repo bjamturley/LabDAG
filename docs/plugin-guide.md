@@ -4,7 +4,7 @@ Put a node class in a plugin module and give it a unique, stable `KIND`. The edi
 
 ## Processing node
 
-Use `required=True` for inputs that a calculation needs. An explicit `None` default makes the graph wait for the first value. Reading an input on an instance can return `None` before that point. Use `self.require(Class.port)` when a calculation needs the concrete value and its static type.
+Use `is_required=True` for inputs that a calculation needs. An explicit `None` default makes the graph wait for the first value. Reading an input on an instance can return `None` before that point. Use `self.require(Class.port)` when a calculation needs the concrete value and its static type.
 
 ```python
 import labdag as ld
@@ -14,8 +14,8 @@ class Scale(ld.Node):
     """Multiply each measurement by the configured factor."""
 
     KIND = "example.scale"
-    value = ld.In(ld.Number, None, required=True)
-    factor = ld.In(ld.Number, 2.0, required=True)
+    value = ld.In(ld.Number, None, is_required=True)
+    factor = ld.In(ld.Number, 2.0, is_required=True)
     out = ld.Out(ld.Number, like="value")
 
     def update(self, ports: set[str]) -> None:
@@ -130,7 +130,7 @@ class Voltmeter(ld.Node):
     """Wrap a numeric voltage in a Reading."""
 
     KIND = "example.voltmeter"
-    volts = ld.In(ld.Number, required=True)
+    volts = ld.In(ld.Number, is_required=True)
     out = ld.Out(Voltage)
 
     def update(self, ports: set[str]) -> None:

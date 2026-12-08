@@ -34,7 +34,7 @@ def test_command_runs_on_trigger_and_publishes_results_before_done(rig):
     graph.flush()
     assert node.process is None and not node.sent
     node.trigger = True
-    graph.flush(through_current=True)
+    graph.flush(should_limit_to_pending=True)
     assert ready.wait(5)
     graph.flush()
     assert node.sent == {"stdout": "café", "stderr": "diagnostic", "exit_code": 7, "done": True}
@@ -65,7 +65,7 @@ def test_pause_stops_command_and_drops_its_result_after_replay(rig):
     node.command = "print('next run')"
     node.trigger = False
     node.trigger = True
-    graph.flush(through_current=True)
+    graph.flush(should_limit_to_pending=True)
     assert ready.wait(5)
     graph.flush()
     assert node.sent["stdout"].splitlines() == ["next run"]

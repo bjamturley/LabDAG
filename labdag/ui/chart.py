@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from typing import NamedTuple
 
 import numpy as np
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, pyqtSignal
+from PyQt6.QtCore import QLineF, QPointF, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import QWidget
 
@@ -73,16 +73,16 @@ def thin(y, columns):
 class Chart(FigureView):
     """A single-series chart for array and signal previews."""
 
-    def __init__(self, bars: bool, dots: bool) -> None:
+    def __init__(self, has_bars: bool, has_dots: bool) -> None:
         super().__init__(paint_chart)
-        self.bars, self.dots = bars, dots
+        self.has_bars, self.has_dots = has_bars, has_dots
         self.samples = np.empty(0)
 
     def plot(
         self, axes: Sequence[tuple[str, Sequence[object] | np.ndarray]], y: np.ndarray
     ) -> None:
         self.samples = y
-        self.set_plot(axes, [Series(y, "", QColor(INK))], self.bars, self.dots, False)
+        self.set_plot(axes, [Series(y, "", QColor(INK))], self.has_bars, self.has_dots, False)
 
 
 def plot_waveform(chart: Chart, signal: Signal | None) -> None:
@@ -97,12 +97,12 @@ def plot_waveform(chart: Chart, signal: Signal | None) -> None:
 
 def line_preview():
     """Builds a line chart of the items of an array."""
-    chart = Chart(bars=False, dots=False)
+    chart = Chart(has_bars=False, has_dots=False)
     return chart, lambda y: chart.plot([], np.asarray([] if y is None else y, float).ravel())
 
 
 def waveform_preview():
-    chart = Chart(bars=False, dots=False)
+    chart = Chart(has_bars=False, has_dots=False)
     return chart, lambda signal: plot_waveform(chart, signal)
 
 
@@ -126,7 +126,9 @@ def sample_ticks(places, valid, spacing):
         i = max(i + 1, ordered.searchsorted(ordered[i] + spacing))
 
 
-def paint_chart(painter, rect, palette, axes, series, bars, dots, share_scale, bin_edges=None):
+def paint_chart(
+    painter, rect, palette, axes, series, has_bars, has_dots, share_scale, bin_edges=None
+):
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     size = max(item.values.size for item in series)
     if not size or rect.isEmpty():
@@ -146,7 +148,9 @@ def paint_chart(painter, rect, palette, axes, series, bars, dots, share_scale, b
     frame = bounds.adjusted(
         max(52, names + LABEL / 2 + 6), 10 + legend_height, -LABEL / 2, -24 - extra
     )
-    places = numeric_positions(axes[0][1]) if shared or not bars or bin_edges is not None else None
+    places = (
+        numeric_positions(axes[0][1]) if shared or not has_bars or bin_edges is not None else None
+    )
     numbered = places is not None and places.size == size
     if not numbered:
         places = np.arange(size)
@@ -164,7 +168,7 @@ def paint_chart(painter, rect, palette, axes, series, bars, dots, share_scale, b
             high = max(high, float(visible.max()))
     if not valid.any() or frame.isEmpty():
         return
-    if bars:
+    if has_bars:
         low, high = min(low, 0.0), max(high, 0.0)
     if low == high:
         pad = max(1, abs(low) * 0.01)
@@ -172,12 +176,12 @@ def paint_chart(painter, rect, palette, axes, series, bars, dots, share_scale, b
     if numbered:
         left, right = float(places[valid].min()), float(places[valid].max())
     else:
-        left, right = 0.0, float(size - 1 if bars or shared else max(size - 1, 1))
+        left, right = 0.0, float(size - 1 if has_bars or shared else max(size - 1, 1))
     bar_step = 1.0
     if bin_edges is not None:
         left, right = bin_edges[0], bin_edges[-1]
         bar_step = bin_edges[1] - left
-    elif bars:
+    elif has_bars:
         if numbered:
             gaps = np.diff(np.unique(places[valid]))
             if gaps.size:
@@ -262,28 +266,36 @@ def paint_chart(painter, rect, palette, axes, series, bars, dots, share_scale, b
     width = group_width / len(series)
     for index, (item, mask) in enumerate(zip(series, masks, strict=True)):
         offset = (index + 0.5) * width - group_width / 2
-        paint_series(painter, item, places, mask, across, up, frame, bars, dots, width, offset)
+        paint_series(
+            painter, item, places, mask, across, up, frame, has_bars, has_dots, width, offset
+        )
 
 
-def paint_series(painter, item, places, valid, across, up, frame, bars, dots, width, offset):
+def paint_series(
+    painter, item, places, valid, across, up, frame, has_bars, has_dots, width, offset
+):
     edges = np.flatnonzero(np.diff(valid, prepend=False, append=False))
     for start, end in edges.reshape(-1, 2):
         samples = item.values[start:end]
         chosen, values = (
-            (np.arange(samples.size), samples) if dots else thin(samples, int(frame.width()))
+            (np.arange(samples.size), samples) if has_dots else thin(samples, int(frame.width()))
         )
-        points = QPolygonF(
-            [QPointF(across(places[start + i]), up(v)) for i, v in zip(chosen, values, strict=True)]
-        )
-        if bars:
+        xs = across(places[start:end][chosen]).tolist()
+        ys = up(values).tolist()
+        if has_bars:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(item.color)
-            for point in points:
-                left = point.x() + offset - width / 2
-                painter.drawRect(QRectF(left, point.y(), width, up(0) - point.y()).normalized())
-        elif dots or len(points) == 1:
-            painter.setPen(QPen(item.color, 6 if dots else 2, cap=Qt.PenCapStyle.RoundCap))
-            painter.drawPoints(points)
+            left, base = offset - width / 2, up(0)
+            painter.drawRects(
+                [
+                    QRectF(x + left, y, width, base - y).normalized()
+                    for x, y in zip(xs, ys, strict=True)
+                ]
+            )
+        elif has_dots or len(xs) == 1:
+            painter.setPen(QPen(item.color, 6 if has_dots else 2, cap=Qt.PenCapStyle.RoundCap))
+            painter.drawPoints(QPolygonF([QPointF(x, y) for x, y in zip(xs, ys, strict=True)]))
         else:
-            painter.setPen(QPen(item.color, 2))
-            painter.drawPolyline(points)
+            # Separate segments rasterize several times faster than one joined polyline.
+            painter.setPen(QPen(item.color, 2, cap=Qt.PenCapStyle.RoundCap))
+            painter.drawLines([QLineF(*line) for line in zip(xs, ys, xs[1:], ys[1:], strict=False)])

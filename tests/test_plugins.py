@@ -396,7 +396,7 @@ def test_speakers_play_each_incoming_signal(monkeypatch):
     audio.devices = {"": (0, 1)}
     graph.play()
     graph.flush()
-    assert "trigger" not in audio.inputs and heard == []
+    assert heard == []
     graph.connect(tone, "out", audio, "sound")
     graph.flush()
     tone.frequency = 200.0
@@ -1004,7 +1004,7 @@ def test_iterator_finishes_each_list_from_a_single_update():
     lists, iterator, sink = (graph.add(cls) for cls in (Lists, NODES["Iterator"], NODES["List"]))
     graph.connect(lists, "out", iterator, "items")
     graph.connect(iterator, "out", sink, "append")
-    graph.flush(through_current=True)
+    graph.flush(should_limit_to_pending=True)
     assert sink.items == [1]
     graph.flush()
     assert sink.items == [1, 2, 3, 4]
@@ -1052,7 +1052,7 @@ def test_automatic_iterator_yields_between_loops_and_cancels_queued_work():
     assert sink.items == [1, 2, 1, 2]
     iterator.items = [3, 4, 5]
     iterator.step = False
-    graph.flush(through_current=True)
+    graph.flush(should_limit_to_pending=True)
     assert sink.items[-1] == 3
     links = graph.remove(iterator)
     graph.readmit([iterator], links)
@@ -1129,7 +1129,6 @@ def test_bundle_delivers_one_row_to_save_table(tmp_path, running):
         graph.connect(bundle, f"items.{column}.out", table, f"columns.{column}.value")
     graph.send(table, "columns.0.label", "map")
     graph.connect(button, "out", bundle, "trigger")
-    assert "trigger" not in table.inputs
     assert set(bundle.outputs) == {f"items.{i}.out" for i in range(3)}
     assert graph.resolve(bundle, "items.1.out").name == "Date"
     graph.play()
@@ -1386,7 +1385,7 @@ def test_delay_discards_queued_triggers_on_restart(restart):
     graph.wake = lambda: ready.set() if threading.get_ident() != graph.owner else None
     try:
         delay.trigger = True
-        graph.flush(through_current=True)
+        graph.flush(should_limit_to_pending=True)
         assert ready.wait(2)
         if restart == "pause":
             graph.pause()
@@ -1399,7 +1398,7 @@ def test_delay_discards_queued_triggers_on_restart(restart):
         ready.clear()
         delay.trigger = False
         delay.trigger = True
-        graph.flush(through_current=True)
+        graph.flush(should_limit_to_pending=True)
         assert ready.wait(2)
         graph.flush()
         assert sink.fired == 1
@@ -1512,14 +1511,14 @@ def test_timer_reset_restores_the_start_time_and_discards_pending_ticks():
         for _ in range(2):
             tick.clear()
             assert tick.wait(2)
-            graph.flush(through_current=True)
+            graph.flush(should_limit_to_pending=True)
             assert sink.value > timer.time
 
             button.value = True
             button.value = False
             tick.clear()
             assert tick.wait(2)
-            graph.flush(through_current=True)
+            graph.flush(should_limit_to_pending=True)
             assert sink.value == timer.time
     finally:
         graph.pause()

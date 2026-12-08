@@ -1,6 +1,5 @@
 """Group nodes into chips and manage the chip library."""
 
-import json
 import logging
 
 from PyQt6.QtCore import (
@@ -9,6 +8,7 @@ from PyQt6.QtCore import (
 )
 
 import labdag as ld
+from labdag.types import read_json
 from labdag.ui.chips import Chip, chip_file, store
 from labdag.ui.items import NodeItem, Note, Port, title
 
@@ -72,10 +72,6 @@ class ChipOperations:
             for node in (self.members(element) if isinstance(element, Chip) else [element])
         ]
 
-    def hidden(self, node) -> frozenset[str]:
-        """Names the ports that a node hides. A node whose answer fails hides none."""
-        return self.graph.hidden_ports(node)
-
     def exposed(self, chip) -> list[tuple[ld.Node, str]]:
         """Lists the ports that a chip shows, in the order of the nodes inside it.
 
@@ -86,7 +82,7 @@ class ChipOperations:
         members = set(inside)
         exposed = []
         for node in inside:
-            hidden = self.hidden(node)
+            hidden = self.graph.hidden_ports(node)
             for name, port in node.inputs.items():
                 if port.beside or name in hidden:
                     continue
@@ -202,7 +198,7 @@ class ChipOperations:
 
     def save_chip(self, chip, name, display_name=None):
         """Save this chip's contents to the library under the given name."""
-        self.graph.flush(through_current=True)
+        self.graph.flush(should_limit_to_pending=True)
         held = [element for element, holder in self.chips.items() if holder is chip]
         held += [note for note in self.notes if note.level is chip]
         style = self.chip_styles.get(name, {}).copy()
@@ -234,7 +230,7 @@ class ChipOperations:
         """Updates a saved chip's appearance and refreshes its copies on the canvas."""
         try:
             path = chip_file(name)
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = read_json(path)
             style = data.get("appearance", {}) | changes
             data["appearance"] = style
             store(path, data)
@@ -268,7 +264,7 @@ class ChipOperations:
         """Insert a copy of a library chip at the given position and select it."""
         try:
             path = chip_file(name)
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = read_json(path)
             self.insert(data, position, chip_name=name, folder=path.parent)
         except Exception as error:
             log.exception("Chip %s failed to load", name)
