@@ -194,7 +194,7 @@ class Graph:
             keys = [0] if stacks is None else stacks[stack]
             for key in keys:
                 self.push(node, stack, key)
-            for _ in range(cast(Stack, node.port_specs[stack]).minimum - len(keys)):
+            for _ in range(cast("Stack", node.port_specs[stack]).minimum - len(keys)):
                 self.push(node, stack)
         return node
 
@@ -272,7 +272,7 @@ class Graph:
         key = node.fresh[stack] if key is None else key
         node.fresh[stack] = max(node.fresh[stack], key + 1)
         node.stacks[stack].append(key)
-        for name, declared in cast(Stack, node.port_specs[stack]).ports.items():
+        for name, declared in cast("Stack", node.port_specs[stack]).ports.items():
             port = copy.copy(declared)
             port.name = self.stack_port(stack, key, name)
             port.beside = port.beside and self.stack_port(stack, key, port.beside)
@@ -290,7 +290,7 @@ class Graph:
 
     def pop(self, node: Node, stack: str, key: int) -> None:
         """Removes an entry from a stack on a node, with its ports and their links."""
-        minimum = cast(Stack, node.port_specs[stack]).minimum
+        minimum = cast("Stack", node.port_specs[stack]).minimum
         if len(node.stacks[stack]) <= minimum:
             raise ValueError(f"{type(node).__name__}.{stack} requires at least {minimum} entries.")
         prefix = f"{stack}.{key}."

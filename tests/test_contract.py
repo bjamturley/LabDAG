@@ -331,9 +331,7 @@ assert intersects(circle, offset(circle, 1))
 graph.pause()
 """
     readme = (pathlib.Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
-    example = (
-        readme.split("### Headless example", 1)[1].split("```python\n", 1)[1].split("```", 1)[0]
-    )
+    example = readme.split("### Build a graph", 1)[1].split("```python\n", 1)[1].split("```", 1)[0]
     run = subprocess.run([sys.executable, "-c", source + example], check=True, capture_output=True)
     assert run.stdout.strip() == b"25.0"
 

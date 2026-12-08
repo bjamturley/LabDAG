@@ -52,7 +52,7 @@ class TableView(QTableView):
         self._cells = Cells(self)
         self.setModel(self._cells)
         self.setAlternatingRowColors(True)
-        cast(QHeaderView, self.horizontalHeader()).setStretchLastSection(True)
+        cast("QHeaderView", self.horizontalHeader()).setStretchLastSection(True)
 
     def display(self, table: Table | None) -> None:
         self._cells.show(table)

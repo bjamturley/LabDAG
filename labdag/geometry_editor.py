@@ -338,7 +338,7 @@ class BoundsEditor(GeometryEditor[str]):
 
     def vertices(self) -> dict[str, Point]:
         return {
-            key: cast(Point, point)
+            key: cast("Point", point)
             for key in self.corners
             if (point := self.node.values[key]) is not None
         }

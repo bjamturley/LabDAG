@@ -1,6 +1,6 @@
 # Plugin guide
 
-Put a node class in a plugin module and give it a unique, stable `KIND`. The editor uses the class name for the menu and the kind for saved graphs. Each example below can serve as a plugin module. See the [entry point configuration](../README.md#writing-a-custom-plugin).
+Put a node class in a plugin module and give it a unique, stable `KIND`. The editor uses the class name for the menu and the kind for saved graphs. Each example below can serve as a plugin module. See the [entry point configuration](../README.md#register-the-plugin).
 
 ## Processing node
 

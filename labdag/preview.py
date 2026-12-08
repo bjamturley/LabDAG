@@ -67,7 +67,7 @@ class RecordView(QTreeWidget):
         super().__init__()
         self.setColumnCount(2)
         self.setHeaderLabels(["Field", "Value"])
-        cast(QHeaderView, self.header()).setSectionResizeMode(
+        cast("QHeaderView", self.header()).setSectionResizeMode(
             0, QHeaderView.ResizeMode.ResizeToContents
         )
         self.setAlternatingRowColors(True)
@@ -79,7 +79,7 @@ class RecordView(QTreeWidget):
         self.record = record
         fields = record or {}
         self.setRootIsDecorated(any(map(holds_parts, fields.values())))
-        self.fill(cast(QTreeWidgetItem, self.invisibleRootItem()), fields)
+        self.fill(cast("QTreeWidgetItem", self.invisibleRootItem()), fields)
 
     def fill(self, item: QTreeWidgetItem, value: dict | list | np.ndarray) -> None:
         """Gives an item one row for each part of its value, and keeps the rows it has.

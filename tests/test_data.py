@@ -583,7 +583,7 @@ def test_log_column_grows_into_the_column_of_its_cells(cells, empty):
 
 
 def test_table_log_adds_a_row_in_place_and_keeps_its_snapshots():
-    import labdag.tables as tables
+    from labdag import tables
 
     graph = Graph(failed=pytest.fail)
     log = graph.add(TableNode)

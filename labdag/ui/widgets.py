@@ -254,11 +254,11 @@ class TextBox(QPlainTextEdit):
         self.setFixedHeight(5 * self.fontMetrics().lineSpacing() + 12)
 
     def display(self, value):
-        if not cast(QTextDocument, self.document()).isModified():
+        if not cast("QTextDocument", self.document()).isModified():
             self.setPlainText(form(value))
 
     def focusOutEvent(self, event):
-        document = cast(QTextDocument, self.document())
+        document = cast("QTextDocument", self.document())
         if document.isModified():
             document.setModified(False)
             self.send(self.toPlainText())

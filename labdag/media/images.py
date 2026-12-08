@@ -74,13 +74,13 @@ class Image(QImage):
         data = np.ascontiguousarray(data)
         height, width = data.shape[:2]
         # Qt accepts a contiguous byte buffer. Its Python stub specifies bytes.
-        buffer = cast(bytes, data.data)
+        buffer = cast("bytes", data.data)
         return cls(QImage(buffer, width, height, data.strides[0], encoding).copy())
 
     def __reduce__(self) -> tuple:
         if self.isNull():
             return type(self), ()
-        pixels = cast(sip.voidptr, self.constBits()).asstring(self.sizeInBytes())
+        pixels = cast("sip.voidptr", self.constBits()).asstring(self.sizeInBytes())
         layout = self.width(), self.height(), self.bytesPerLine(), self.format()
         text = {key: self.text(key) for key in self.textKeys()}
         return type(self).from_pixels, (
@@ -204,4 +204,4 @@ class ImagePreview:
         return ImageView()
 
     def draw(self, figure: object) -> None:
-        cast(ImageView, figure).set_image(cast(QImage | None, self.out))
+        cast("ImageView", figure).set_image(cast("QImage | None", self.out))

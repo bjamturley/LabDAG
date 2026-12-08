@@ -102,7 +102,7 @@ class In(Generic[Value]):
         if (
             self.is_bounded
             and isinstance(value, Real)
-            and not typing.cast(Real, self.low) <= value <= self.high
+            and not typing.cast("Real", self.low) <= value <= self.high
         ):
             raise ValueError(
                 f"{self.name} expects a number from {self.low:g} to {self.high:g}, "
