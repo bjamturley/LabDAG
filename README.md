@@ -89,7 +89,7 @@ The `Python` and `Console` nodes run code from the canvas. Read a `.dag` file fr
 
 ## Optional plugins
 
-LabDAG includes five optional plugins. To turn one on, click **+** beside the component menu, then click **Enable** in the **Plugins** dialog. A plugin with missing packages offers **Install and enable** instead.
+LabDAG includes five optional plugins. To turn one on, click **+** beside the component menu, then click **Enable/Install** in the **Plugins** dialog.
 
 | Plugin | Purpose | Requires |
 | :--- | :--- | :--- |

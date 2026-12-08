@@ -62,7 +62,7 @@ def test_plus_button_opens_the_dialog_with_a_check_for_each_enabled_plugin(
     checked = {name for name, (check, *_) in dialog.rows.items() if check.pixmap().isNull() is False}
     assert checked == {"ponemah"}
     assert dialog.rows["ponemah"][3].text() == "Disable"
-    assert dialog.rows["basler"][3].text() == "Install and enable"
+    assert dialog.rows["basler"][3].text() == "Install"
     assert dialog.rows["basler"][2].text() == "Needs pypylon"
     assert dialog.rows["matlab"][3].text() == "Enable"
     plus.click()
@@ -139,8 +139,7 @@ def test_failed_install_leaves_the_plugin_off_and_shows_why(
     assert enabled_plugins() == set()
     assert others(window) == []
     assert dialog.rows["basler"][2].text() == "Install failed: exit code 3"
-    assert dialog.rows["basler"][3].text() == "Install and enable"
-    assert dialog.rows["basler"][3].isEnabled()
+    assert dialog.rows["basler"][3].text() == "Install"
 
 
 @pytest.mark.usefixtures("app")

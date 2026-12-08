@@ -107,7 +107,7 @@ class PluginDialog(QDialog):
             status.setStyleSheet("color: palette(mid);")
             status.setWordWrap(True)
             status.setFixedWidth(150)
-            action = "Install and enable" if missing and plugin.extra else "Enable"
+            action = "Install" if missing and plugin.extra else "Enable"
             button = QPushButton("Disable" if is_enabled else action)
             button.setAccessibleName(f"{plugin.title} {button.text().lower()}")
             button.setEnabled(self.process is None)
