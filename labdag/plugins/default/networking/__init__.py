@@ -1,5 +1,7 @@
 """Exchange messages with devices and services."""
 
+CLIENT_TIMEOUT_SECONDS = 10
+
 
 def port_number(value, *, local=False):
     low = 0 if local else 1

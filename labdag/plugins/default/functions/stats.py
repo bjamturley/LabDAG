@@ -99,61 +99,70 @@ class IndependentTTest(HypothesisTest):
 
     KIND = "labdag.independent_ttest"
     TITLE = "Independent t-test"
-    a = ld.In(COLLECTION)
-    b = ld.In(COLLECTION)
+    first_sample = ld.In(COLLECTION)
+    second_sample = ld.In(COLLECTION)
     method = ld.In(ld.Text, "Welch", choices=("Welch", "Student"))
     alternative = alternative()
 
     def calculate(self):
         return scipy.stats.ttest_ind(
-            sample(self.a, 2),
-            sample(self.b, 2),
+            sample(self.first_sample, 2),
+            sample(self.second_sample, 2),
             equal_var=self.method == "Student",
             alternative=self.alternative,
         )
 
 
 class PairedTTest(HypothesisTest):
-    """Test whether the mean within-pair difference (a minus b) equals zero."""
+    """Test whether the mean difference between paired observations equals zero."""
 
     KIND = "labdag.paired_ttest"
     TITLE = "Paired t-test"
-    a = ld.In(COLLECTION)
-    b = ld.In(COLLECTION)
+    first_sample = ld.In(COLLECTION)
+    second_sample = ld.In(COLLECTION)
     alternative = alternative()
 
     def calculate(self):
-        a, b = matched(sample(self.a, 2), sample(self.b, 2))
-        return scipy.stats.ttest_rel(a.astype(float, copy=False), b, alternative=self.alternative)
+        first_sample, second_sample = matched(
+            sample(self.first_sample, 2), sample(self.second_sample, 2)
+        )
+        return scipy.stats.ttest_rel(
+            first_sample.astype(float, copy=False), second_sample, alternative=self.alternative
+        )
 
 
 class MannWhitneyU(HypothesisTest):
-    """Compare the distributions of two independent samples by rank. Statistic gives U for a."""
+    """Compare independent samples by rank. Statistic gives U for the first sample."""
 
     KIND = "labdag.mann_whitney_u"
     TITLE = "Mann-Whitney U"
-    a = ld.In(COLLECTION)
-    b = ld.In(COLLECTION)
+    first_sample = ld.In(COLLECTION)
+    second_sample = ld.In(COLLECTION)
     alternative = alternative()
 
     def calculate(self):
         return scipy.stats.mannwhitneyu(
-            sample(self.a), sample(self.b), alternative=self.alternative
+            sample(self.first_sample), sample(self.second_sample), alternative=self.alternative
         )
 
 
 class WilcoxonSignedRank(HypothesisTest):
-    """Test whether paired differences (a minus b) follow a distribution symmetric about zero."""
+    """Test whether paired differences follow a distribution symmetric about zero.
+
+    Each difference subtracts the second sample's observation from the first sample's observation.
+    """
 
     KIND = "labdag.wilcoxon_signed_rank"
     TITLE = "Wilcoxon Signed-Rank"
-    a = ld.In(COLLECTION)
-    b = ld.In(COLLECTION)
+    first_sample = ld.In(COLLECTION)
+    second_sample = ld.In(COLLECTION)
     alternative = alternative()
 
     def calculate(self):
-        a, b = matched(sample(self.a), sample(self.b))
-        return scipy.stats.wilcoxon(a.astype(float, copy=False) - b, alternative=self.alternative)
+        first_sample, second_sample = matched(sample(self.first_sample), sample(self.second_sample))
+        return scipy.stats.wilcoxon(
+            first_sample.astype(float, copy=False) - second_sample, alternative=self.alternative
+        )
 
 
 class KolmogorovSmirnov(HypothesisTest):
@@ -161,12 +170,14 @@ class KolmogorovSmirnov(HypothesisTest):
 
     KIND = "labdag.kolmogorov_smirnov"
     TITLE = "Two-Sample Kolmogorov-Smirnov"
-    a = ld.In(COLLECTION)
-    b = ld.In(COLLECTION)
+    first_sample = ld.In(COLLECTION)
+    second_sample = ld.In(COLLECTION)
     alternative = alternative()
 
     def calculate(self):
-        return scipy.stats.ks_2samp(sample(self.a), sample(self.b), alternative=self.alternative)
+        return scipy.stats.ks_2samp(
+            sample(self.first_sample), sample(self.second_sample), alternative=self.alternative
+        )
 
 
 class OneWayANOVA(HypothesisTest):
@@ -276,7 +287,7 @@ class ChiSquareGoodnessOfFit(HypothesisTest):
         self.optional_inputs = ("expected",)
 
     def relinked(self):
-        optional = () if self.wired("expected") else ("expected",)
+        optional = () if self.is_wired("expected") else ("expected",)
         if self.optional_inputs != optional:
             self.optional_inputs = optional
             self.touch()

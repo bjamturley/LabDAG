@@ -368,9 +368,9 @@ def test_input_of_two_types_accepts_either():
 
 def test_type_joined_with_any_accepts_every_type_and_reads_text():
     kind = ld.Number | ld.Text | ld.Any
-    assert all(kind.accepts(other) for other in (ld.Bool, ld.Array, ld.List, DATE))
+    assert all(kind.can_accept(other) for other in (ld.Bool, ld.Array, ld.List, DATE))
     assert kind.parse("2.5") == 2.5 and kind.parse("run") == "run"
-    assert ld.List.accepts(ld.Array) and not ld.Array.accepts(ld.List)
+    assert ld.List.can_accept(ld.Array) and not ld.Array.can_accept(ld.List)
 
 
 def test_new_node_updates_once_when_the_graph_plays():
@@ -925,8 +925,10 @@ def test_invalid_data_from_a_custom_encoder_fails_to_save():
 
     graph = Graph()
     graph.add(Invalid)
-    with pytest.raises(TypeError, match="not JSON serializable"):
-        json.dumps(graph.dump())
+    with pytest.raises(
+        ValueError, match=r"Cannot save test\.invalid\.value: .*not JSON serializable"
+    ):
+        graph.dump()
 
 
 def test_dump_and_load_restore_the_graph():

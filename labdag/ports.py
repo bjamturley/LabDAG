@@ -26,7 +26,8 @@ class In(Generic[Value]):
     default. An explicit None starts the input empty. An input with choices takes one of those
     values. A choice dictionary maps each stored value to its display label. An input `beside`
     another shares that input's row in the editor and takes values by
-    hand only. Set should_persist=False for a selection that belongs to the current run.
+    hand only. Trigger pulses belong to the current run. Set should_persist=False for other
+    inputs that hold run-specific values.
     Set is_multiline=True for a field of several lines.
     Set row_label on a stack input to name it from its zero-based row index.
     Set should_sort_choices=False to display choices in their declared order.
@@ -63,7 +64,7 @@ class In(Generic[Value]):
         self.choices = choices
         self.should_sort_choices = should_sort_choices
         self.beside = beside
-        self.should_persist = should_persist
+        self.should_persist = should_persist and type is not types.Trigger
         self.is_multiline = is_multiline
         self.row_label = row_label
         # File suffixes, media categories, "*", or tests of a path that create this node on a
@@ -244,11 +245,11 @@ class Entry:
         """Return the graph port name for a connection or an editor action."""
         return self.node.graph.stack_port(self.stack, self.key, name)
 
-    def changed(self, ports: set[str], name: str) -> bool:
+    def has_changed(self, ports: set[str], name: str) -> bool:
         return self.port(name) in ports
 
-    def wired(self, name: str) -> bool:
-        return self.node.wired(self.port(name))
+    def is_wired(self, name: str) -> bool:
+        return self.node.is_wired(self.port(name))
 
     def input_type(self, name: str) -> DataType:
         return self.node.graph.input_type(self.node, self.port(name))

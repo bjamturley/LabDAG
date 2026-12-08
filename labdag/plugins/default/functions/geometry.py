@@ -37,7 +37,7 @@ class CenterOutput(ld.Out):
     def carried_type(self, source, value):
         if source == ld.Any:
             return ld.Any
-        return Point3DType if source == Point3DType or MeshType.accepts(source) else PointType
+        return Point3DType if source == Point3DType or MeshType.can_accept(source) else PointType
 
 
 class Center(ld.Node):

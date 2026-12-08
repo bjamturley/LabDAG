@@ -37,7 +37,7 @@ uv run labdag experiment.dag
 
 Declare ports on a subclass of `labdag.Node`. On the class, `In` and `Out` return their descriptors. On a node, an input returns its current value and an output returns the last value it sent. An output starts at `None`. Assign an input to deliver a value or assign an output to send one. Call `node.fire("trigger")` or `graph.fire(node, "trigger")` for a discrete trigger action.
 
-A `Stack` holds ordered rows. Each `Entry` has a stable `key` and a current zero-based `index`. Use `row.changed(ports, "value")`, `row.wired("value")`, and `row.input_type("value")` inside a node. Use `row.port("value")` as the port name in a graph connection.
+A `Stack` holds ordered rows. Each `Entry` has a stable `key` and a current zero-based `index`. Use `row.has_changed(ports, "value")`, `row.is_wired("value")`, and `row.input_type("value")` inside a node. Use `row.port("value")` as the port name in a graph connection.
 
 A `DataType` defines wire color, default value, text parsing, file loading, and serialization. Use `A | B` for inputs that accept either type. A union keeps the first member's default and color and dispatches to member file loaders, codecs, and previews. An `Out(ld.Any, like="value")` forwards the wire type of its input. A plugin can register a type, Python class, implicit wire cast, explicit conversion, port editor, or preview. See the [plugin guide](docs/plugin-guide.md).
 
@@ -48,7 +48,7 @@ The thread that creates the graph owns topology and runs node callbacks. A GUI c
 - `play()` applies queued input edits and calls each node's `start()`. Call `flush()` to run the first updates. `pause()` calls `stop()`, cancels queued worker jobs, and retains port values. A node can request an update on resume with `self.touch()` in `start()`.
 - The scheduler marks new nodes dirty. While the graph plays, `flush()` calls `update(ports)` in topological order. The set contains input names, stack names for row edits, names of changed row ports, and names passed to `touch(name)`. The initial set can be empty or include populated stacks and pending input changes. The scheduler skips an update while a required input holds `None`. It drops the port names and trigger pulses of each skipped update.
 - Input assignment outside a flush queues delivery. Call `flush()` before reading the new value. Inside an update, output assignment propagates to connected inputs. A second emission on the same output waits for downstream nodes to process the first. A trigger input reads `True` during its pulse and resets afterward. A Boolean input on a trigger wire receives both levels.
-- A generator update can `yield` between outputs. The scheduler resumes the coroutine after downstream updates and their background jobs. A new input or a stopped node cancels the suspended coroutine.
+- A generator update can `yield` between outputs. The scheduler resumes the generator after downstream updates and their background jobs. A new input or a stopped node cancels the suspended generator.
 - Call `self.background(work, done)` on the graph thread to run work on the node's worker thread. The graph calls `done(result)` during a later flush. A device thread can call `self.post(action, *args)` to queue a callback for the graph thread. The graph drops callbacks from an earlier run after a pause. A flush processes available work. Call it again when a worker posts a result.
 - Wires pass Python object references. Copy an array or other mutable value before changing data that another node still uses.
 - A headless `Graph()` raises node exceptions at the call that runs the work, usually `flush()`. Its `load()` raises when a plugin is absent or a saved file fails to open, and leaves the graph unchanged. The editor passes a `failed` callback to display the failure and continue. Scripts can pass their own callback for the same behavior.
@@ -101,7 +101,9 @@ Select two or more connected nodes and click `Create Chip` to collapse them into
 
 ### Files
 
-A canvas saves as a `.dag` file. This JSON document holds the settings of each node, the wires, and the layout. LabDAG autosaves a canvas that has a file. A `.dag` file stores file paths rather than data, and a path below the file's folder saves relative to that folder, so the folder moves between computers as a unit.
+A `.dag` file stores the layout, wires, node settings, and local input values such as numbers, lists, and records. File inputs store the path to the source file. Paths inside the canvas folder are relative, so you can move the folder and its files together.
+
+LabDAG autosaves a canvas after its first save. If a local input cannot serialize to JSON, the editor identifies the node and input and keeps the previous file intact.
 
 The `Python` and `Console` nodes run what a canvas holds. Read a `.dag` file from another person before you play it.
 
@@ -129,7 +131,7 @@ The built-in nodes use the same plugin API as custom nodes.
 
 ## Writing a Custom Plugin
 
-LabDAG discovers node classes in `labdag.plugins` and in installed packages that register the `labdag.plugins` entry point. The name of the entry point sets the plugin's menu. A local editable install works during development.
+LabDAG discovers node classes in `labdag.plugins` and in installed packages that register the `labdag.plugins` entry point. The entry point name sets the default menu. Set `MENU` on a module to choose a menu for its nodes, or on a node class to override the module's choice. A local editable install works during development.
 
 ```toml
 [project.entry-points."labdag.plugins"]

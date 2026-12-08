@@ -124,11 +124,11 @@ class DataType(Generic[Value]):
         accepted = (self, *self.takes)
         if Any in (source, *accepted) or source in accepted:
             return source
-        if source.members and all(self.accepts(member) for member in source.members):
+        if source.members and all(self.can_accept(member) for member in source.members):
             return source
         return next((target for target in accepted if (source, target) in _casts), None)
 
-    def accepts(self, other: DataType) -> bool:
+    def can_accept(self, other: DataType) -> bool:
         return self.received_type(other) is not None
 
 

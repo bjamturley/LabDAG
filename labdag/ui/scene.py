@@ -247,7 +247,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         source, target = (
             (first_port, second_port) if first_port.is_output else (second_port, first_port)
         )
-        return self.offered(target).accepts(self.offered(source))
+        return self.offered(target).can_accept(self.offered(source))
 
     def highlight(self, origin):
         """Dims the handles that take no link with a handle. Without one, shows them all."""
@@ -362,7 +362,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         key = node, "value", port
         now = time.monotonic()
         latest = self.undos[-1] if self.undos and not self.redos else {}
-        if port in node.files and not node.wired(port):
+        if port in node.files and not node.is_wired(port):
             with self.edit():
                 self.graph.set_file(node, port, "")
                 self.graph.deliver(node, port, value)
@@ -1103,7 +1103,7 @@ def partner(candidate, port, kind, hidden=()):
             port.is_output
             and isinstance(other, ld.In)
             and not other.beside
-            and other.type.accepts(kind)
+            and other.type.can_accept(kind)
         ):
             return name
         if not port.is_output and isinstance(other, ld.Out):
@@ -1112,6 +1112,6 @@ def partner(candidate, port, kind, hidden=()):
                 if isinstance(candidate, ld.Node)
                 else other.type
             )
-            if kind.accepts(carries):
+            if kind.can_accept(carries):
                 return name
     return None

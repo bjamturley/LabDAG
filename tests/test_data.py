@@ -123,12 +123,14 @@ def test_dict_iteration_restarts_on_new_input_and_wraps_in_key_order():
     assert cells.hidden_ports() == {"key", "value"}
 
 
-def test_saving_inputs_that_receive_table_rows_and_json_records():
+def test_saving_inputs_that_receive_table_rows_and_json_records(tmp_path):
     graph = Graph(failed=pytest.fail)
     row, compare = graph.add(Get), graph.add(IF)
     graph.connect(row, "out", compare, "a")
     compare.test = "="
-    row.array = Table({"trial": [7]})
+    path = tmp_path / "trials.csv"
+    path.write_text("trial\n7\n", encoding="utf-8")
+    graph.set_file(row, "array", str(path))
     graph.play()
     graph.flush()
     assert isinstance(compare.a["trial"], np.integer)
@@ -136,7 +138,8 @@ def test_saving_inputs_that_receive_table_rows_and_json_records():
     assert "a" not in saved["nodes"][1]["values"] and saved["links"] == [[0, "out", 1, "a"]]
     graph.disconnect(row, "out", compare, "a")
     graph.flush()
-    assert "a" not in json.loads(json.dumps(graph.dump()))["nodes"][1]["values"]
+    with pytest.raises(ValueError, match=r"Cannot save labdag\.if\.a: .*not JSON serializable"):
+        graph.dump()
 
     graph.connect(row, "out", compare, "a")
     row.array = [{"trial": [7, None]}]
@@ -160,13 +163,32 @@ def test_union_storage_preserves_text_and_the_codec_of_an_accepted_type():
     assert iterator.items == {"type": "Point", "value": {"x": 2, "y": 5}}
 
 
-def test_union_omits_a_record_with_nonpersistable_data():
+def test_union_reports_the_input_with_an_unserializable_record():
     graph = Graph()
     iterator = graph.add(Iterator)
     iterator.items = {"samples": np.array([1, 2])}
     graph.flush()
-    saved = json.loads(json.dumps(graph.dump()))
-    assert "items" not in saved["nodes"][0]["values"]
+    with pytest.raises(ValueError, match=r"Cannot save labdag\.iterator\.items: .*ndarray"):
+        graph.dump()
+
+
+@pytest.mark.parametrize("kind", [ld.List, ld.Any])
+def test_local_list_round_trips_and_reports_an_unserializable_element(kind):
+    class Samples(ld.Node):
+        KIND = "test.samples"
+        readings = ld.In(kind)
+
+    graph = Graph()
+    node = graph.add(Samples)
+    node.readings = [1, {"trial": 2}]
+    graph.flush()
+    (restored,) = Graph().load(json.loads(json.dumps(graph.dump())), [Samples])
+    assert restored.readings == [1, {"trial": 2}]
+
+    node.readings = [np.array([3])]
+    graph.flush()
+    with pytest.raises(ValueError, match=r"Cannot save test\.samples\.readings: .*ndarray"):
+        graph.dump()
 
 
 def test_union_preserves_an_untagged_record_and_a_text_subclass(isolated_types):
@@ -238,7 +260,8 @@ def test_get_reads_a_record_field_by_name_and_offers_its_names():
     graph = Graph(failed=errors.append)
     row, get = graph.add(Get), graph.add(Get)
     graph.connect(row, "out", get, "array")
-    row.array = Table({"trial": [7, 8], "side": ["left", "right"]})
+    trials = [{"trial": 7, "side": "left"}, {"trial": 8, "side": "right"}]
+    row.array = Table.from_records(trials)
     graph.play()
     graph.flush()
     assert row.sent_types["out"] == ld.Record and value_type({}) == ld.Record
@@ -250,9 +273,17 @@ def test_get_reads_a_record_field_by_name_and_offers_its_names():
     row.index = 1
     graph.flush()
     assert get.sent["out"] == "right"
+    with pytest.raises(ValueError, match=r"Cannot save labdag\.get\.array: .*Table"):
+        graph.dump()
+    row.array = trials
+    graph.flush()
     saved = json.loads(json.dumps(graph.dump()))
     assert saved["nodes"][1]["values"]["field"] == "side"
-    assert Graph().load(saved, [Get])[1].field == "side"
+    restored = Graph()
+    _, restored_get = restored.load(saved, [Get])
+    restored.play()
+    restored.flush()
+    assert restored_get.field == "side" and restored_get.out == "right"
 
     row.array, row.index = [{"trial": 9}], 0
     graph.flush()
@@ -860,8 +891,8 @@ def test_table_reads_sqlite_tables_and_views_without_creating_missing_files(tmp_
     assert "expects one of" in errors[-1] and load.table == "samples"
 
 
-@pytest.mark.parametrize("wired", [False, True])
-def test_table_can_select_a_valid_relation_after_a_view_fails(tmp_path, wired):
+@pytest.mark.parametrize("is_wired", [False, True])
+def test_table_can_select_a_valid_relation_after_a_view_fails(tmp_path, is_wired):
     path = tmp_path / "trials.sqlite"
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("CREATE VIEW a_broken AS SELECT * FROM missing")
@@ -870,7 +901,7 @@ def test_table_can_select_a_valid_relation_after_a_view_fails(tmp_path, wired):
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(TableNode)
-    if wired:
+    if is_wired:
         source = graph.add(Path)
         source.value = str(path)
         graph.connect(source, "out", node, "value")

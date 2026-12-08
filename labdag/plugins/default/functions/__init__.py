@@ -205,7 +205,7 @@ class Operation(ld.Node):
             if first is None or (
                 ports
                 and not ports & {"operation", "numbers"}
-                and not rows[0].changed(ports, "value")
+                and not rows[0].has_changed(ports, "value")
             ):
                 return None
             if isinstance(first, str):
@@ -217,7 +217,7 @@ class Operation(ld.Node):
             values = [
                 value
                 for row, value in zip(rows, values, strict=True)
-                if value is not None or row.wired("value")
+                if value is not None or row.is_wired("value")
             ]
             if not values or any(value is None for value in values):
                 return None
@@ -319,7 +319,7 @@ class TypeCheck(ld.Node):
         for port, value in self.values.items():
             kind = self.graph.input_type(self, port)
             if kind == ld.Any:
-                if value is None and not self.wired(port):
+                if value is None and not self.is_wired(port):
                     continue
                 kind = ld.value_type(value, type(value))
             kinds.add(kind)
@@ -398,7 +398,7 @@ class Gate(ld.Node):
             self.out = self.enabled
         if self.enabled:
             for item in self.items:
-                if opened or item.changed(ports, "value"):
+                if opened or item.has_changed(ports, "value"):
                     item.out = item.value
 
 
@@ -411,5 +411,5 @@ class Merge(ld.Node):
 
     def update(self, ports):
         for item in self.items:
-            if item.changed(ports, "value"):
+            if item.has_changed(ports, "value"):
                 self.emit("out", item.value, item.input_type("value"))

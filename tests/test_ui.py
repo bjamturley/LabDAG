@@ -584,6 +584,27 @@ def test_failed_save_as_keeps_the_previous_path(app, tmp_path, monkeypatch):
     assert len(json.loads(original.read_text())["nodes"]) == 1
 
 
+def test_save_reports_an_invalid_record_and_preserves_the_file(app, tmp_path):
+    window = Window({"objects": [Record]})
+    window.scene.add(Record, QPointF())
+    (record,) = window.scene.graph.nodes
+    path = tmp_path / "record.dag"
+    record.value = {"samples": [1]}
+    assert window.write(str(path))
+    saved = path.read_bytes()
+
+    record.value = {"samples": np.array([2])}
+    assert not window.write(str(path))
+    assert "Cannot save labdag.record.value" in window.view.message.text.text()
+    assert path.read_bytes() == saved
+
+    record.value = {"samples": [2]}
+    assert window.write(str(path))
+    (restored,) = ld.Graph().load(json.loads(path.read_bytes()), [Record])
+    assert restored.value == {"samples": [2]}
+    window.close()
+
+
 @pytest.mark.parametrize(("bars", "dots"), [(False, False), (True, False), (False, True)])
 def test_plot_uses_only_finite_coordinates(app, monkeypatch, bars, dots):
     chart = Chart(bars, dots)
@@ -1153,7 +1174,7 @@ def test_microphone_shows_live_sound_and_audio_plays_every_block_in_order(app, m
     mic, audio = scene.graph.nodes
     assert mic.outputs["out"].type == SignalType
     assert audio.inputs["sound"].type == SignalType
-    assert SignalType.accepts(ld.Array)
+    assert SignalType.can_accept(ld.Array)
     scene.graph.connect(mic, "out", audio, "sound")
     scene.graph.play()
     scene.graph.flush()

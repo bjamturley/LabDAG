@@ -33,7 +33,7 @@ class IF(ld.Node):
 
     def kind(self, port):
         """Names the type of the value on an input."""
-        if self.wired(port):
+        if self.is_wired(port):
             return self.graph.resolve(self, port).name
         return (ld.Number if isinstance(getattr(self, port), float) else ld.Text).name
 

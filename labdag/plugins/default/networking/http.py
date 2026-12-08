@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import labdag as ld
 
-from . import port_number, publish
+from . import CLIENT_TIMEOUT_SECONDS, port_number, publish
 
 MENU = "networking"
 MAX_BODY = 8 * 1024 * 1024
@@ -53,7 +53,7 @@ class HTTP(ld.Node):
         client = (
             http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
         )
-        connection = client(url.hostname, url.port, timeout=10)
+        connection = client(url.hostname, url.port, timeout=CLIENT_TIMEOUT_SECONDS)
         try:
             target = url.path or "/"
             if url.query:

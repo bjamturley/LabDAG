@@ -218,7 +218,7 @@ class GeometryEditor(QWidget, Generic[Key]):
         return str(key)
 
     def can_move(self, key: Key) -> bool:
-        return not self.node.wired(self.port(key))
+        return not self.node.is_wired(self.port(key))
 
     def set_point(self, key: Key, point: Point) -> None:
         if self.editor is not None:
@@ -232,7 +232,7 @@ class GeometryEditor(QWidget, Generic[Key]):
 
         def apply():
             for port, value in values.items():
-                if not self.node.wired(port):
+                if not self.node.is_wired(port):
                     editor.send(self.node, port, value)
 
         self.node.graph.queue(apply, self.node)
@@ -373,7 +373,7 @@ class PointEditor(GeometryEditor[str]):
         return {"point": shape.points[0]} if shape is not None else {}
 
     def can_move(self, key: str) -> bool:
-        return any(not self.node.wired(axis) for axis in ("x", "y"))
+        return any(not self.node.is_wired(axis) for axis in ("x", "y"))
 
     def set_point(self, key: str, point: Point) -> None:
         self.send_together({"x": point.x, "y": point.y})

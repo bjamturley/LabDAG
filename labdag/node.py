@@ -100,7 +100,7 @@ class Node:
         """Compute outputs from changed inputs, stack rows, or explicit dirty flags.
 
         The first update can receive an empty set. A generator can yield to let queued work
-        and downstream nodes finish. New input or a stopped node cancels the coroutine.
+        and downstream nodes finish. New input or a stopped node cancels the generator.
         """
 
     def stop(self) -> None:
@@ -131,7 +131,7 @@ class Node:
         """Fire a Trigger port once."""
         self.graph.fire(self, port)
 
-    def inputs_ready(self) -> bool:
+    def has_required_values(self) -> bool:
         """Return whether all required inputs hold a value."""
         return all(self.values[name] is not None for name in self.required_inputs)
 
@@ -161,7 +161,7 @@ class Node:
                 name, choices, self.values[name] if self.values[name] in choices else default
             )
 
-    def wired(self, port: str) -> bool:
+    def is_wired(self, port: str) -> bool:
         """Return whether a link feeds this input."""
         return bool(self.graph.sources(self, port))
 
@@ -223,7 +223,7 @@ class Node:
         Call this method on the graph thread. That thread calls done(result) or handles
         the exception as a node failure. Set should_keep_latest=True to replace queued jobs.
         When the node stops, it cancels queued jobs and discards outstanding results. An upstream
-        coroutine that yields waits for these jobs. If active() returns false when a job
+        generator that yields waits for these jobs. If active() returns false when a job
         finishes, the graph discards its result or exception. If work or done raises,
         the graph calls on_error() before it reports the exception.
         """
@@ -268,17 +268,17 @@ class ObjectNode(Node):
 
     def __init__(self, graph: Graph) -> None:
         super().__init__(graph)
-        self.value_wired = False
+        self.is_value_wired = False
 
     def relinked(self) -> None:
-        wired = self.wired("value")
-        if wired != self.value_wired:
-            self.value_wired = wired
+        is_wired = self.is_wired("value")
+        if is_wired != self.is_value_wired:
+            self.is_value_wired = is_wired
             self.touch("value")
 
     @property
     def uses_value(self) -> bool:
-        return self.value_wired or self.values["value"] is not None
+        return self.is_value_wired or self.values["value"] is not None
 
 
 class Missing(Node):

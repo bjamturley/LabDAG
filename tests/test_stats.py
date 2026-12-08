@@ -77,9 +77,9 @@ def test_percentiles_and_sd_recompute_on_the_same_wire():
     assert sd.sent["out"] == 0
 
 
-A = [2, 5, 3, 7, 9, 4]
-B = np.array([5, 2, 6, 3, 8, 9])
-C = [4, 8, 4, 5, 7, 12]
+FIRST_SAMPLE = [2, 5, 3, 7, 9, 4]
+SECOND_SAMPLE = np.array([5, 2, 6, 3, 8, 9])
+THIRD_SAMPLE = [4, 8, 4, 5, 7, 12]
 
 
 @pytest.mark.parametrize(
@@ -91,30 +91,56 @@ C = [4, 8, 4, 5, 7, 12]
     ],
 )
 def test_correlation_coefficient_and_directional_p_value(method, reference):
-    node = run(nodes.Correlation, x=A, y=B, method=method, alternative="greater")
-    assert_test(node, reference(A, B, alternative="greater"))
+    node = run(
+        nodes.Correlation, x=FIRST_SAMPLE, y=SECOND_SAMPLE, method=method, alternative="greater"
+    )
+    assert_test(node, reference(FIRST_SAMPLE, SECOND_SAMPLE, alternative="greater"))
 
 
 @pytest.mark.parametrize(
     "kind, inputs, result",
     [
-        (nodes.OneSampleTTest, {"array": A, "mean": 4}, stats.ttest_1samp(A, 4)),
-        (nodes.IndependentTTest, {"a": A, "b": B[:3]}, stats.ttest_ind(A, B[:3], equal_var=False)),
+        (
+            nodes.OneSampleTTest,
+            {"array": FIRST_SAMPLE, "mean": 4},
+            stats.ttest_1samp(FIRST_SAMPLE, 4),
+        ),
         (
             nodes.IndependentTTest,
-            {"a": A, "b": B[:3], "method": "Student"},
-            stats.ttest_ind(A, B[:3], equal_var=True),
+            {"first_sample": FIRST_SAMPLE, "second_sample": SECOND_SAMPLE[:3]},
+            stats.ttest_ind(FIRST_SAMPLE, SECOND_SAMPLE[:3], equal_var=False),
         ),
-        (nodes.PairedTTest, {"a": np.uint8(A), "b": np.uint8(B)}, stats.ttest_rel(A, B)),
-        (nodes.MannWhitneyU, {"a": A, "b": B[:4]}, stats.mannwhitneyu(A, B[:4])),
+        (
+            nodes.IndependentTTest,
+            {"first_sample": FIRST_SAMPLE, "second_sample": SECOND_SAMPLE[:3], "method": "Student"},
+            stats.ttest_ind(FIRST_SAMPLE, SECOND_SAMPLE[:3], equal_var=True),
+        ),
+        (
+            nodes.PairedTTest,
+            {"first_sample": np.uint8(FIRST_SAMPLE), "second_sample": np.uint8(SECOND_SAMPLE)},
+            stats.ttest_rel(FIRST_SAMPLE, SECOND_SAMPLE),
+        ),
+        (
+            nodes.MannWhitneyU,
+            {"first_sample": FIRST_SAMPLE, "second_sample": SECOND_SAMPLE[:4]},
+            stats.mannwhitneyu(FIRST_SAMPLE, SECOND_SAMPLE[:4]),
+        ),
         (
             nodes.WilcoxonSignedRank,
-            {"a": np.uint8(A), "b": np.uint8(B), "alternative": "less"},
-            stats.wilcoxon(A, B, alternative="less"),
+            {
+                "first_sample": np.uint8(FIRST_SAMPLE),
+                "second_sample": np.uint8(SECOND_SAMPLE),
+                "alternative": "less",
+            },
+            stats.wilcoxon(FIRST_SAMPLE, SECOND_SAMPLE, alternative="less"),
         ),
-        (nodes.KolmogorovSmirnov, {"a": A, "b": B}, stats.ks_2samp(A, B)),
-        (nodes.ShapiroWilk, {"array": A}, stats.shapiro(A)),
-        (nodes.ChiSquareGoodnessOfFit, {"observed": A}, stats.chisquare(A)),
+        (
+            nodes.KolmogorovSmirnov,
+            {"first_sample": FIRST_SAMPLE, "second_sample": SECOND_SAMPLE},
+            stats.ks_2samp(FIRST_SAMPLE, SECOND_SAMPLE),
+        ),
+        (nodes.ShapiroWilk, {"array": FIRST_SAMPLE}, stats.shapiro(FIRST_SAMPLE)),
+        (nodes.ChiSquareGoodnessOfFit, {"observed": FIRST_SAMPLE}, stats.chisquare(FIRST_SAMPLE)),
         (
             nodes.ChiSquareGoodnessOfFit,
             {"observed": [6, 4], "expected": [2.5, 7.5]},
@@ -149,19 +175,31 @@ def test_hypothesis_tests(kind, inputs, result):
 @pytest.mark.parametrize(
     "kind, settings, result",
     [
-        (nodes.OneWayANOVA, {}, stats.f_oneway(A, B, C)),
-        (nodes.OneWayANOVA, {"method": "Welch"}, stats.f_oneway(A, B, C, equal_var=False)),
-        (nodes.KruskalWallis, {}, stats.kruskal(A, B, C)),
-        (nodes.Friedman, {}, stats.friedmanchisquare(A, B, C)),
-        (nodes.Levene, {}, stats.levene(A, B, C, center="median")),
-        (nodes.Levene, {"center": "Mean"}, stats.levene(A, B, C, center="mean")),
+        (nodes.OneWayANOVA, {}, stats.f_oneway(FIRST_SAMPLE, SECOND_SAMPLE, THIRD_SAMPLE)),
+        (
+            nodes.OneWayANOVA,
+            {"method": "Welch"},
+            stats.f_oneway(FIRST_SAMPLE, SECOND_SAMPLE, THIRD_SAMPLE, equal_var=False),
+        ),
+        (nodes.KruskalWallis, {}, stats.kruskal(FIRST_SAMPLE, SECOND_SAMPLE, THIRD_SAMPLE)),
+        (nodes.Friedman, {}, stats.friedmanchisquare(FIRST_SAMPLE, SECOND_SAMPLE, THIRD_SAMPLE)),
+        (
+            nodes.Levene,
+            {},
+            stats.levene(FIRST_SAMPLE, SECOND_SAMPLE, THIRD_SAMPLE, center="median"),
+        ),
+        (
+            nodes.Levene,
+            {"center": "Mean"},
+            stats.levene(FIRST_SAMPLE, SECOND_SAMPLE, THIRD_SAMPLE, center="mean"),
+        ),
     ],
 )
 def test_all_group_rows_contribute(kind, settings, result):
     node = run(kind, **settings)
     if len(node.groups) == 2:
         node.graph.push(node, "groups")
-    for row, data in zip(node.groups, (A, B, C), strict=True):
+    for row, data in zip(node.groups, (FIRST_SAMPLE, SECOND_SAMPLE, THIRD_SAMPLE), strict=True):
         row.sample = data
     node.graph.flush()
     assert_test(node, result)
@@ -177,9 +215,13 @@ def test_all_group_rows_contribute(kind, settings, result):
         (nodes.Percentile, {"array": []}, "at least 1 observation"),
         (nodes.StandardDeviation, {"array": [1]}, "at least two"),
         (nodes.Correlation, {"x": [1, 1, 1], "y": [2, 3, 4]}, "variation"),
-        (nodes.Correlation, {"x": A, "y": B[:-1]}, "same length"),
-        (nodes.PairedTTest, {"a": [1, np.nan, 2], "b": [3, 2, 1]}, "finite"),
-        (nodes.MannWhitneyU, {"a": ["1", "2"], "b": B}, "real numbers"),
+        (nodes.Correlation, {"x": FIRST_SAMPLE, "y": SECOND_SAMPLE[:-1]}, "same length"),
+        (nodes.PairedTTest, {"first_sample": [1, np.nan, 2], "second_sample": [3, 2, 1]}, "finite"),
+        (
+            nodes.MannWhitneyU,
+            {"first_sample": ["1", "2"], "second_sample": SECOND_SAMPLE},
+            "real numbers",
+        ),
         (nodes.OneSampleTTest, {"array": [[1, 2], [3, 4]]}, "one-dimensional"),
         (nodes.ShapiroWilk, {"array": [0, 2]}, "at least 3"),
         (nodes.FisherExact, {"observed": [[0, 0], [1, 1]]}, "positive total"),
@@ -198,22 +240,22 @@ def test_invalid_data_clears_the_result_and_reports_the_error(kind, inputs, erro
 def test_paired_results_clear_on_error_and_recover_through_wires():
     errors = []
     graph = Graph(failed=errors.append)
-    a, b, test = (graph.add(kind) for kind in (Array, List, nodes.PairedTTest))
-    graph.connect(a, "out", test, "a")
-    graph.connect(b, "out", test, "b")
-    a.value, b.value = np.array(A), list(B)
+    first, second, test = (graph.add(kind) for kind in (Array, List, nodes.PairedTTest))
+    graph.connect(first, "out", test, "first_sample")
+    graph.connect(second, "out", test, "second_sample")
+    first.value, second.value = np.array(FIRST_SAMPLE), list(SECOND_SAMPLE)
     graph.play()
     graph.flush()
-    assert_test(test, stats.ttest_rel(A, B))
-    b.value = [3, 1]
+    assert_test(test, stats.ttest_rel(FIRST_SAMPLE, SECOND_SAMPLE))
+    second.value = [3, 1]
     graph.flush()
     assert test.sent == {"statistic": None, "p_value": None}
     failure = graph.failures()[test, "update"]
     assert "same length" in failure
-    b.value = C
+    second.value = THIRD_SAMPLE
     graph.flush()
-    assert_test(test, stats.ttest_rel(A, C))
-    graph.disconnect(b, "out", test, "b")
+    assert_test(test, stats.ttest_rel(FIRST_SAMPLE, THIRD_SAMPLE))
+    graph.disconnect(second, "out", test, "second_sample")
     graph.flush()
     assert not graph.failures()
     assert test.sent == {"statistic": None, "p_value": None}

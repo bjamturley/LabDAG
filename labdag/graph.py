@@ -372,7 +372,7 @@ class Graph:
         source, out, target, port = link
         shares = target.inputs[port].type == Trigger
         self.replays.pop((target, port), None)
-        pulse = self.pulse_input(target, port)
+        pulse = self.is_pulse_input(target, port)
         if pulse or (not shares and out in source.sent):
             self.replays[target, port] = link
             self.queue(partial(self.replay, link, False if pulse else source.sent[out]))
@@ -457,14 +457,14 @@ class Graph:
     def restore_files(self, node: Node, files: dict[str, str]) -> None:
         """Restore file selections from history, including selections behind wires."""
         for port in node.files.keys() - files.keys():
-            if node.wired(port):
+            if node.is_wired(port):
                 del node.files[port]
             else:
                 self.set_file(node, port, "")
         for port, path in files.items():
             if node.files.get(port) != path:
                 node.files[port] = path
-                if not node.wired(port):
+                if not node.is_wired(port):
                     self.restore_file(node, port)
 
     def create_for_file(self, cls: type[Node], port: str, path: str) -> Node:
@@ -615,9 +615,9 @@ class Graph:
         return True
 
     def advance(self, node: Node, turn: Generator) -> None:
-        """Advance an update coroutine to its next yield or return.
+        """Advance an update generator to its next yield or return.
 
-        Queued work runs before the coroutine resumes. If several coroutines yield during
+        Queued work runs before the generator resumes. If several generators yield during
         one delivery, the scheduler resumes the innermost one first.
         """
         self.sent_now.clear()
@@ -637,9 +637,9 @@ class Graph:
         self.updated(node)
 
     def resume(self, stack: list) -> None:
-        """Resume the coroutine at the top of the stack once downstream jobs finish.
+        """Resume the generator at the top of the stack once downstream jobs finish.
 
-        New input marks the node dirty and cancels its suspended coroutine. The scheduler
+        New input marks the node dirty and cancels its suspended generator. The scheduler
         then starts a new update for that input.
         """
         self.stack = stack
@@ -650,14 +650,14 @@ class Graph:
             stack.pop()
             del self.active_generators[node]
             self.call(turn.close, node=node)
-        elif self.working_below(node):
+        elif self.has_downstream_jobs(node):
             self.suspended_generators.append(stack)
             self.stack = []
         else:
             stack.pop()
             self.advance(node, turn)
 
-    def working_below(self, node: Node) -> bool:
+    def has_downstream_jobs(self, node: Node) -> bool:
         """Return whether any downstream node has an outstanding background job."""
         if not any(other._jobs for other in self.rank):
             return False
@@ -727,7 +727,7 @@ class Graph:
                     node = min(ready, key=self.rank.__getitem__)
                     self.sent_now.clear()
                     ports = self.dirty.pop(node)
-                    turn = self.call(node.update, ports) if node.inputs_ready() else None
+                    turn = self.call(node.update, ports) if node.has_required_values() else None
                     if isinstance(turn, Generator):
                         self.active_generators[node] = turn
                         self.advance(node, turn)
@@ -818,17 +818,17 @@ class Graph:
             del self.replays[target, port]
             source, out = link[:2]
             kind = source.sent_types.get(out, source.outputs[out].type)
-            if self.pulse_input(target, port):
+            if self.is_pulse_input(target, port):
                 if target.values[port] is not False:
                     self.deliver(target, port, False)
-            elif self.accepts_delivery(link, kind, value):
+            elif self.can_deliver(link, kind, value):
                 self.deliver(target, port, value, kind, is_wired=True)
 
-    def pulse_input(self, node: Node, port: str) -> bool:
+    def is_pulse_input(self, node: Node, port: str) -> bool:
         """A Bool input follows pulses when its source carries Trigger values."""
         return node.inputs[port].type == Bool and self.input_type(node, port) == Trigger
 
-    def accepts_delivery(self, link: Link, kind: DataType, value: object) -> bool:
+    def can_deliver(self, link: Link, kind: DataType, value: object) -> bool:
         """Checks the value on a dynamic wire against its receiving input."""
         target, port = link[2:]
         takes = target.inputs[port].type
@@ -837,7 +837,7 @@ class Graph:
                 return True
             name = type(value).__name__
         else:
-            if takes.accepts(kind):
+            if takes.can_accept(kind):
                 return True
             name = kind.name
         error = ValueError(f"{port}: {name} -> {takes.name} input mismatch")
@@ -934,7 +934,7 @@ class Graph:
         pulse = kind == Trigger
         for link in self._outgoing.get((node, port), ()):
             target, name = link[2:]
-            if dynamic and not self.accepts_delivery(link, kind, value):
+            if dynamic and not self.can_deliver(link, kind, value):
                 self._trigger_levels.pop(link, None)
                 self.replays.pop((target, name), None)
                 continue
@@ -1009,7 +1009,7 @@ class Graph:
             raise ValueError("The link closes a loop.") from None
         for source, out, target, port in links:
             sends, takes = self._resolve(source, out, incoming), target.inputs[port].type
-            if not takes.accepts(sends):
+            if not takes.can_accept(sends):
                 raise ValueError(f"{sends.name} -> {takes.name} input mismatch")
         previous_rank, previous_links = self.rank, self.links
         previous_outgoing = self._outgoing
@@ -1041,7 +1041,7 @@ class Graph:
         for target, port in incoming:
             if (
                 target.values[port] is not False
-                and self.pulse_input(target, port)
+                and self.is_pulse_input(target, port)
                 and (target, port) not in self.pending_pulse_resets
             ):
                 self.deliver(target, port, False)

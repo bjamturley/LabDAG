@@ -83,12 +83,13 @@ class MouseLite(ImagePreview, ld.Node):
 
     Each new image starts tracking. If the worker is busy, it keeps the newest waiting
     image. For each processed frame, out sends the original image and annotated shows
-    the tracks. Install with 'uv sync --extra mouselite'.
+    the tracks. A saved canvas keeps the wire or file path that supplies images.
+    Live frames belong to the current run. Install with 'uv sync --extra mouselite'.
     """
 
     KIND = "labdag.mouselite.tracker"
     TITLE = "MouseLite"
-    image = ld.In(ImageType)
+    image = ld.In(ImageType, should_persist=False)
     out = ld.Out(ImageType, like="image")
     model = ld.In(ld.Text, "Detection", choices=("Detection", "Segmentation", "Keypoints"))
     size = ld.In(ld.Text, "Nano", choices=("Nano", "Small", "Medium", "Large"))
@@ -159,7 +160,7 @@ class MouseLite(ImagePreview, ld.Node):
         self.settings = None
         self.touch()
         if self.image is not None and (
-            self.failed_session or self.status in STARTING or not self.wired("image")
+            self.failed_session or self.status in STARTING or not self.is_wired("image")
         ):
             # A new frame queued before the first flush takes precedence over the retained image.
             self.graph.queue(
@@ -217,7 +218,7 @@ class MouseLite(ImagePreview, ld.Node):
             self.status = "Waiting for image"
             for row in self.mice:
                 self.send_mouse(row, {})
-        if "mice" in ports or any(row.changed(ports, "track") for row in self.mice):
+        if "mice" in ports or any(row.has_changed(ports, "track") for row in self.mice):
             self.track_choices()
 
         if "image" not in ports or self.failed_session or self.image is None or self.image.isNull():

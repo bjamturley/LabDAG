@@ -61,8 +61,8 @@ class SeriesPlot(FigureNode):
     color = ld.In(ld.Color, INK)
 
     def data_changed(self, ports):
-        return any(row.changed(ports, "y") for row in self.series) or any(
-            row.changed(ports, "x") for row in getattr(self, "axes", ())
+        return any(row.has_changed(ports, "y") for row in self.series) or any(
+            row.has_changed(ports, "x") for row in getattr(self, "axes", ())
         )
 
     def read_series(self):

@@ -136,7 +136,7 @@ def test_identity_follows_id_through_reordering_absence_and_rebinding(tracking, 
     assert saved["nodes"][0]["values"]["mice.0.label"] == "Resident"
     assert "mice.0.track" not in saved["nodes"][0]["values"]
     reopened = Graph().load(saved, [mouselite.MouseLite])[0]
-    assert reopened.mice[0].track == "Unbound"
+    assert reopened.image is None and reopened.mice[0].track == "Unbound"
     node.image = image(2)
     wait_for(graph, lambda: len(frames) == 2)
     named = frames[-1]

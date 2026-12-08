@@ -9,7 +9,7 @@ from queue import Full, Queue
 
 import labdag as ld
 
-from . import port_number, publish
+from . import CLIENT_TIMEOUT_SECONDS, port_number, publish
 
 MENU = "networking"
 FORMATS = ("Text", "Hex")
@@ -163,7 +163,7 @@ class TCP(SocketNode, ld.Node):
                 asyncio.open_connection(
                     host, port_number(port), ssl=ssl.create_default_context() if tls else None
                 ),
-                timeout=10,
+                timeout=CLIENT_TIMEOUT_SECONDS,
             )
             await self.exchange(session, reader, writer, fmt)
             return

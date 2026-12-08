@@ -188,7 +188,7 @@ class Table(TablePreview, ld.ObjectNode):
             return None
 
     def hidden_ports(self):
-        path = self.value if self.value_wired else self.files.get("value", self.value)
+        path = self.value if self.is_value_wired else self.files.get("value", self.value)
         hidden = {"clear", "columns"} if self.uses_value else set()
         if not isinstance(path, str) or not path:
             hidden.update(("reload", "table"))
@@ -202,7 +202,7 @@ class Table(TablePreview, ld.ObjectNode):
                 self.out = self.read_path(self.value) if self.value else None
             return
         if self.uses_value:
-            if not self.value_wired and "value" in self.files and ports & {"table", "reload"}:
+            if not self.is_value_wired and "value" in self.files and ports & {"table", "reload"}:
                 self.graph.set_file(self, "value", self.files["value"])
             elif "value" in ports or "out" not in self.sent:
                 self.out = self.value
@@ -212,7 +212,7 @@ class Table(TablePreview, ld.ObjectNode):
             self.history.clear()
             self.cleared_rows += self.row_count
             self.row_count = 0
-        append = any(entry.changed(ports, "value") for entry in self.columns)
+        append = any(entry.has_changed(ports, "value") for entry in self.columns)
         history, columns = {}, {}
         entries = self.columns
         labels = [

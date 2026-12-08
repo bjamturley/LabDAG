@@ -31,10 +31,10 @@ MEMBERS = (
     "draw",
     "touch",
     "fire",
-    "inputs_ready",
+    "has_required_values",
     "require",
     "set_stack_choices",
-    "wired",
+    "is_wired",
     "emit",
     "set_choices",
     "report",
@@ -165,7 +165,7 @@ def test_mutable_input_defaults_belong_to_each_node_and_row():
 
 
 @pytest.mark.parametrize(
-    "name", ["node", "stack", "key", "index", "changed", "wired", "input_type", "port"]
+    "name", ["node", "stack", "key", "index", "has_changed", "is_wired", "input_type", "port"]
 )
 def test_stack_rejects_names_reserved_by_entries(name):
     with pytest.raises(TypeError, match=name):
@@ -207,7 +207,7 @@ def test_required_inputs_and_explicit_triggers():
     node.value, row.value = 4, 2
     graph.flush()
     assert node.require(Processor.value) == 4
-    assert node.out == 6 and row.changed(node.calls[-1], "value")
+    assert node.out == 6 and row.has_changed(node.calls[-1], "value")
     node.fire("trigger")
     graph.fire(node, "trigger")
     graph.flush()
@@ -352,9 +352,9 @@ def test_entry_inspection_follows_row_moves_and_wires():
     graph.connect(source, "out", rows, entry.port("value"))
     graph.move(rows, "fields", entry.key, 0)
     assert (entry.index, entry.key) == (0, 1)
-    assert entry.wired("value") and entry.input_type("value") is ld.Number
-    assert entry.changed({entry.port("value")}, "value")
-    assert not rows.fields[1].changed({entry.port("value")}, "value")
+    assert entry.is_wired("value") and entry.input_type("value") is ld.Number
+    assert entry.has_changed({entry.port("value")}, "value")
+    assert not rows.fields[1].has_changed({entry.port("value")}, "value")
 
 
 def test_failed_start_releases_resources_and_keeps_the_running_graph():

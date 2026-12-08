@@ -139,7 +139,7 @@ class Speakers(ld.Node):
             self.open[device] = Speaker(*self.devices[device])
 
     def update(self, ports):
-        if "speakers" in ports or any(row.changed(ports, "device") for row in self.speakers):
+        if "speakers" in ports or any(row.has_changed(ports, "device") for row in self.speakers):
             self.graph.call(self.start)
         if "sound" not in ports or self.sound is None:
             return

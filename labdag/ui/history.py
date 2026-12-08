@@ -159,7 +159,7 @@ class History:
                 self.graph.restore_files(element, value)
             elif part == "locked":
                 self.graph.set_locked(element, value)
-            elif part == "value" and port[0] in element.inputs and not element.wired(port[0]):
+            elif part == "value" and port[0] in element.inputs and not element.is_wired(port[0]):
                 self.graph.send(element, port[0], value)
         if (None, "ties") in target:
             ties = target[None, "ties"]

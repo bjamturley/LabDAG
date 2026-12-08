@@ -275,7 +275,10 @@ class GraphicsNode(ImagePreview, ld.Node):
             if isinstance(clip, QImage) or (isinstance(clip, Video) and clip.image is not None):
                 return {"loop"}
             return set()
-        if self.wired("value") and self.graph.input_type(self, "value") in (ImageType, VideoType):
+        if self.is_wired("value") and self.graph.input_type(self, "value") in (
+            ImageType,
+            VideoType,
+        ):
             return {"loop"}
         return set()
 
@@ -309,7 +312,7 @@ class GraphicsNode(ImagePreview, ld.Node):
         if (
             clip is None
             or (isinstance(clip, Video) and clip.image is not None)
-            or (isinstance(clip, QImage) and self.inputs["value"].type.accepts(ImageType))
+            or (isinstance(clip, QImage) and self.inputs["value"].type.can_accept(ImageType))
         ):
             self.stop()
             self.current_frame = clip
