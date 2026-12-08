@@ -1,11 +1,15 @@
+from __future__ import annotations
+
 import json
 from math import sqrt
 
 import pytest
-from PyQt6.QtCore import QPointF, QSize, Qt
+from PyQt6.QtCore import QPoint, QPointF, QSize, Qt
 from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication
 
 from labdag import geometry as geo
+from labdag.geometry_editor import VertexEditor
 from labdag.graph import Graph
 from labdag.media.images import Image
 from labdag.media.video import ImageBuffer
@@ -29,11 +33,12 @@ from labdag.ui.window import Window
 from labdag.widgets import GeometryEditor
 
 
-def shape(kind, *coordinates):
+def shape(kind: type, *coordinates: float):
     return kind(tuple(geo.Point(*p) for p in coordinates))
 
 
-def test_public_geometry_editor_displays_a_point_before_binding_a_scene(app):
+@pytest.mark.usefixtures("app")
+def test_public_geometry_editor_displays_a_point_before_binding_a_scene():
     graph = Graph()
     point = graph.add(geometry.Point)
     point.x, point.y = 3, 4
@@ -54,7 +59,7 @@ def test_public_geometry_editor_displays_a_point_before_binding_a_scene(app):
         (shape(geo.Ellipse, (0, 2), (4, 2)), [(0, 2), (4, 2)]),
     ],
 )
-def test_convert_shape_to_ordered_points_and_back(source, expected):
+def test_convert_shape_to_ordered_points_and_back(source: geo.Point | geo.Shape, expected: list):
     graph = Graph(failed=pytest.fail)
     as_list, as_shape = graph.add(Convert), graph.add(Convert)
     graph.connect(as_list, "out", as_shape, "value")
@@ -69,7 +74,8 @@ def test_convert_shape_to_ordered_points_and_back(source, expected):
 def test_convert_lists_preserve_ellipse_boundaries_and_compound_contours():
     oval = shape(geo.Ellipse, (-4, -2), (4, 2))
     points = oval.to_list()
-    assert len(points) == 4 * geo.ARC_SEGMENTS and points[0] != points[-1]
+    assert len(points) == 4 * geo.ARC_SEGMENTS
+    assert points[0] != points[-1]
     assert all((p.x / 4) ** 2 + (p.y / 2) ** 2 == pytest.approx(1) for p in points)
     assert geo.Shape.from_list(points).geometry.equals(oval.geometry)
 
@@ -97,14 +103,16 @@ def test_convert_reports_bad_point_lists_and_recovers():
         convert.value = invalid
         graph.flush()
         assert errors.pop().startswith("Convert:")
-        assert convert.to == "Shape" and not convert.sent
+        assert convert.to == "Shape"
+        assert not convert.sent
     convert.value = [geo.Point(1, 2), [4, 5], [0.5, -2], (3, 0)]
     graph.flush()
     assert convert.sent["out"] == shape(geo.Shape, (1, 2), (4, 5), (0.5, -2), (3, 0))
     assert not errors
 
 
-def test_convert_point_list_in_the_editor_and_reopen(app):
+@pytest.mark.usefixtures("app")
+def test_convert_point_list_in_the_editor_and_reopen():
     plugins = {"geometry": [geometry.Box], "functions": [Convert, Center], "objects": [List]}
     scene = Scene(plugins)
     for cls in (geometry.Box, Convert, Convert, Center, List):
@@ -128,7 +136,8 @@ def test_convert_point_list_in_the_editor_and_reopen(app):
     _, to_list, to_shape, center, _ = restored.graph.nodes
     field = restored.node_items[to_list].fields[to_list, "out"][0]
     assert field.text() == "[(0, 0), (100, 0), (100, 100), (0, 100)]"
-    assert to_list.to == "List" and to_shape.to == "Shape"
+    assert to_list.to == "List"
+    assert to_shape.to == "Shape"
     assert center.sent["out"] == geo.Point(50, 50)
     restored.graph.pause()
     restored.deleteLater()
@@ -166,11 +175,13 @@ def test_shape_graph_connections_and_round_trip():
     for key in polygon.stacks["vertices"].copy():
         graph.pop(polygon, "vertices", key)
     graph.flush()
-    assert center.sent["out"] is None and distance.sent["out"] is None
+    assert center.sent["out"] is None
+    assert distance.sent["out"] is None
     assert contains.sent["out"] is False
 
 
-def test_shape_accepts_point_lists_on_its_value_wire(app):
+@pytest.mark.usefixtures("app")
+def test_shape_accepts_point_lists_on_its_value_wire():
     errors = []
     graph = Graph(failed=errors.append)
     source, polygon = graph.add(List), graph.add(geometry.Shape)
@@ -215,7 +226,9 @@ def test_shape_accepts_point_lists_on_its_value_wire(app):
         (geometry.Point, "x", -3.5, "x_out", -3.5),
     ],
 )
-def test_geometry_components_follow_the_value_wire_and_reload(kind, port, local, output, expected):
+def test_geometry_components_follow_the_value_wire_and_reload(
+    kind: type, port: str, local: float | geo.Point, output: str, expected: float | list | geo.Point
+):
     graph = Graph(failed=pytest.fail)
     source, target = graph.add(kind), graph.add(kind)
     graph.send(target, port, local)
@@ -260,7 +273,8 @@ def test_point_wires_numeric_axes_and_propagates_empty_values():
     assert target.sent["out"] == geo.Point(20, 30)
 
 
-def test_mouse_center_updates_visible_point_axes_and_their_wires(app):
+@pytest.mark.usefixtures("app")
+def test_mouse_center_updates_visible_point_axes_and_their_wires():
     plugins = {"mouselite": [MouseLite], "geometry": [geometry.Point], "values": [Number]}
     scene = Scene(plugins)
     for cls in (MouseLite, geometry.Point, Number, Number):
@@ -299,7 +313,8 @@ def test_mouse_center_updates_visible_point_axes_and_their_wires(app):
     scene.deleteLater()
 
 
-def test_shape_preview_follows_a_wired_ellipse(app):
+@pytest.mark.usefixtures("app")
+def test_shape_preview_follows_a_wired_ellipse():
     scene = Scene({"geometry": [geometry.Shape, geometry.Ellipse, geometry.Box]})
     for cls in (geometry.Shape, geometry.Ellipse, geometry.Box):
         scene.add(cls, QPointF())
@@ -343,8 +358,10 @@ def test_primitive_bounds_and_containment():
     graph.flush()
     box, oval, line = (node.sent["out"] for node in (box, ellipse, line))
     assert all(s.center() == geo.Point(0, 0) for s in (box, oval, line))
-    assert geo.contains(box, oval) and geo.contains(oval, oval)
-    assert geo.contains(oval, line) and geo.contains(line, line)
+    assert geo.contains(box, oval)
+    assert geo.contains(oval, oval)
+    assert geo.contains(oval, line)
+    assert geo.contains(line, line)
     assert geo.contains(line, geo.Point(8, 0))
     assert not geo.contains(oval, box)
     assert not geo.contains(line, geo.Point(0, 1))
@@ -413,7 +430,9 @@ def test_ellipses_touch_away_from_axis():
         (geo.Shape(()), shape(geo.Ellipse, (0, 0), (2, 2)), False),
     ],
 )
-def test_intersects_in_both_orders(a, b, expected):
+def test_intersects_in_both_orders(
+    *, a: geo.Point | geo.Shape, b: geo.Box | geo.Ellipse | geo.Line | geo.Point, expected: bool
+):
     assert geo.intersects(a, b) == expected
     assert geo.intersects(b, a) == expected
 
@@ -434,7 +453,8 @@ def test_line_meets_its_computed_midpoint():
     assert geo.intersects(line, line.center())
 
 
-def test_line_list_updates_follow_the_open_path(app):
+@pytest.mark.usefixtures("app")
+def test_line_list_updates_follow_the_open_path():
     errors = []
     graph = Graph(failed=errors.append)
     source, line, relay = graph.add(List), graph.add(geometry.Line), graph.add(geometry.Shape)
@@ -443,7 +463,8 @@ def test_line_list_updates_follow_the_open_path(app):
     graph.connect(line, "out", relay, "value")
     graph.play()
     graph.flush()
-    assert line.sent["out"].geometry.is_empty and line.sent["out"].center() is None
+    assert line.sent["out"].geometry.is_empty
+    assert line.sent["out"].center() is None
     for items in ([[1, 2]], [[1, 2], [1, 2]]):
         source.value = items
         graph.flush()
@@ -471,7 +492,8 @@ def test_line_list_updates_follow_the_open_path(app):
     assert not geo.intersects(path, geo.Point(4.5, 3.5))
     source.value = [path.to_list(), path.to_list()]
     graph.flush()
-    assert errors.pop().startswith("Line.value:") and line.sent["out"] is path
+    assert errors.pop().startswith("Line.value:")
+    assert line.sent["out"] is path
     source.value = []
     graph.flush()
     assert line.sent == {"out": geo.Line(()), "points": []}
@@ -500,7 +522,8 @@ def test_offsets_preserve_holes_and_disconnected_parts():
     parts = geo.offset(neck, -1)
     assert len(parts.other_rings) == 1
     assert (parts.center().x, parts.center().y) == pytest.approx((6, 2))
-    assert geo.contains(parts, geo.Point(2, 2)) and geo.contains(parts, geo.Point(10, 2))
+    assert geo.contains(parts, geo.Point(2, 2))
+    assert geo.contains(parts, geo.Point(10, 2))
     assert not geo.intersects(parts, shape(geo.Line, (6, 0), (6, 4)))
     assert geo.offset(parts, -10) == geo.Shape(())
 
@@ -528,7 +551,8 @@ def test_offsets_preserve_holes_and_disconnected_parts():
 def test_offsets_measure_perpendicular_distance():
     line = shape(geo.Line, (0, 0), (10, 0))
     band = geo.offset(line, 2)
-    assert geo.contains(band, geo.Point(5, 2)) and geo.contains(band, geo.Point(-2, 0))
+    assert geo.contains(band, geo.Point(5, 2))
+    assert geo.contains(band, geo.Point(-2, 0))
     assert not geo.contains(band, geo.Point(-2, 1))
     assert geo.offset(line, -1) == geo.Shape(())
     assert geo.offset(line, 0) is line
@@ -561,7 +585,8 @@ def test_offset_nodes_propagate_changes_and_reload():
     assert [n.sent for n in nodes] == [n.sent for n in graph.nodes]
     shrink.distance = 6
     graph.flush()
-    assert shrink.sent["out"] == geo.Shape(()) and not hit.sent["out"]
+    assert shrink.sent["out"] == geo.Shape(())
+    assert not hit.sent["out"]
     for invalid in (-1, float("inf"), float("nan")):
         grow.distance = invalid
         graph.flush()
@@ -571,10 +596,12 @@ def test_offset_nodes_propagate_changes_and_reload():
     assert hit.sent["out"]
     graph.disconnect(point, "out", grow, "shape")
     graph.flush()
-    assert grow.sent["out"] is None and shrink.sent["out"] is None and not hit.sent["out"]
+    assert grow.sent["out"] is None
+    assert shrink.sent["out"] is None
+    assert not hit.sent["out"]
 
 
-def test_large_vertex_stack_keeps_rows_and_preview_at_full_size(app):
+def test_large_vertex_stack_keeps_rows_and_preview_at_full_size(app: QApplication):
     scene = Scene({"geometry": [geometry.Shape]})
     node = scene.graph.add(geometry.Shape, {"vertices": list(range(40))})
     scene.place(node, QPointF())
@@ -589,7 +616,8 @@ def test_large_vertex_stack_keeps_rows_and_preview_at_full_size(app):
 
 
 @pytest.mark.parametrize("kind", [geometry.Point, geometry.Box, geometry.Ellipse])
-def test_primitive_editor_places_and_drags_over_an_image(app, kind):
+@pytest.mark.usefixtures("app")
+def test_primitive_editor_places_and_drags_over_an_image(kind: type):
     scene = Scene({"geometry": [kind, geometry.Point], "objects": [ImageNode], "values": [Number]})
     for cls in (kind, ImageNode, Number if kind is geometry.Point else geometry.Point, kind):
         scene.add(cls, QPointF())
@@ -607,10 +635,10 @@ def test_primitive_editor_places_and_drags_over_an_image(app, kind):
     _, transform, _, reference = figure.layout_canvas()
     assert reference == frame
 
-    def position(x, y):
+    def position(x: int, y: int) -> QPoint:
         return transform.map(QPointF(x, y)).toPoint()
 
-    def drag(start, end):
+    def drag(start: tuple, end: tuple) -> None:
         QTest.mousePress(figure, Qt.MouseButton.LeftButton, pos=position(*start))
         QTest.mouseMove(figure, position(*end))
         QTest.mouseRelease(figure, Qt.MouseButton.LeftButton, pos=position(*end))
@@ -650,7 +678,8 @@ def test_primitive_editor_places_and_drags_over_an_image(app, kind):
     assert figure.layout_canvas()[3] == frame
     QTest.mouseClick(figure, Qt.MouseButton.LeftButton, pos=figure.rect().center())
     graph.flush()
-    assert node.construct() == original and node.sent["out"] is supplied.sent["out"]
+    assert node.construct() == original
+    assert node.sent["out"] is supplied.sent["out"]
     graph.disconnect(supplied, "out", node, "value")
     graph.flush()
     assert node.sent["out"] == original
@@ -659,7 +688,7 @@ def test_primitive_editor_places_and_drags_over_an_image(app, kind):
 
 
 @pytest.mark.parametrize("kind", [geometry.Shape, geometry.Line])
-def test_editor_over_video_uses_source_pixels_while_paused(app, kind):
+def test_editor_over_video_uses_source_pixels_while_paused(app: QApplication, kind: type):
     window = Window({"geometry": [kind, geometry.Point], "objects": [Video]})
     window.resize(1050, 720)
     window.show()
@@ -681,14 +710,14 @@ def test_editor_over_video_uses_source_pixels_while_paused(app, kind):
     window.player.click()
     window.view.centerOn(170, 230)
 
-    def refresh():
+    def refresh() -> VertexEditor:
         app.processEvents()
         scene.graph.flush()
         scene.refresh()
         app.processEvents()
         return scene.node_items[node].figure
 
-    def position(x, y):
+    def position(x: float, y: float) -> QPoint:
         figure = refresh()
         _, transform, _, _ = figure.layout_canvas()
         item = scene.node_items[node]

@@ -1,12 +1,19 @@
 """Live audio from a selected microphone."""
 
+from __future__ import annotations
+
 from math import isfinite
+from typing import TYPE_CHECKING
+
+import numpy as np
 
 import labdag as ld
+from labdag.plugins.default._devices import CaptureSource
 from labdag.signals import SAMPLE_RATE, Signal, SignalType
 from labdag.widgets import Chart, plot_waveform
 
-from .._devices import CaptureSource
+if TYPE_CHECKING:
+    import sounddevice as sd
 
 MENU = "system"
 
@@ -28,7 +35,7 @@ class Microphone(CaptureSource):
         self.stream = None
 
     def available_devices(self):
-        import sounddevice as sd
+        import sounddevice as sd  # noqa: PLC0415 - Load the native audio library on first use.
 
         try:
             for index, device in enumerate(sd.query_devices()):
@@ -51,7 +58,7 @@ class Microphone(CaptureSource):
         if not isfinite(rate) or rate <= 0:
             raise ValueError("Sample rate must be a positive, finite number.")
 
-        import sounddevice as sd
+        import sounddevice as sd  # noqa: PLC0415 - Load the native audio library on first use.
 
         capture = {
             "device": self.selected_device(),
@@ -64,14 +71,14 @@ class Microphone(CaptureSource):
         except sd.PortAudioError as error:
             raise ValueError(f"Cannot capture at {rate:g} Hz: {error}") from error
 
-        def current():
+        def current() -> bool:
             return self.stream is stream
 
-        def publish(block):
+        def publish(block: np.ndarray) -> None:
             self.report_loss()
             self.out = Signal(block, rate)
 
-        def record(data, frames, time, status):
+        def record(data: np.ndarray, frames: int, _time: object, status: sd.CallbackFlags) -> None:
             if not current():
                 return
             if status and status.input_overflow:
@@ -94,7 +101,7 @@ class Microphone(CaptureSource):
             raise
         self.settings = settings
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         if self.settings != (self.samples, self.sample_rate, self.device):
             self.graph.call(self.start)
 
@@ -121,5 +128,5 @@ class Microphone(CaptureSource):
     def figure(self):
         return Chart(has_bars=False, has_dots=False)
 
-    def draw(self, figure):
+    def draw(self, figure: Chart):
         plot_waveform(figure, self.out)

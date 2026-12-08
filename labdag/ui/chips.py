@@ -1,5 +1,7 @@
 """Chips, the files that configure them, and the folder that keeps those files."""
 
+from __future__ import annotations
+
 import json
 import pathlib
 import re
@@ -10,9 +12,7 @@ from PyQt6.QtCore import QIODevice, QSaveFile, QStandardPaths
 
 BUNDLED = pathlib.Path(__file__).parents[1] / "chips"
 CHIPS = (
-    pathlib.Path(
-        QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation)
-    )
+    pathlib.Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation))
     / "LabDAG"
     / "chips"
 )
@@ -29,7 +29,7 @@ class Chip:
         self.name = name
 
 
-def in_library(path) -> bool:
+def in_library(path: str | pathlib.Path) -> bool:
     """Tells whether a file sits inside the folder of chip configurations."""
     return pathlib.Path(path).resolve().is_relative_to(CHIPS.resolve())
 
@@ -53,7 +53,7 @@ def configurations() -> dict[str, pathlib.Path]:
     return {file.stem: file for file in files if in_library(file)}
 
 
-def chip_file(name):
+def chip_file(name: str):
     """Resolve a chip name to a file inside the chip library."""
     if not name or name in {".", ".."} or re.search(r'[<>:"/\\|?*\x00-\x1f]', name):
         raise ValueError("Use a filename without directory or reserved characters.")
@@ -63,7 +63,7 @@ def chip_file(name):
     return path
 
 
-def store(path, data: dict):
+def store(path: str | pathlib.Path, data: dict):
     """Write JSON to the chosen file atomically."""
     text = json.dumps(data, indent=2).encode("utf-8")
     file = QSaveFile(str(path))

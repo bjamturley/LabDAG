@@ -1,5 +1,7 @@
 """Lines of text to and from a serial port."""
 
+from __future__ import annotations
+
 from PyQt6.QtCore import QIODevice
 from PyQt6.QtSerialPort import QSerialPort, QSerialPortInfo
 
@@ -38,7 +40,7 @@ class Serial(ld.Node):
         if settings:
             self.open(*settings)
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         settings = (self.port, self.baud_rate) if self.enabled else ()
         if self.settings != settings:
             self.graph.call(self.start)
@@ -48,7 +50,7 @@ class Serial(ld.Node):
             if self.link.write(self.payload.encode() + b"\n") < 0:
                 raise OSError(self.link.errorString())
 
-    def open(self, port, baud_rate):
+    def open(self, port: str, baud_rate: int):
         if not port:
             found = ", ".join(sorted(info.portName() for info in QSerialPortInfo.availablePorts()))
             raise ValueError(f"Enter a port. This computer has: {found or 'none'}.")
@@ -65,16 +67,16 @@ class Serial(ld.Node):
         while link.canReadLine():
             self.post(self.receive, bytes(link.readLine()), active=lambda: self.link is link)
 
-    def receive(self, line):
+    def receive(self, line: bytes):
         self.out = line.removesuffix(b"\n").removesuffix(b"\r").decode()
         self.received = True
 
-    def port_error(self, error):
+    def port_error(self, error: QSerialPort.SerialPortError):
         if error != QSerialPort.SerialPortError.NoError:
             link = self.link
             self.post(self.lose, link.errorString(), active=lambda: self.link is link)
 
-    def lose(self, message):
+    def lose(self, message: str):
         self.stop()
         self.connected = False
         raise OSError(message)

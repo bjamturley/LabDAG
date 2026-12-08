@@ -1,5 +1,7 @@
 """Finds the plugins in a folder and those that installed distributions register."""
 
+from __future__ import annotations
+
 import ast
 import importlib
 import logging
@@ -14,9 +16,10 @@ from dataclasses import dataclass
 from importlib.machinery import PathFinder
 from importlib.metadata import PackageNotFoundError, distribution, entry_points, metadata
 from itertools import chain
+from types import ModuleType
 
 from labdag.node import Node, node_kinds
-from labdag.types import DataType, TypeNameConflict, registration_scope
+from labdag.types import DataType, TypeNameConflictError, registration_scope
 from labdag.ui import ui_registration_scope
 
 log = logging.getLogger(__name__)
@@ -183,7 +186,7 @@ def modules(folder: pathlib.Path, package: str, menu: str = "") -> Iterator[tupl
             yield from modules(folder / module.name, name, place + ".")
 
 
-def claim(module, owners: dict[str, tuple[DataType, str]], plugin: str):
+def claim(module: ModuleType, owners: dict[str, tuple[DataType, str]], plugin: str):
     """Records the data types that a module defines, each under the plugin that owns its name.
 
     Raises ValueError for a type whose name another plugin gave to a type of its own, as two
@@ -193,7 +196,7 @@ def claim(module, owners: dict[str, tuple[DataType, str]], plugin: str):
         if isinstance(value, DataType) and not value.is_union:
             kind, owner = owners.setdefault(value.name, (value, plugin))
             if kind is not value and owner != plugin:
-                raise TypeNameConflict(value.name)
+                raise TypeNameConflictError(value.name)
 
 
 def load(
@@ -213,11 +216,7 @@ def load(
         sys.path.insert(0, str(folder.parent))
     owners = {}
     for name, module in list(sys.modules.items()):
-        if (
-            name.partition(".")[0] == "labdag"
-            and not name.startswith("labdag.plugins.")
-            and module is not None
-        ):
+        if name.partition(".")[0] == "labdag" and not name.startswith("labdag.plugins.") and module is not None:
             claim(module, owners, "labdag")
     plugins = {}
     kinds = {}
@@ -229,11 +228,10 @@ def load(
     if local_root != BUNDLED:
         local_root = local_root.parent
     libraries = {
-        pathlib.Path(sysconfig.get_path(kind)).resolve()
-        for kind in ("purelib", "platlib", "stdlib", "platstdlib")
+        pathlib.Path(sysconfig.get_path(kind)).resolve() for kind in ("purelib", "platlib", "stdlib", "platstdlib")
     }
 
-    def add_module(name, place, plugin):
+    def add_module(name: str, place: str, plugin: str) -> ModuleType | None:
         nonlocal kinds, owners
         loaded = set(sys.modules)
         try:
@@ -253,8 +251,7 @@ def load(
             imported = sys.modules.keys() - loaded
             spec = PathFinder.find_spec(plugin.partition(".")[0])
             package_dirs = [
-                pathlib.Path(path).resolve()
-                for path in (spec.submodule_search_locations if spec else ()) or ()
+                pathlib.Path(path).resolve() for path in (spec.submodule_search_locations if spec else ()) or ()
             ]
             for path in sorted(imported, key=len, reverse=True):
                 if path.partition(".")[0] not in plugin_roots:
@@ -273,7 +270,7 @@ def load(
                 if package_module and vars(package_module).get(attr) is module:
                     delattr(package_module, attr)
             message = str(error)
-            if isinstance(error, TypeNameConflict) and error.name in owners:
+            if isinstance(error, TypeNameConflictError) and error.name in owners:
                 owner = owners[error.name][1]
                 message = f"{owner} defines another type named {error.name}."
             log.exception("Plugin %s failed to load: %s", name, message)
@@ -299,7 +296,7 @@ def load(
             for name, place in modules(pathlib.Path(path), plugin.module, plugin.name + "."):
                 add_module(name, place, plugin.module)
 
-    def rank(plugin):
+    def rank(plugin: tuple[str, list[type[Node]]]) -> tuple:
         top = plugin[0].partition(".")[0]
         return (*ORDER, top).index(top), plugin[0].casefold()
 

@@ -1,5 +1,7 @@
 """Incremental export of table snapshots."""
 
+from __future__ import annotations
+
 import csv
 import hashlib
 import json
@@ -8,19 +10,28 @@ import os
 import pathlib
 import pickle
 import sqlite3
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from datetime import date, time
 from decimal import Decimal, InvalidOperation
+from typing import TYPE_CHECKING
 
 import numpy as np
 from PyQt6.QtCore import QIODevice, QSaveFile
 
 from labdag.geometry import Point
 from labdag.signals import Signal
-from labdag.tables import sql_identifier
+from labdag.tables import Table, sql_identifier
+
+if TYPE_CHECKING:
+    from openpyxl.worksheet.worksheet import Worksheet
+
+XLSX_COLUMNS = 16384
+XLSX_ROWS = 1048576
+XLSX_CELL_LENGTH = 32767
 
 
-def cell(value):
+def cell(value: object):
     if isinstance(value, Point):
         return str(value)
     if isinstance(value, Signal):
@@ -36,7 +47,7 @@ def cell(value):
     return value
 
 
-def rows(table, start=0):
+def rows(table: Table, start: int = 0):
     """Gives the exported cells of each row. A column of numbers or text converts in one call."""
     if not table.columns:
         return (() for _ in range(start, len(table)))
@@ -47,17 +58,17 @@ def rows(table, start=0):
     return zip(*columns, strict=True)
 
 
-def csv_text(value):
+def csv_text(value: object):
     """Gives the text of a cell in a CSV file. None and NaN leave the cell empty."""
     blank = value is None or (isinstance(value, float) and math.isnan(value))
     return "" if blank else str(value)
 
 
-def csv_rows(table, start=0):
+def csv_rows(table: Table, start: int = 0):
     return (tuple(map(csv_text, row)) for row in rows(table, start))
 
 
-def is_same_csv_cell(value, stored):
+def is_same_csv_cell(value: object, stored: str):
     """Compare numeric fields by value and preserve the spelling of text fields."""
     if csv_text(value) == stored:
         return True
@@ -72,7 +83,7 @@ def is_same_csv_cell(value, stored):
         return False
 
 
-def fingerprints(table, count, file_format):
+def fingerprints(table: Table, count: int, file_format: str):
     """Hash native columns in bulk. Object columns need their exported scalar values."""
     digests = []
     for values in table.columns.values():
@@ -89,7 +100,7 @@ def fingerprints(table, count, file_format):
 
 
 @contextmanager
-def replacement(path, mode, **options):
+def replacement(path: pathlib.Path, mode: str, **options: object):
     file = QSaveFile(str(path))
     if not file.open(QIODevice.OpenModeFlag.WriteOnly):
         raise OSError(file.errorString())
@@ -101,7 +112,9 @@ def replacement(path, mode, **options):
         raise OSError(file.errorString())
 
 
-def verify_prefix(table, header, saved, file_format, archived):
+def verify_prefix(
+    table: Table, header: Iterable[str | None], saved: Iterator[Sequence], file_format: str, archived: int
+):
     if file_format == "XLSX":
         header = ("" if name is None else name for name in header)
     if tuple(table.columns) != tuple(header):
@@ -111,12 +124,11 @@ def verify_prefix(table, header, saved, file_format, archived):
             raise ValueError("The file is missing rows from a previous batch.")
     count = 0
     incoming = rows(table)
-    for count, stored in enumerate(saved, 1):
+    for count, cells in enumerate(saved, 1):
+        stored = cells
         row = next(incoming, None)
         if row is None:
-            raise ValueError(
-                f"Row {archived + count} is missing. Turn on overwrite to replace the table."
-            )
+            raise ValueError(f"Row {archived + count} is missing. Turn on overwrite to replace the table.")
         if file_format == "CSV":
             is_match = len(row) == len(stored) and all(map(is_same_csv_cell, row, stored))
         else:
@@ -127,13 +139,11 @@ def verify_prefix(table, header, saved, file_format, archived):
                 row = tuple(None if isinstance(v, float) and math.isnan(v) else v for v in row)
             is_match = row == tuple(stored)
         if not is_match:
-            raise ValueError(
-                f"Row {archived + count} differs. Turn on overwrite to replace the table."
-            )
+            raise ValueError(f"Row {archived + count} differs. Turn on overwrite to replace the table.")
     return count
 
 
-def excel_value(value):
+def excel_value(value: object):
     # XLSX stores numbers with up to 16 significant digits and empty text as blank.
     if isinstance(value, (float, int)) and not isinstance(value, bool):
         return float(format(value, ".16g")) if math.isfinite(value) else None
@@ -163,7 +173,7 @@ class TableExport:
         self.book = None
         self.stamp = None
 
-    def save(self, table, path, file_format, overwrite):
+    def save(self, table: Table, path: str | pathlib.Path, file_format: str, *, overwrite: bool):
         path = pathlib.Path(path).absolute()
         if self.destination != (path, file_format):
             self.close()
@@ -188,13 +198,7 @@ class TableExport:
 
         archived = 0
         position = table.log_position
-        if (
-            not overwrite
-            and stamp
-            and position
-            and self.position
-            and position[0] is self.position[0]
-        ):
+        if not overwrite and stamp and position and self.position and position[0] is self.position[0]:
             cleared = position[1] - self.position[1]
             if cleared not in (0, self.count):
                 raise ValueError("Table cleared rows before Save Table could save them.")
@@ -209,30 +213,25 @@ class TableExport:
                     db.execute("BEGIN IMMEDIATE")
                     version = db.execute("PRAGMA data_version").fetchone()[0]
                     known = known and version == self.version
-                    start = self.start_row(table, schema, known, overwrite, archived)
-                    self.write_sqlite(table, start, overwrite, archived)
+                    start = self.start_row(table, schema, known=known, overwrite=overwrite, archived=archived)
+                    self.write_sqlite(table, start, overwrite=overwrite, archived=archived)
                     self.version = version
             else:
-                start = self.start_row(table, schema, known, overwrite, archived)
+                start = self.start_row(table, schema, known=known, overwrite=overwrite, archived=archived)
                 if file_format == "CSV":
-                    self.write_csv(table, path, start, overwrite, archived)
+                    self.write_csv(table, path, start, overwrite=overwrite, archived=archived)
                 else:
-                    self.write_excel(table, path, start, overwrite, known, stamp, archived)
-            if (
-                not overwrite
-                and known
-                and position == self.position
-                and start == self.count == len(table)
-            ):
+                    self.write_excel(
+                        table, path, start, overwrite=overwrite, known=known, stamp=stamp, archived=archived
+                    )
+            if not overwrite and known and position == self.position and start == self.count == len(table):
                 return
             self.position = position
             self.archived = archived
             self.count = len(table)
             self.schema = schema
             self.log_token = table.log_token
-            self.digests = (
-                fingerprints(table, self.count, file_format) if self.log_token is None else None
-            )
+            self.digests = fingerprints(table, self.count, file_format) if self.log_token is None else None
             info = path.stat()
             self.stamp = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
         except Exception:
@@ -240,7 +239,9 @@ class TableExport:
             self.book = None
             raise
 
-    def start_row(self, table, schema, known, overwrite, archived):
+    def start_row(
+        self, table: Table, schema: tuple[tuple[str, np.dtype], ...], *, known: bool, overwrite: bool, archived: int
+    ):
         if overwrite:
             return 0
         if known and (archived != self.archived or not self.count):
@@ -251,20 +252,15 @@ class TableExport:
         if known and schema == self.schema and len(table) >= self.count:
             if table.log_token is not None and table.log_token is self.log_token:
                 return self.count
-            if (
-                self.digests is not None
-                and fingerprints(table, self.count, self.destination[1]) == self.digests
-            ):
+            if self.digests is not None and fingerprints(table, self.count, self.destination[1]) == self.digests:
                 return self.count
         return None
 
-    def write_sqlite(self, table, start, overwrite, archived):
+    def write_sqlite(self, table: Table, start: int, *, overwrite: bool, archived: int):
         if not table.columns:
             raise ValueError("SQLite requires at least one column.")
         if start is None:
-            exists = self.db.execute(
-                "SELECT 1 FROM sqlite_schema WHERE name = 'data' COLLATE NOCASE"
-            ).fetchone()
+            exists = self.db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'data' COLLATE NOCASE").fetchone()
             if archived and not exists:
                 raise ValueError("The data table is missing rows from a previous batch.")
             if exists:
@@ -279,9 +275,9 @@ class TableExport:
             start = 0
         if start < len(table):
             params = ", ".join("?" for _ in table.columns)
-            self.db.executemany(f"INSERT INTO data VALUES ({params})", rows(table, start))
+            self.db.executemany(f"INSERT INTO data VALUES ({params})", rows(table, start))  # noqa: S608 - params contains only SQLite placeholders.
 
-    def write_csv(self, table, path, start, overwrite, archived):
+    def write_csv(self, table: Table, path: pathlib.Path, start: int, *, overwrite: bool, archived: int):
         options = {"encoding": "utf-8", "newline": ""}
         if overwrite:
             with replacement(path, "w", **options) as stream:
@@ -318,12 +314,22 @@ class TableExport:
                 raw.truncate(end)
                 raise
 
-    def write_excel(self, table, path, start, overwrite, known, stamp, archived):
-        from openpyxl import Workbook, load_workbook
+    def write_excel(
+        self,
+        table: Table,
+        path: pathlib.Path,
+        start: int,
+        *,
+        overwrite: bool,
+        known: bool,
+        stamp: tuple[int, int, int, int] | None,
+        archived: int,
+    ):
+        from openpyxl import Workbook, load_workbook  # noqa: PLC0415 - Load the file codec on first use.
 
         if len(table) and not table.columns:
             raise ValueError("XLSX requires at least one column to store rows.")
-        if len(table.columns) > 16384 or archived + len(table) > 1048575:
+        if len(table.columns) > XLSX_COLUMNS or archived + len(table) > XLSX_ROWS - 1:
             raise ValueError("The table exceeds the XLSX row or column limit.")
         if not overwrite and start == len(table):
             return
@@ -352,12 +358,12 @@ class TableExport:
             self.book.save(stream)
 
     @staticmethod
-    def write_excel_row(sheet, index, row):
+    def write_excel_row(sheet: Worksheet, index: int, row: Sequence) -> None:
         if row and all(value is None for value in row):
             sheet.cell(index, 1, "")
         for column, value in enumerate(row, 1):
             target = sheet.cell(index, column, value)
             if isinstance(value, str):
-                if len(value) > 32767:
+                if len(value) > XLSX_CELL_LENGTH:
                     raise ValueError("An XLSX cell exceeds 32,767 characters.")
                 target.data_type = "s"

@@ -1,5 +1,8 @@
+from __future__ import annotations
+
 import sys
 import time
+from collections.abc import Callable
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -10,18 +13,17 @@ import labdag as ld
 from labdag.graph import Graph
 from labdag.loader import load
 from labdag.media.images import pixels
+from labdag.node import Node
 
 (BaslerCamera,) = load()["basler"]
 
 
 @pytest.fixture
-def emulated(monkeypatch):
+def emulated(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("PYLON_CAMEMU", "1")
     pylon = pytest.importorskip("pypylon.pylon")
     devices = [
-        info
-        for info in pylon.TlFactory.GetInstance().EnumerateDevices()
-        if info.GetDeviceClass() == "BaslerCamEmu"
+        info for info in pylon.TlFactory.GetInstance().EnumerateDevices() if info.GetDeviceClass() == "BaslerCamEmu"
     ]
     assert devices, "The pylon installation needs camera emulation support."
     errors = []
@@ -34,7 +36,7 @@ def emulated(monkeypatch):
         graph.pause()
 
 
-def wait_for(graph, condition):
+def wait_for(graph: Graph, condition: Callable):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         graph.flush(should_limit_to_pending=True)
@@ -44,7 +46,7 @@ def wait_for(graph, condition):
     pytest.fail("Timed out waiting for the Basler camera.")
 
 
-def test_basler_reports_optional_sdk_only_on_play(monkeypatch):
+def test_basler_reports_optional_sdk_only_on_play(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setitem(sys.modules, "pypylon", None)
     errors = []
     graph = Graph(failed=errors.append)
@@ -57,7 +59,7 @@ def test_basler_reports_optional_sdk_only_on_play(monkeypatch):
     graph.pause()
 
 
-def test_software_capture_publishes_one_complete_frame_per_trigger(emulated):
+def test_software_capture_publishes_one_complete_frame_per_trigger(emulated: tuple):
     graph, node, errors = emulated
     node.mode = "Software"
     node.pixel_format = "Mono12"
@@ -68,14 +70,15 @@ def test_software_capture_publishes_one_complete_frame_per_trigger(emulated):
     graph.connect(source, "out", node, "capture")
     frames = []
 
-    def changed(owner, port):
+    def changed(owner: Node, port: str) -> None:
         if owner is node and port == "frame_ready":
             frames.append(dict(node.sent))
 
     graph.changed = changed
     graph.play()
     graph.flush()
-    assert not errors and node.sent == {"connected": True}
+    assert not errors
+    assert node.sent == {"connected": True}
     camera = node.camera
     assert camera.ExposureTime.Value == pytest.approx(1500)
     assert camera.Gain.Value == pytest.approx(2, abs=0.001)
@@ -87,21 +90,23 @@ def test_software_capture_publishes_one_complete_frame_per_trigger(emulated):
     assert second["metadata.0.out"] == first["metadata.0.out"] + 1
     assert "metadata.1.out" in first
     raw = first["raw"]
-    assert raw.dtype == np.uint16 and raw.max() > 255
+    assert raw.dtype == np.uint16
+    assert raw.max() > 255
     np.testing.assert_array_equal(pixels(first["out"])[:, :, 0], raw >> 4)
     assert not np.shares_memory(raw, second["raw"])
 
     node.exposure_us = 2500
     graph.flush()
-    assert node.camera is camera and camera.ExposureTime.Value == pytest.approx(2500)
+    assert node.camera is camera
+    assert camera.ExposureTime.Value == pytest.approx(2500)
     assert not errors
 
 
-def test_mode_change_discards_queued_frames_and_releases_camera(emulated):
+def test_mode_change_discards_queued_frames_and_releases_camera(emulated: tuple):
     graph, node, errors = emulated
     modes = []
 
-    def changed(owner, port):
+    def changed(owner: Node, port: str) -> None:
         if owner is node and port == "frame_ready":
             modes.append(node.mode)
 
@@ -116,7 +121,8 @@ def test_mode_change_discards_queued_frames_and_releases_camera(emulated):
         time.sleep(0.005)
     assert graph.pending.qsize() >= 2
     graph.flush()
-    assert not old.IsOpen() and node.camera.TriggerSource.Value == "Line1"
+    assert not old.IsOpen()
+    assert node.camera.TriggerSource.Value == "Line1"
     assert set(modes) == {"Continuous"}
     assert not errors
     node.capture = True
@@ -134,19 +140,21 @@ def test_mode_change_discards_queued_frames_and_releases_camera(emulated):
     assert not reopened.IsOpen()
 
 
-def test_unsupported_chunk_releases_camera_and_recovers(emulated):
+def test_unsupported_chunk_releases_camera_and_recovers(emulated: tuple):
     graph, node, errors = emulated
     node.metadata[0].field = "Line status"
     graph.play()
     graph.flush()
-    assert errors and "LineStatusAll" in errors[-1]
-    assert node.camera is None and node.sent == {"connected": False}
+    assert errors
+    assert "LineStatusAll" in errors[-1]
+    assert node.camera is None
+    assert node.sent == {"connected": False}
     node.metadata[0].field = "Block ID"
     wait_for(graph, lambda: "frame_ready" in node.sent)
     assert node.sent["connected"]
 
 
-def test_capture_retries_after_camera_becomes_available(monkeypatch):
+def test_capture_retries_after_camera_becomes_available(monkeypatch: pytest.MonkeyPatch):
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(BaslerCamera)
@@ -156,7 +164,7 @@ def test_capture_retries_after_camera_becomes_available(monkeypatch):
     monkeypatch.setitem(sys.modules, "pypylon", SimpleNamespace(pylon=Mock()))
     available = False
 
-    def open_camera(chunks):
+    def open_camera(_chunks: frozenset) -> None:
         if not available:
             raise ValueError("Camera offline")
         node.camera, node.thread = camera, Mock()
@@ -176,13 +184,11 @@ def test_capture_retries_after_camera_becomes_available(monkeypatch):
         graph.pause()
 
 
-def test_chunk_values_come_from_the_grab_result(monkeypatch):
+def test_chunk_values_come_from_the_grab_result(monkeypatch: pytest.MonkeyPatch):
     graph = Graph()
     node = graph.add(BaslerCamera, {"metadata": [0, 1, 2, 3]})
-    monkeypatch.setattr(node, "open_camera", lambda chunks: None)
-    for entry, field in zip(
-        node.metadata, ("Frame ID", "Exposure (us)", "Gain", "Line status"), strict=True
-    ):
+    monkeypatch.setattr(node, "open_camera", lambda _chunks: None)
+    for entry, field in zip(node.metadata, ("Frame ID", "Exposure (us)", "Gain", "Line status"), strict=True):
         entry.field = field
     graph.play()
     chunks = {
@@ -198,13 +204,13 @@ def test_chunk_values_come_from_the_grab_result(monkeypatch):
         def __enter__(self):
             return self
 
-        def __exit__(self, *_):
+        def __exit__(self, *_: object):
             pass
 
-        def GrabSucceeded(self):
+        def GrabSucceeded(self) -> bool:
             return True
 
-        def GetChunkNode(self, key):
+        def GetChunkNode(self, key: str) -> SimpleNamespace:
             return SimpleNamespace(Value=chunks[key])
 
     graph.queue(lambda: node.publish(Result(), SimpleNamespace(Convert=lambda r: r)), node)

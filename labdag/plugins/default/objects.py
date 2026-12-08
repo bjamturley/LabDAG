@@ -1,8 +1,12 @@
 """Nodes that collect values and group them."""
 
-import datetime
+from __future__ import annotations
+
+import datetime as dt
 import pathlib
 import sqlite3
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -24,19 +28,24 @@ from labdag.tables import (
 
 from .functions.arrays import sequence
 
+if TYPE_CHECKING:
+    from labdag.preview import RecordView
+    from labdag.ui.chart import Chart
+    from labdag.ui.table_view import TableView
+
 # Classes of cells that keep their value, so a log of them keeps its earlier rows intact.
-IMMUTABLE = (np.integer, np.floating, np.bool_, datetime.date, datetime.time, Point)
+IMMUTABLE = (np.integer, np.floating, np.bool_, dt.date, dt.time, Point)
 
 
 class CollectionInput(ld.In):
-    def check(self, value):
+    def check(self, value: object):
         if value is None or isinstance(value, np.ndarray):
             return
         if self.type != ld.List or not isinstance(value, list):
             raise ValueError(f"{self.name} expects {self.type.name} values.")
 
 
-def newest(collection, size):
+def newest(collection: list | np.ndarray, size: int | None):
     if size is None or collection is None:
         return collection
     values = sequence(collection)
@@ -46,7 +55,7 @@ def newest(collection, size):
     return kept.copy() if isinstance(kept, np.ndarray) else kept
 
 
-def collector(kind_id, kind, item_type, empty, add):
+def collector(kind_id: str, kind: ld.DataType, item_type: ld.DataType, empty: list | np.ndarray, add: Callable):
     """Builds a collection from individual arrivals or accepts a whole collection."""
 
     class Collector(ld.ObjectNode):
@@ -62,10 +71,10 @@ def collector(kind_id, kind, item_type, empty, add):
             self.items = empty.copy()
             self.last_size = None
 
-        def hidden_ports(self):
+        def hidden_ports(self) -> set[str]:
             return {"append", "clear"} if self.uses_value else set()
 
-        def update(self, ports):
+        def update(self, ports: set[str]) -> None:
             supplied = self.uses_value
             size = self.size
             changed = (
@@ -113,26 +122,26 @@ class Record(ld.Node):
     value = ld.In(ld.Record, drop_files=(".json",))
     out = ld.Out(ld.Record, like="value")
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         if self.value is not None and not isinstance(self.value, dict):
             raise ValueError("Record.value expects a dictionary.")
         if self.value is not None or self.sent:
             self.out = self.value
 
     def figure(self):
-        from labdag.widgets import RecordView
+        from labdag.widgets import RecordView  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
         return RecordView()
 
-    def draw(self, figure):
+    def draw(self, figure: RecordView):
         figure.display(self.out)
 
 
 class TableInput(ld.In):
-    def read_file(self, node, path):
+    def read_file(self, node: ld.Node, path: str):
         return node.read_path(path)
 
-    def receive(self, value):
+    def receive(self, value: object):
         if isinstance(value, list):
             return tables.Table.from_records(value)
         if value is not None and not isinstance(value, (tables.Table, str)):
@@ -160,7 +169,7 @@ class Table(TablePreview, ld.ObjectNode):
     columns = ld.Stack(value=ld.In(ld.Any), label=ld.In(ld.Text, beside="value"))
     out = ld.Out(TableType, like="value")
 
-    def __init__(self, graph):
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.history = {}
         self.log_id = object()
@@ -172,13 +181,13 @@ class Table(TablePreview, ld.ObjectNode):
     def uses_value(self):
         return super().uses_value or "value" in self.files
 
-    def read_path(self, path):
+    def read_path(self, path: str):
         table = read_table_file(path, read_sqlite=self.read_sqlite)
         if pathlib.Path(path).suffix.lower() not in SQLITE_SUFFIXES:
             self.set_choices("table", ("",), None)
         return table
 
-    def read_sqlite(self, db, names):
+    def read_sqlite(self, db: sqlite3.Connection, names: Sequence[str]):
         selected = self.table if self.table in names else names[0]
         self.set_choices("table", names, selected)
         try:
@@ -187,7 +196,7 @@ class Table(TablePreview, ld.ObjectNode):
             self.report(f"Cannot read SQLite table or view {selected!r}: {error}")
             return None
 
-    def hidden_ports(self):
+    def hidden_ports(self) -> set[str]:
         path = self.value if self.is_value_wired else self.files.get("value", self.value)
         hidden = {"clear", "columns"} if self.uses_value else set()
         if not isinstance(path, str) or not path:
@@ -196,7 +205,7 @@ class Table(TablePreview, ld.ObjectNode):
             hidden.add("table")
         return hidden
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if isinstance(self.value, str):
             if ports & {"value", "reload", "table"} or "out" not in self.sent:
                 self.out = self.read_path(self.value) if self.value else None
@@ -215,9 +224,7 @@ class Table(TablePreview, ld.ObjectNode):
         append = any(entry.has_changed(ports, "value") for entry in self.columns)
         history, columns = {}, {}
         entries = self.columns
-        labels = [
-            entry.label or self.graph.resolve(self, entry.port("value")).name for entry in entries
-        ]
+        labels = [entry.label or self.graph.resolve(self, entry.port("value")).name for entry in entries]
         for entry, name in zip(entries, distinct_names(labels), strict=True):
             log = self.history.get(entry.key) or LogColumn(self.row_count)
             if append:
@@ -242,7 +249,7 @@ class Table(TablePreview, ld.ObjectNode):
             log_position=(self.log_id, self.cleared_rows),
         )
 
-    def draw(self, figure):
+    def draw(self, figure: TableView):
         super().draw(figure)
         if not self.uses_value:
             figure.scrollToBottom()
@@ -259,7 +266,7 @@ class Signal(ld.Node):
     sample_rate = ld.In(ld.Number, SAMPLE_RATE)
     out = ld.Out(SignalType, like="value")
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if isinstance(self.value, signals.Signal):
             if "value" in ports or not self.sent:
                 self.out = self.value
@@ -269,12 +276,12 @@ class Signal(ld.Node):
             self.out = None
 
     def figure(self):
-        from labdag.widgets import Chart
+        from labdag.widgets import Chart  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
         return Chart(has_bars=False, has_dots=False)
 
-    def draw(self, figure):
-        from labdag.widgets import plot_waveform
+    def draw(self, figure: Chart):
+        from labdag.widgets import plot_waveform  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
         plot_waveform(figure, self.out)
 
@@ -286,7 +293,7 @@ class Bundle(ld.Node):
     trigger = ld.In(ld.Trigger, place="header")
     items = ld.Stack(value=ld.In(ld.Any), out=ld.Out(ld.Any, like="value"))
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "trigger" in ports:
             for item in self.items:
                 item.out = item.value

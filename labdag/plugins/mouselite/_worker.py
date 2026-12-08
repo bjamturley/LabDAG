@@ -1,9 +1,13 @@
 """MouseLite inference in a dedicated Python process."""
 
+from __future__ import annotations
+
 import logging
 import os
 import pickle
 import sys
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 import numpy as np
 import shapely
@@ -11,19 +15,25 @@ import shapely
 from labdag.geometry import Box, Point, Shape
 from labdag.media.images import Image, pixels
 
+if TYPE_CHECKING:
+    from supervision import Detections
 
-def load_pipeline(frame, model, status):
+    from labdag.plugins.mouselite import Frame
+    from mouselite.pipeline import Pipeline
+
+
+def load_pipeline(frame: Frame, model: object, status: Callable) -> Pipeline:
     try:
-        from mouselite import models
+        from mouselite import models  # noqa: PLC0415 - Load optional model libraries in the tracker process.
     except ModuleNotFoundError as error:
         if error.name != "mouselite":
             raise
         raise RuntimeError("Install MouseLite with 'uv sync --extra mouselite'.") from error
 
-    from huggingface_hub import hf_hub_download
+    from huggingface_hub import hf_hub_download  # noqa: PLC0415 - Load optional model libraries in the tracker process.
 
-    from mouselite.pipeline import Pipeline
-    from mouselite.tracker import get_tracker
+    from mouselite.pipeline import Pipeline  # noqa: PLC0415 - Load optional model libraries in the tracker process.
+    from mouselite.tracker import get_tracker  # noqa: PLC0415 - Load optional model libraries in the tracker process.
 
     if model is None:
         kind, size, custom_weights = frame.model
@@ -37,7 +47,7 @@ def load_pipeline(frame, model, status):
     return Pipeline(model, get_tracker(frame.tracker), every=1)
 
 
-def track_records(detections):
+def track_records(detections: Detections) -> list[dict[str, object]]:
     records = []
     for i, corners in enumerate(detections.xyxy):
         x1, y1, x2, y2 = map(float, corners)
@@ -66,7 +76,7 @@ class Tracker:
     def __init__(self):
         self.pipeline = self.model = self.tracker = self.session = None
 
-    def track(self, frame, status):
+    def track(self, frame: Frame, status: Callable) -> tuple[Image, list[dict[str, object]]]:
         if self.pipeline is None or (frame.model, frame.tracker) != (self.model, self.tracker):
             model = self.pipeline.model if self.pipeline and self.model == frame.model else None
             self.pipeline = None
@@ -83,26 +93,26 @@ class Tracker:
         return Image.from_array(annotated, is_bgr=True), track_records(detections)
 
 
-def main():
+def main() -> None:
     # Reserve the result pipe for frames. Model libraries can write diagnostics to stdout.
     with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as results:
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
 
-        def send(message):
+        def send(message: str) -> None:
             pickle.dump(message, results, protocol=pickle.HIGHEST_PROTOCOL)
             results.flush()
 
         tracker = Tracker()
         while True:
             try:
-                frame = pickle.load(sys.stdin.buffer)
+                frame = pickle.load(sys.stdin.buffer)  # noqa: S301 - Read the record from the private worker pipe.
             except EOFError:
                 return
             # The worker answers a frame with its statuses as text, then its result or its error.
             try:
                 result = tracker.track(frame, send)
             except Exception as error:
-                logging.exception("MouseLite inference failed")
+                logging.getLogger(__name__).exception("MouseLite inference failed")
                 result = RuntimeError(str(error) or type(error).__name__)
             send(result)
 

@@ -6,10 +6,12 @@ import numpy as np
 import scipy
 
 import labdag as ld
+from labdag.plugins.default._stats import HypothesisTest, SampleStatistic, matched, numbers, sample
 from labdag.tables import Table
 
-from .._stats import HypothesisTest, SampleStatistic, matched, numbers, sample
 from .arrays import COLLECTION, SEQUENCE
+
+CONTINGENCY_DIMENSIONS = 2
 
 
 def alternative():
@@ -23,7 +25,7 @@ class Percentile(SampleStatistic):
     ABBREVIATION = "%ile"
     percentile = ld.In(ld.Number, 50, low=0, high=100, has_slider=True)
 
-    def calculate(self, data):
+    def calculate(self, data: np.ndarray):
         return np.percentile(data.astype(float, copy=False), self.percentile)
 
 
@@ -33,7 +35,7 @@ class PercentileRank(SampleStatistic):
     KIND = "labdag.percentile_rank"
     score = ld.In(ld.Number)
 
-    def calculate(self, data):
+    def calculate(self, data: np.ndarray):
         if not isfinite(self.score):
             raise ValueError("Score must be finite.")
         return scipy.stats.percentileofscore(data, self.score, kind="rank")
@@ -46,8 +48,8 @@ class StandardDeviation(SampleStatistic):
     ABBREVIATION = "SD"
     mode = ld.In(ld.Text, "Sample", choices=("Sample", "Population"))
 
-    def calculate(self, data):
-        if self.mode == "Sample" and data.size < 2:
+    def calculate(self, data: np.ndarray):
+        if self.mode == "Sample" and data.size <= 1:
             raise ValueError("Sample SD needs at least two observations.")
         return np.std(data, ddof=int(self.mode == "Sample"), dtype=np.float64)
 
@@ -89,9 +91,7 @@ class OneSampleTTest(HypothesisTest):
     def calculate(self):
         if not isfinite(self.mean):
             raise ValueError("The reference mean must be finite.")
-        return scipy.stats.ttest_1samp(
-            sample(self.array, 2), self.mean, alternative=self.alternative
-        )
+        return scipy.stats.ttest_1samp(sample(self.array, 2), self.mean, alternative=self.alternative)
 
 
 class IndependentTTest(HypothesisTest):
@@ -123,9 +123,7 @@ class PairedTTest(HypothesisTest):
     alternative = alternative()
 
     def calculate(self):
-        first_sample, second_sample = matched(
-            sample(self.first_sample, 2), sample(self.second_sample, 2)
-        )
+        first_sample, second_sample = matched(sample(self.first_sample, 2), sample(self.second_sample, 2))
         return scipy.stats.ttest_rel(
             first_sample.astype(float, copy=False), second_sample, alternative=self.alternative
         )
@@ -175,9 +173,7 @@ class KolmogorovSmirnov(HypothesisTest):
     alternative = alternative()
 
     def calculate(self):
-        return scipy.stats.ks_2samp(
-            sample(self.first_sample), sample(self.second_sample), alternative=self.alternative
-        )
+        return scipy.stats.ks_2samp(sample(self.first_sample), sample(self.second_sample), alternative=self.alternative)
 
 
 class OneWayANOVA(HypothesisTest):
@@ -242,18 +238,18 @@ class Levene(HypothesisTest):
         return scipy.stats.levene(*groups, center=self.center.lower())
 
 
-def counts(value):
+def counts(value: object):
     data = numbers(value)
     if np.any(data < 0) or (data.dtype.kind == "f" and np.any(data != np.floor(data))):
         raise ValueError("Observed counts must be nonnegative whole numbers.")
     return data
 
 
-def contingency(value):
+def contingency(value: object):
     if isinstance(value, Table):
         value = np.asarray(list(value.columns.values())).T
     data = counts(value)
-    if data.ndim != 2 or min(data.shape) < 2:
+    if data.ndim != CONTINGENCY_DIMENSIONS or min(data.shape) <= 1:
         raise ValueError("Use a count table with at least two rows and two columns.")
     if not data.any(axis=0).all() or not data.any(axis=1).all():
         raise ValueError("Each row and column needs a positive total.")
@@ -266,12 +262,10 @@ class ChiSquareIndependence(HypothesisTest):
     KIND = "labdag.chi_square_independence"
     TITLE = "Chi-Square Independence"
     observed = ld.In(SEQUENCE)
-    yates_correction = ld.In(ld.Bool, False)
+    yates_correction = ld.In(ld.Bool, default=False)
 
     def calculate(self):
-        return scipy.stats.chi2_contingency(
-            contingency(self.observed), correction=self.yates_correction
-        )
+        return scipy.stats.chi2_contingency(contingency(self.observed), correction=self.yates_correction)
 
 
 class ChiSquareGoodnessOfFit(HypothesisTest):
@@ -294,7 +288,7 @@ class ChiSquareGoodnessOfFit(HypothesisTest):
 
     def calculate(self):
         observed = counts(self.observed)
-        if observed.ndim != 1 or observed.size < 2 or not observed.any():
+        if observed.ndim != 1 or observed.size <= 1 or not observed.any():
             raise ValueError("Use counts for at least two categories with a positive total.")
         expected = None
         if self.expected is not None:

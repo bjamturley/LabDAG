@@ -1,5 +1,7 @@
 """Shared inputs and outputs for statistical nodes."""
 
+from __future__ import annotations
+
 from math import isfinite, isnan
 
 import numpy as np
@@ -7,14 +9,14 @@ import numpy as np
 import labdag as ld
 
 
-def numbers(value):
+def numbers(value: object) -> np.ndarray:
     data = np.asarray(value)
     if data.dtype.kind not in "biuf" or not np.isfinite(data).all():
         raise ValueError("Use finite, real numbers for every observation.")
     return data
 
 
-def sample(value, minimum=1, *, flatten=False):
+def sample(value: object, minimum: int = 1, *, flatten: bool = False) -> np.ndarray:
     data = numbers(value)
     if flatten:
         data = data.ravel()
@@ -26,7 +28,7 @@ def sample(value, minimum=1, *, flatten=False):
     return data
 
 
-def matched(*samples):
+def matched(*samples: np.ndarray) -> tuple[np.ndarray, ...]:
     if len({len(data) for data in samples}) != 1:
         raise ValueError("Paired samples must have the same length.")
     return samples
@@ -38,7 +40,7 @@ class SampleStatistic(ld.Node):
     array = ld.In(ld.Array | ld.List)
     out = ld.Out(ld.Number)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]) -> None:
         result = None
         try:
             if all(value is not None for value in self.values.values()):
@@ -54,13 +56,10 @@ class HypothesisTest(ld.Node):
     p_value = ld.Out(ld.Number)
     optional_inputs = ()
 
-    def update(self, ports):
+    def update(self, _ports: set[str]) -> None:
         statistic = p_value = None
         try:
-            if all(
-                value is not None or name in self.optional_inputs
-                for name, value in self.values.items()
-            ):
+            if all(value is not None or name in self.optional_inputs for name, value in self.values.items()):
                 result = self.calculate()
                 if isnan(result.statistic) or not isfinite(result.pvalue):
                     raise ValueError("These observations give an undefined test result.")

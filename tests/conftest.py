@@ -1,15 +1,17 @@
 import gc
+import pathlib
 import sys
 
 import pytest
 from PyQt6.QtCore import QSettings
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
+from labdag import types, ui
 from labdag.ui import chips
 
 
 @pytest.fixture(autouse=True)
-def chip_folder(monkeypatch, tmp_path):
+def chip_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
     folder = tmp_path / "chips"
     folder.mkdir()
     monkeypatch.setattr(chips, "CHIPS", folder)
@@ -21,7 +23,7 @@ def app():
 
 
 @pytest.fixture(scope="session", autouse=True)
-def settings(tmp_path_factory):
+def settings(tmp_path_factory: pytest.TempPathFactory):
     """Keeps the editor's settings in a folder of the test run."""
     QSettings.setDefaultFormat(QSettings.Format.IniFormat)
     folder = str(tmp_path_factory.mktemp("settings"))
@@ -38,7 +40,7 @@ def collection():
 
 
 @pytest.fixture(autouse=True)
-def collect(collection):
+def collect():
     """Frees what a test leaves unreachable. The next collection skips what it keeps alive."""
     yield
     gc.collect()
@@ -46,25 +48,24 @@ def collect(collection):
 
 
 @pytest.fixture(autouse=True)
-def discard_canvas(monkeypatch):
+def discard_canvas(monkeypatch: pytest.MonkeyPatch):
     """Answers each question of a test window with Discard, unless the test gives its own."""
     answer = QMessageBox.StandardButton.Discard
-    monkeypatch.setattr(QMessageBox, "question", lambda *args, **options: answer)
+    monkeypatch.setattr(QMessageBox, "question", lambda *_args, **_options: answer)
 
 
 @pytest.fixture(autouse=True)
-def slot_errors(monkeypatch):
+def slot_errors(monkeypatch: pytest.MonkeyPatch):
     """Fails a test for an error that reaches Qt from a slot. Qt ends the process otherwise."""
     errors = []
-    monkeypatch.setattr(sys, "excepthook", lambda kind, error, trace: errors.append(error))
+    monkeypatch.setattr(sys, "excepthook", lambda _kind, error, _trace: errors.append(error))
     yield
     if errors:
         raise errors[0]
 
 
 @pytest.fixture
-def isolated_types(monkeypatch):
-    from labdag import types, ui
+def isolated_types(monkeypatch: pytest.MonkeyPatch):
 
     for module, names in (
         (types, ("_types", "_casts", "_converters", "_python_types")),

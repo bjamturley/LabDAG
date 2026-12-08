@@ -1,5 +1,6 @@
 """Starts the LabDAG editor."""
 
+import ctypes
 import gc
 import logging
 import sys
@@ -19,9 +20,7 @@ COLLECT = 2000
 def main():
     logging.basicConfig(level=logging.INFO)
     if sys.platform == "win32":
-        from ctypes import windll
-
-        windll.shell32.SetCurrentProcessExplicitAppUserModelID("LabDAG.Editor")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LabDAG.Editor")
     app = QApplication(sys.argv)
     app.setOrganizationName("LabDAG")
     app.setApplicationName("LabDAG")
@@ -36,7 +35,7 @@ def main():
     gc.freeze()
     collector = QTimer(app, interval=COLLECT, timeout=gc.collect)
     collector.start()
-    app.aboutToQuit.connect(lambda: window.scene.graph.pause())
+    app.aboutToQuit.connect(lambda: window.scene.graph.pause())  # noqa: PLW0108 - Resolve the current graph at shutdown.
     window.resize(1200, 800)
     window.showMaximized()
     for path in app.arguments()[1:2]:

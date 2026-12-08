@@ -1,5 +1,7 @@
 """Functions on points and shapes."""
 
+from __future__ import annotations
+
 from math import isfinite
 
 import labdag as ld
@@ -24,7 +26,7 @@ class Distance(ld.Node):
     b = GeometryInput(POINT)
     out = ld.Out(ld.Number)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         if self.a is None or self.b is None:
             self.out = None
         elif self.a.wire_type != self.b.wire_type:
@@ -34,7 +36,7 @@ class Distance(ld.Node):
 
 
 class CenterOutput(ld.Out):
-    def carried_type(self, source, value):
+    def carried_type(self, source: ld.DataType, _value: object):
         if source == ld.Any:
             return ld.Any
         return Point3DType if source == Point3DType or MeshType.can_accept(source) else PointType
@@ -51,7 +53,7 @@ class Center(ld.Node):
     shape = ld.In(ShapeType | MeshType | CubeType | SphereType | Point3DType)
     out = CenterOutput(ld.Any, like="shape", should_show_value=True)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         self.out = self.shape.center() if self.shape is not None else None
 
 
@@ -63,7 +65,7 @@ class Contains(ld.Node):
     inner = ld.In(ShapeType)
     out = ld.Out(ld.Bool)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         self.out = contains(self.outer, self.inner)
 
 
@@ -75,7 +77,7 @@ class Intersects(ld.Node):
     b = ld.In(ShapeType)
     out = ld.Out(ld.Bool)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         self.out = intersects(self.a, self.b)
 
 
@@ -87,18 +89,18 @@ class Project(ld.Node):
     plane = ld.In(ld.Text, "XY", choices=("XY", "XZ", "YZ"))
     out = ld.Out(ShapeType)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         self.out = self.mesh.project(self.plane) if self.mesh is not None else None
 
 
-def boundary_offset(kind_id, name, sign):
+def boundary_offset(kind_id: str, name: str, sign: float):
     class Offset(ld.Node):
         KIND = kind_id
         shape = ld.In(ShapeType)
         distance = ld.In(ld.Number, 1)
         out = ld.Out(ShapeType, like="shape", should_show_value=True)
 
-        def update(self, ports):
+        def update(self, _ports: set[str]) -> None:
             if self.distance is None:
                 self.out = None
                 return

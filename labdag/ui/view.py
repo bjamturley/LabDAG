@@ -1,14 +1,20 @@
 """The view of the canvas, with its search, its message box, and its chip shelf."""
 
+from __future__ import annotations
+
 import ctypes
 import logging
 import sys
+from collections.abc import Iterable, Iterator
 from functools import partial
 from html import escape
 
 from PyQt6.QtCore import (
     QEvent,
     QLineF,
+    QModelIndex,
+    QPoint,
+    QPointF,
     QRectF,
     QSize,
     Qt,
@@ -18,14 +24,20 @@ from PyQt6.QtCore import (
     pyqtSignal,
 )
 from PyQt6.QtGui import (
+    QAction,
     QColor,
     QCursor,
+    QFocusEvent,
     QFont,
     QFontInfo,
     QFontMetrics,
+    QHideEvent,
     QIcon,
+    QKeyEvent,
     QKeySequence,
+    QMouseEvent,
     QPainter,
+    QPaintEvent,
     QPen,
     QPixmap,
     QRegion,
@@ -58,10 +70,13 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from labdag.ui.chips import configurations
-from labdag.ui.items import Note
+import labdag as ld
+from labdag.ui.canvas_style import LIGHTNESS_MIDPOINT
+from labdag.ui.chips import Chip, configurations
+from labdag.ui.items import Note, Port
 from labdag.ui.scene import Scene, partner
 from labdag.ui.widgets import BUTTON, FAILED, ICONS, beside, icon, icon_button
+from labdag.ui.wires import Wire
 
 log = logging.getLogger(__name__)
 
@@ -94,10 +109,7 @@ class Message(QFrame):
 
     def __init__(self):
         super().__init__()
-        self.setStyleSheet(
-            "Message { background: palette(base); border-radius: 6px; "
-            f"border: 1px solid {FAILED}; }}"
-        )
+        self.setStyleSheet(f"Message {{ background: palette(base); border-radius: 6px; border: 1px solid {FAILED}; }}")
         self.text = QLabel()
         # The time and the text of each message, the latest last.
         self.history = []
@@ -119,7 +131,7 @@ class Message(QFrame):
         layout.addWidget(dismiss)
         self.hide()
 
-    def post(self, text):
+    def post(self, text: str):
         time = QTime.currentTime().toString("HH:mm:ss")
         self.history = [*self.history[1 - HISTORY :], (time, text)]
         self.text.setText(text)
@@ -142,9 +154,7 @@ class ChipPill(QLineEdit):
         self.setAccessibleName("Current chip")
         self.setToolTip("Click to return to the top level. Double-click to edit the title.")
         self.setFixedHeight(28)
-        self.breadcrumb = QLabel(
-            self, textFormat=Qt.TextFormat.RichText, alignment=Qt.AlignmentFlag.AlignCenter
-        )
+        self.breadcrumb = QLabel(self, textFormat=Qt.TextFormat.RichText, alignment=Qt.AlignmentFlag.AlignCenter)
         self.breadcrumb.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.path = []
         self.selectionChanged.connect(self.show_breadcrumb)
@@ -152,13 +162,13 @@ class ChipPill(QLineEdit):
         self.click_timer.timeout.connect(self.leave)
         self.returnPressed.connect(self.finish)
 
-    def display(self, path, color):
+    def display(self, path: list, color: QColor):
         self.click_timer.stop()
         self.path = path
         self.setReadOnly(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setText(" / ".join(path))
-        ink = "white" if color.lightness() < 128 else "black"
+        ink = "white" if color.lightness() < LIGHTNESS_MIDPOINT else "black"
         self.setStyleSheet(
             f"QLineEdit, QLabel {{ font-weight: bold; color: {ink}; background: {color.name()}; }}"
             "QLineEdit { border: 1px solid transparent; border-radius: 14px; padding: 0 12px; }"
@@ -174,18 +184,16 @@ class ChipPill(QLineEdit):
         self.setVisible(bool(path))
 
     def show_breadcrumb(self):
-        self.breadcrumb.setVisible(
-            self.isReadOnly() and len(self.path) > 1 and not self.hasSelectedText()
-        )
+        self.breadcrumb.setVisible(self.isReadOnly() and len(self.path) > 1 and not self.hasSelectedText())
 
-    def mouseReleaseEvent(self, event):
+    def mouseReleaseEvent(self, event: QMouseEvent):
         if self.isReadOnly() and event.button() == Qt.MouseButton.LeftButton:
             if self.rect().contains(event.position().toPoint()):
                 self.click_timer.start(QApplication.doubleClickInterval())
         else:
             super().mouseReleaseEvent(event)
 
-    def mouseDoubleClickEvent(self, event):
+    def mouseDoubleClickEvent(self, event: QMouseEvent):
         if self.isReadOnly() and event.button() == Qt.MouseButton.LeftButton:
             self.click_timer.stop()
             self.setReadOnly(False)
@@ -202,12 +210,12 @@ class ChipPill(QLineEdit):
         if not self.isReadOnly():
             self.renamed.emit(self.text().strip())
 
-    def focusOutEvent(self, event):
+    def focusOutEvent(self, event: QFocusEvent):
         if event.reason() != Qt.FocusReason.PopupFocusReason:
             self.finish()
         super().focusOutEvent(event)
 
-    def keyPressEvent(self, event):
+    def keyPressEvent(self, event: QKeyEvent):
         if event.key() == Qt.Key.Key_Escape and not self.isReadOnly():
             self.renamed.emit(self.path[-1])
         elif self.isReadOnly() and event.key() in (Qt.Key.Key_Escape, Qt.Key.Key_Return):
@@ -219,19 +227,19 @@ class ChipPill(QLineEdit):
 class NodeResult(QStyledItemDelegate):
     """Draws the component name above its menu path."""
 
-    def __init__(self, parent):
+    def __init__(self, parent: QWidget):
         super().__init__(parent)
         self.name_font = QFont(parent.font())
         self.name_font.setPointSizeF(QFontInfo(self.name_font).pointSizeF() + 3)
         self.name_font.setBold(True)
         self.name_metrics = QFontMetrics(self.name_font, parent)
 
-    def sizeHint(self, option, index):
+    def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex):
         if not index.data(Qt.ItemDataRole.AccessibleDescriptionRole):
             return super().sizeHint(option, index)
         return QSize(0, 14 + self.name_metrics.height() + 2 + option.fontMetrics.height())
 
-    def paint(self, painter, option, index):
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex):
         path = index.data(Qt.ItemDataRole.AccessibleDescriptionRole)
         if not path:
             super().paint(painter, option, index)
@@ -240,9 +248,7 @@ class NodeResult(QStyledItemDelegate):
         self.initStyleOption(style, index)
         name = style.text
         style.text = ""
-        style.widget.style().drawControl(
-            QStyle.ControlElement.CE_ItemViewItem, style, painter, style.widget
-        )
+        style.widget.style().drawControl(QStyle.ControlElement.CE_ItemViewItem, style, painter, style.widget)
 
         selected = style.state & QStyle.StateFlag.State_Selected
         ink = style.palette.highlightedText() if selected else style.palette.text()
@@ -274,14 +280,12 @@ class NodeSearch(QWidget):
     wire, adds the chosen one at that place, and links it.
     """
 
-    def __init__(self, view, menus):
+    def __init__(self, view: View, menus: Iterable[QMenu]):
         flags = Qt.WindowType
-        super().__init__(
-            view, flags.Popup | flags.FramelessWindowHint | flags.NoDropShadowWindowHint
-        )
+        super().__init__(view, flags.Popup | flags.FramelessWindowHint | flags.NoDropShadowWindowHint)
         self.view = view
 
-        def entries(menu, path=()):
+        def entries(menu: QMenu, path: tuple = ()) -> Iterator[tuple[str, str, QAction]]:
             for action in menu.actions():
                 if submenu := action.menu():
                     yield from entries(submenu, (*path, action.text()))
@@ -321,7 +325,7 @@ class NodeSearch(QWidget):
         self.query.returnPressed.connect(lambda: self.choose(self.results.currentItem()))
         self.results.itemClicked.connect(self.choose)
 
-    def open(self, wire=None):
+    def open(self, wire: Wire | None = None):
         """Opens the search. Given the port and the place of a wire that the user let go, it
         lists the nodes that take the wire.
         """
@@ -334,7 +338,7 @@ class NodeSearch(QWidget):
         self.show()
         self.query.setFocus()
 
-    def candidates(self, query):
+    def candidates(self, query: str):
         """Lists the name, the path, and the action of each entry that matches a query."""
         scene = self.view.scene()
         if self.wire:
@@ -355,7 +359,7 @@ class NodeSearch(QWidget):
             if query in scene.title(element).casefold():
                 yield scene.title(element), "On the canvas", partial(self.view.reveal, element)
 
-    def match(self, text):
+    def match(self, text: str):
         self.results.clear()
         query = text.strip().casefold()
         listed = bool(query or self.wire)
@@ -375,9 +379,7 @@ class NodeSearch(QWidget):
                 row.setFlags(Qt.ItemFlag.ItemIsEnabled)
             row_height = self.results.sizeHintForRow(0)
             space = self.view.viewport().height() // 2 - self.query.height() // 2 - 12
-            self.results.setFixedHeight(
-                min(row_height * min(6, self.results.count()), max(row_height, space))
-            )
+            self.results.setFixedHeight(min(row_height * min(6, self.results.count()), max(row_height, space)))
         self.results.setVisible(listed)
         self.fit_panel()
 
@@ -385,7 +387,7 @@ class NodeSearch(QWidget):
         self.panel.layout().activate()
         self.layout().activate()
 
-    def keyPressEvent(self, event):
+    def keyPressEvent(self, event: QKeyEvent):
         if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down) and self.results.currentItem():
             step = 1 if event.key() == Qt.Key.Key_Down else -1
             row = max(0, min(self.results.count() - 1, self.results.currentRow() + step))
@@ -393,14 +395,14 @@ class NodeSearch(QWidget):
         else:
             super().keyPressEvent(event)
 
-    def choose(self, row):
+    def choose(self, row: int):
         if row is None or (action := row.data(Qt.ItemDataRole.UserRole)) is None:
             return
         self.hide()
         self.view.setFocus()
         action()
 
-    def hideEvent(self, event):
+    def hideEvent(self, event: QHideEvent):
         """Releases the canvas that the results and the wire refer to."""
         super().hideEvent(event)
         self.results.clear()
@@ -433,7 +435,7 @@ class View(QGraphicsView):
     Press N to add a note at the pointer, or click the note button and then the canvas.
     """
 
-    def __init__(self, scene):
+    def __init__(self, scene: Scene):
         super().__init__()
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setCacheMode(QGraphicsView.CacheModeFlag.CacheBackground)
@@ -446,9 +448,7 @@ class View(QGraphicsView):
         mesh.fill(Qt.GlobalColor.transparent)
         painter = QPainter(mesh)
         painter.setPen(QColor("#404040"))
-        painter.drawLines(
-            [QLineF(*line) for at in (2, 8, 14) for line in ((at, 0, at, 16), (0, at, 16, at))]
-        )
+        painter.drawLines([QLineF(*line) for at in (2, 8, 14) for line in ((at, 0, at, 16), (0, at, 16, at))])
         painter.end()
         self.snap = QToolButton(icon=QIcon(mesh), checkable=True, toolTip="Snap to grid")
         self.snap.setChecked(scene.snap)
@@ -527,7 +527,7 @@ class View(QGraphicsView):
         corner.addLayout(tools, 0, 0, bottom | Qt.AlignmentFlag.AlignRight)
         self.display(scene)
 
-    def display(self, scene):
+    def display(self, scene: Scene):
         """Shows a scene, and follows its messages, its selection, and its level."""
         self.cancel_stroke()
         self.setScene(scene)
@@ -541,12 +541,12 @@ class View(QGraphicsView):
         self.refresh_chip_shelf(self.chips.isChecked())
         self.arrive()
 
-    def seek(self, port, place):
+    def seek(self, port: Port, place: QPointF):
         """Opens the search for a node that takes a wire."""
         if self.search is not None:
             self.search.open((port, place))
 
-    def reveal(self, element):
+    def reveal(self, element: ld.Node | Chip):
         """Shows a node or a chip: enters the chip that holds it, selects it, and centers it."""
         scene = self.scene()
         if scene.chips.get(element) is not scene.level:
@@ -555,7 +555,7 @@ class View(QGraphicsView):
         scene.node_items[element].setSelected(True)
         self.centerOn(scene.node_items[element])
 
-    def refresh_chip_shelf(self, on):
+    def refresh_chip_shelf(self, on: bool):  # noqa: FBT001 - Qt emits the toggle state by position.
         """Opens or closes the list of the chip configurations, and renews its rows."""
         self.chips.setIcon(icon("chevron-down" if on else "chevron-right"))
         self.shelf.setVisible(on)
@@ -582,9 +582,7 @@ class View(QGraphicsView):
             add.setIconSize(QSize(14, 14))
             add.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             add.clicked.connect(
-                lambda _, name=name: self.scene().insert_chip(
-                    name, self.mapToScene(self.viewport().rect().center())
-                )
+                lambda _, name=name: self.scene().insert_chip(name, self.mapToScene(self.viewport().rect().center()))
             )
             row = beside(add)
             layout = row.layout()
@@ -607,46 +605,42 @@ class View(QGraphicsView):
             rows.addWidget(QLabel("No chips"))
         self.shelf_header.setMinimumWidth(max(170, self.shelf.sizeHint().width()))
 
-    def rename_current_chip(self, title):
+    def rename_current_chip(self, title: str):
         scene = self.scene()
         if title != scene.title(scene.level):
             scene.rename(scene.level, title)
         self.arrive()
 
-    def rename_chip(self, name):
+    def rename_chip(self, name: str):
         scene = self.scene()
         current = scene.chip_title(name)
         title, ok = QInputDialog.getText(self, "Rename Chip", "Name:", text=current)
         title = title.strip()
         if not ok or not title or title == current:
             return
-        if any(
-            scene.chip_title(key).casefold() == title.casefold()
-            for key in configurations()
-            if key != name
-        ):
+        if any(scene.chip_title(key).casefold() == title.casefold() for key in configurations() if key != name):
             scene.failed.emit(f"A chip named {title} already exists.")
             return
         scene.style_chip(name, title=title)
-        self.refresh_chip_shelf(True)
+        self.refresh_chip_shelf(on=True)
         self.arrive()
 
-    def color_chip(self, name):
+    def color_chip(self, name: str):
         scene = self.scene()
         start = scene.chip_styles.get(name, {}).get("color", "#d0d0d0")
         color = QColorDialog.getColor(QColor(start), self, "Chip Color")
         if color.isValid():
             scene.style_chip(name, color=color.name())
-            self.refresh_chip_shelf(True)
+            self.refresh_chip_shelf(on=True)
             self.arrive()
 
-    def discard(self, name):
+    def discard(self, name: str):
         """Deletes the configuration of a name, once the user agrees."""
         title = self.scene().chip_title(name)
         answer = QMessageBox.question(self, "Delete Chip", f"Delete the chip {title} for good?")
         if answer == QMessageBox.StandardButton.Yes:
             self.scene().delete_chip(name)
-            self.refresh_chip_shelf(True)
+            self.refresh_chip_shelf(on=True)
 
     def offer(self):
         """Shows the buttons that fit the selection and the level."""
@@ -671,9 +665,7 @@ class View(QGraphicsView):
         )
         if scene.level is not self.level:
             left = [
-                chip
-                for chip in [self.level, *scene.path(self.level)]
-                if chip and scene.chips.get(chip) is scene.level
+                chip for chip in [self.level, *scene.path(self.level)] if chip and scene.chips.get(chip) is scene.level
             ]
             frame = QRectF()
             for element, item in scene.node_items.items():
@@ -683,7 +675,7 @@ class View(QGraphicsView):
         self.level = scene.level
         self.offer()
 
-    def save_chip(self, chip):
+    def save_chip(self, chip: Chip):
         """Saves the open chip in place or asks for a name for a chip configuration."""
         scene = self.scene()
         self.pill.finish()
@@ -696,9 +688,7 @@ class View(QGraphicsView):
         if not named or not name:
             return
         files = configurations()
-        key = next(
-            (key for key in files if scene.chip_title(key).casefold() == name.casefold()), None
-        )
+        key = next((key for key in files if scene.chip_title(key).casefold() == name.casefold()), None)
         if key is not None and key != chip.name:
             answer = QMessageBox.question(self, "Save Chip", f"Replace the chip {name}?")
             if answer != QMessageBox.StandardButton.Yes:
@@ -714,7 +704,7 @@ class View(QGraphicsView):
         self.refresh_chip_shelf(self.chips.isChecked())
         self.arrive()
 
-    def click_tie(self, checked):
+    def click_tie(self, checked: bool):  # noqa: FBT001 - Qt emits the toggle state by position.
         self.tie_clicked = checked
         self.note_button.setChecked(False)
         self.setFocus(Qt.FocusReason.MouseFocusReason)
@@ -725,12 +715,12 @@ class View(QGraphicsView):
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         self.sync_tools()
 
-    def allow_touchpad_drag(self, active):
+    def allow_touchpad_drag(self, active: bool):  # noqa: FBT001 - Qt emits the toggle state by position.
         if set_max_touchpad_sensitivity is not None and not set_max_touchpad_sensitivity(active):
             error = ctypes.WinError(ctypes.get_last_error())
             log.warning("Windows could not update touchpad input for zip ties: %s", error)
 
-    def tie_key(self, event):
+    def tie_key(self, event: QKeyEvent):
         """Tracks a physical Z press through repeats and changes of widget focus."""
         if self.pill.hasFocus() and not self.pill.isReadOnly():
             return False
@@ -753,11 +743,7 @@ class View(QGraphicsView):
         # A note has the focus while the user edits its text.
         self.typing_z = self.hasFocus() and (
             isinstance(focus, Note)
-            or (
-                isinstance(field, QLineEdit | QPlainTextEdit)
-                and not field.isReadOnly()
-                and not over_canvas
-            )
+            or (isinstance(field, QLineEdit | QPlainTextEdit) and not field.isReadOnly() and not over_canvas)
         )
         self.sync_tools()
         return not self.typing_z
@@ -782,7 +768,7 @@ class View(QGraphicsView):
         self.sync_tools()
         self.viewport().update()
 
-    def keyPressEvent(self, event):
+    def keyPressEvent(self, event: QKeyEvent):
         """Adds a note at the pointer on N, once the scene left the key alone.
 
         With the pointer away from the canvas, N checks the note button instead.
@@ -802,11 +788,9 @@ class View(QGraphicsView):
         else:
             self.note_button.setChecked(True)
 
-    def mousePressEvent(self, event):
+    def mousePressEvent(self, event: QMouseEvent):
         spot = event.position().toPoint()
-        tie_held = self.z_held and not (
-            self.typing_z and isinstance(self.itemAt(spot), QGraphicsProxyWidget)
-        )
+        tie_held = self.z_held and not (self.typing_z and isinstance(self.itemAt(spot), QGraphicsProxyWidget))
         if event.button() == Qt.MouseButton.LeftButton and (self.tie_clicked or tie_held):
             point = self.mapToScene(spot)
             self.stroke = QLineF(point, point)
@@ -827,22 +811,20 @@ class View(QGraphicsView):
             self.setDragMode(modes.RubberBandDrag if held else modes.ScrollHandDrag)
         super().mousePressEvent(event)
 
-    def aim(self, event):
+    def aim(self, event: QMouseEvent):
         self.stroke.setP2(self.mapToScene(event.position().toPoint()))
         self.hits = {
-            link: hit
-            for link, wire in self.scene().wires.items()
-            if (hit := wire.crossing(self.stroke)) is not None
+            link: hit for link, wire in self.scene().wires.items() if (hit := wire.crossing(self.stroke)) is not None
         }
         self.viewport().update()
 
-    def mouseMoveEvent(self, event):
+    def mouseMoveEvent(self, event: QMouseEvent):
         if self.stroke is None:
             super().mouseMoveEvent(event)
         else:
             self.aim(event)
 
-    def mouseReleaseEvent(self, event):
+    def mouseReleaseEvent(self, event: QMouseEvent):
         if self.stroke is not None and event.button() == Qt.MouseButton.LeftButton:
             self.aim(event)
             self.scene().tie_wires(self.hits)
@@ -854,12 +836,12 @@ class View(QGraphicsView):
         else:
             super().mouseReleaseEvent(event)
 
-    def paintEvent(self, event):
+    def paintEvent(self, event: QPaintEvent):
         # The area to paint, in the viewport, for the panels of the nodes.
         self.exposed = QRegion(event.region())
         super().paintEvent(event)
 
-    def drawForeground(self, painter, rect):
+    def drawForeground(self, painter: QPainter, rect: QRectF):
         super().drawForeground(painter, rect)
         if self.stroke is not None:
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -869,7 +851,7 @@ class View(QGraphicsView):
             painter.setPen(QPen(QColor("#384756"), 0, Qt.PenStyle.DashLine))
             painter.drawLine(self.stroke)
 
-    def wheel_target_at(self, spot):
+    def wheel_target_at(self, spot: QPoint):
         item = self.itemAt(spot)
         if isinstance(item, QGraphicsProxyWidget):
             root = item.widget()
@@ -887,7 +869,7 @@ class View(QGraphicsView):
             under = under.parentWidget()
         return None
 
-    def wheelEvent(self, event):
+    def wheelEvent(self, event: QWheelEvent):
         spot = event.position().toPoint()
         target = self.wheel_target_at(spot)
         if target:

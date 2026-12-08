@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 import math
+import pathlib
 import time
 
 import av
@@ -19,7 +22,7 @@ from labdag.plugins.default.system.camera import Camera
 from labdag.ui.scene import WakeSignal
 
 
-def frame(level, width=64):
+def frame(level: int, width: int = 64):
     image = Image(width, 48, QImage.Format.Format_RGB32)
     image.fill(QColor(level, level, level))
     return image
@@ -27,7 +30,8 @@ def frame(level, width=64):
 
 def test_graphics_dialog_lists_images_and_videos_in_its_first_filter():
     first = GraphicsType.file_filter.split(";;")[0]
-    assert "*.png" in first and "*.mp4" in first
+    assert "*.png" in first
+    assert "*.mp4" in first
 
 
 def test_image_buffer_retains_independent_frames_and_resizes():
@@ -45,7 +49,8 @@ def test_image_buffer_retains_independent_frames_and_resizes():
         buffer.image = frame(level)
         graph.flush()
     assert [f.pixelColor(0, 0).red() for f in buffer.sent["out"].frames] == [20, 30]
-    assert len(snapshot.frames) == 1 and snapshot.frames[0].pixelColor(0, 0).red() == 10
+    assert len(snapshot.frames) == 1
+    assert snapshot.frames[0].pixelColor(0, 0).red() == 10
     buffer.capacity = 1
     buffer.fps = 12.5
     graph.flush()
@@ -67,14 +72,16 @@ def test_image_buffer_retains_independent_frames_and_resizes():
     buffer.fps = 30
     buffer.image = Image()
     graph.flush()
-    assert "empty" in errors[-1] and buffer.sent["out"].frames == (frame(30),)
+    assert "empty" in errors[-1]
+    assert buffer.sent["out"].frames == (frame(30),)
     buffer.clear = True
     graph.flush()
     assert buffer.sent["out"].frames == ()
     graph.pause()
 
 
-def test_video_plays_buffer_snapshots_loops_and_tracks_live_frames(app):
+@pytest.mark.usefixtures("app")
+def test_video_plays_buffer_snapshots_loops_and_tracks_live_frames():
     errors = []
     graph = Graph(failed=errors.append)
     buffer, video, relay = graph.add(ImageBuffer), graph.add(Video), graph.add(Video)
@@ -85,9 +92,7 @@ def test_video_plays_buffer_snapshots_loops_and_tracks_live_frames(app):
         buffer.image = frame(level)
         graph.flush()
     seen = []
-    graph.changed = lambda node, port: (
-        seen.append(node.sent[port]) if node is relay and port == "out" else None
-    )
+    graph.changed = lambda node, port: seen.append(node.sent[port]) if node is relay and port == "out" else None
     graph.connect(buffer, "out", video, "value")
     video.loop = True
     graph.flush()
@@ -110,16 +115,19 @@ def test_video_plays_buffer_snapshots_loops_and_tracks_live_frames(app):
     assert [clip.image for clip in seen[-3:]] == [frame(40), frame(50), frame(60)]
     buffer.capacity = 1
     graph.flush()
-    assert seen[-1].image == frame(60) and seen[-1].position == 0
+    assert seen[-1].image == frame(60)
+    assert seen[-1].position == 0
     buffer.clear = True
     graph.flush()
-    assert seen[-1] is None and not errors
+    assert seen[-1] is None
+    assert not errors
     graph.pause()
 
 
-def test_video_reads_the_pixels_of_the_newest_frame_alone(app, tmp_path, monkeypatch):
-    monkeypatch.setattr(QMediaPlayer, "play", lambda self: None)
-    monkeypatch.setattr(QMediaPlayer, "setSource", lambda self, source: None)
+@pytest.mark.usefixtures("app")
+def test_video_reads_the_pixels_of_the_newest_frame_alone(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(QMediaPlayer, "play", lambda _self: None)
+    monkeypatch.setattr(QMediaPlayer, "setSource", lambda _self, _source: None)
     read = []
     to_image = QVideoFrame.toImage
     monkeypatch.setattr(QVideoFrame, "toImage", lambda self: read.append(self) or to_image(self))
@@ -134,15 +142,18 @@ def test_video_reads_the_pixels_of_the_newest_frame_alone(app, tmp_path, monkeyp
         video.capture(QVideoFrame(frame(level)))
     assert not read
     graph.flush()
-    assert len(read) == 1 and [clip.image for clip in sent] == [frame(30)]
+    assert len(read) == 1
+    assert [clip.image for clip in sent] == [frame(30)]
     video.capture(QVideoFrame(frame(40)))
     graph.flush()
-    assert len(read) == 2 and [clip.image for clip in sent] == [frame(30), frame(40)]
+    assert len(read) == 2
+    assert [clip.image for clip in sent] == [frame(30), frame(40)]
     graph.pause()
     assert video.arrived is None
 
 
-def test_save_video_records_new_buffer_frames_and_restarts_on_overwrite(app, tmp_path):
+@pytest.mark.usefixtures("app")
+def test_save_video_records_new_buffer_frames_and_restarts_on_overwrite(tmp_path: pathlib.Path):
     errors = []
     graph = Graph(failed=errors.append)
     buffer, save = graph.add(ImageBuffer), graph.add(SaveVideo)
@@ -152,7 +163,7 @@ def test_save_video_records_new_buffer_frames_and_restarts_on_overwrite(app, tmp
     buffer.capacity, buffer.fps = 3, 12.5
     graph.play()
 
-    def record(level):
+    def record(level: int) -> None:
         buffer.image = frame(level)
         graph.flush()
 
@@ -173,18 +184,17 @@ def test_save_video_records_new_buffer_frames_and_restarts_on_overwrite(app, tmp
     check_clip(second, [250], 12.5)
 
 
-def check_clip(path, levels, fps):
+def check_clip(path: pathlib.Path, levels: list, fps: float):
     with av.open(str(path)) as recording:
         frames = list(recording.decode(video=0))
-    assert [int(f.to_ndarray(format="rgb24")[0, 0, 0]) for f in frames] == pytest.approx(
-        levels, abs=3
-    )
+    assert [int(f.to_ndarray(format="rgb24")[0, 0, 0]) for f in frames] == pytest.approx(levels, abs=3)
     assert [f.time for f in frames] == pytest.approx(
         [index / fps for index in range(len(levels))], abs=min(0.002, 0.25 / fps)
     )
 
 
-def test_video_plays_a_file_at_its_recorded_frame_rate(app, tmp_path):
+@pytest.mark.usefixtures("app")
+def test_video_plays_a_file_at_its_recorded_frame_rate(tmp_path: pathlib.Path):
     path = tmp_path / "levels.mp4"
     levels = [30, 120, 210]
     with av.open(str(path), "w") as recording:
@@ -200,7 +210,7 @@ def test_video_plays_a_file_at_its_recorded_frame_rate(app, tmp_path):
     wake.requested.connect(graph.flush, Qt.ConnectionType.QueuedConnection)
     video = graph.add(Video)
     frames = []
-    graph.changed = lambda node, port: frames.append(video.sent[port]) if port == "out" else None
+    graph.changed = lambda _node, port: frames.append(video.sent[port]) if port == "out" else None
     graph.set_file(video, "value", str(path))
     graph.play()
     try:
@@ -216,8 +226,9 @@ def test_video_plays_a_file_at_its_recorded_frame_rate(app, tmp_path):
         graph.close()
 
 
-def test_save_video_writes_mpeg4_at_high_frame_rates(app, tmp_path, monkeypatch):
-    monkeypatch.setattr(Camera, "start", lambda self: None)
+@pytest.mark.usefixtures("app")
+def test_save_video_writes_mpeg4_at_high_frame_rates(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(Camera, "start", lambda _self: None)
     errors = []
     graph = Graph(failed=errors.append)
     camera, save = graph.add(Camera), graph.add(SaveVideo)
@@ -242,7 +253,8 @@ def test_save_video_writes_mpeg4_at_high_frame_rates(app, tmp_path, monkeypatch)
     check_clip(path, [0, 120, 240], 2000)
 
 
-def test_save_video_keeps_an_existing_file_on_empty_or_mixed_size_input(app, tmp_path):
+@pytest.mark.usefixtures("app")
+def test_save_video_keeps_an_existing_file_on_empty_or_mixed_size_input(tmp_path: pathlib.Path):
     errors = []
     graph = Graph(failed=errors.append)
     buffer, save = graph.add(ImageBuffer), graph.add(SaveVideo)
@@ -268,8 +280,11 @@ def test_save_video_keeps_an_existing_file_on_empty_or_mixed_size_input(app, tmp
     assert path.read_bytes() == b"previous"
 
 
-def test_camera_records_directly_until_path_change_or_disconnect(app, tmp_path, monkeypatch):
-    monkeypatch.setattr(Camera, "start", lambda self: None)
+@pytest.mark.usefixtures("app")
+def test_camera_records_directly_until_path_change_or_disconnect(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(Camera, "start", lambda _self: None)
     errors = []
     graph = Graph(failed=errors.append)
     camera, save = graph.add(Camera), graph.add(SaveVideo)
@@ -283,7 +298,8 @@ def test_camera_records_directly_until_path_change_or_disconnect(app, tmp_path, 
         graph.flush()
     save.path = str(second)
     graph.flush()
-    assert first.exists() and not second.exists()
+    assert first.exists()
+    assert not second.exists()
     camera.capture(QVideoFrame(frame(240)))
     graph.flush()
     graph.disconnect(camera, "out", save, "frames")

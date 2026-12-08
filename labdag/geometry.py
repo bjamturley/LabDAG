@@ -16,8 +16,12 @@ from shapely import affinity
 import labdag as ld
 
 if TYPE_CHECKING:
-    from PyQt6.QtCore import QRectF
+    from PyQt6.QtCore import QPointF, QRectF
     from PyQt6.QtGui import QPainterPath, QPolygonF
+
+POINT_DIMENSIONS = 2
+SEGMENT_VERTICES = 2
+POLYGON_VERTICES = 3
 
 # Straight segments per quarter turn in a polygonal offset.
 ARC_SEGMENTS = 64
@@ -26,9 +30,10 @@ RELATIVE_BOUNDARY_TOLERANCE = 1e-12
 ORIGIN = shapely.Point(0, 0)
 
 
-def closest_point(point, a, b):
+def closest_point(point: QPointF, a: QPointF, b: QPointF):
     """Projects a QPointF onto the closed segment from a to b."""
-    from PyQt6.QtCore import QPointF
+
+    from PyQt6.QtCore import QPointF  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
     delta = b - a
     squared = QPointF.dotProduct(delta, delta)
@@ -45,10 +50,7 @@ class Point:
     y: float
 
     def __post_init__(self) -> None:
-        if not all(
-            isinstance(n, Real) and not isinstance(n, bool) and isfinite(n)
-            for n in (self.x, self.y)
-        ):
+        if not all(isinstance(n, Real) and not isinstance(n, bool) and isfinite(n) for n in (self.x, self.y)):
             raise ValueError("A point requires two finite numbers.")
 
     def __str__(self) -> str:
@@ -92,7 +94,7 @@ ShapeType: ld.DataType[Shape] = ld.register_type(
 
 
 class GeometryInput(ld.In):
-    def check(self, value):
+    def check(self, value: object):
         super().check(value)
         if value is not None and getattr(type(value), "wire_type", None) not in (
             self.type,
@@ -104,11 +106,11 @@ class GeometryInput(ld.In):
 class VertexInput(GeometryInput):
     """Accepts geometry directly or constructs it from a List or Array wire."""
 
-    def __init__(self, geometry):
+    def __init__(self, geometry: type[Shape]):
         super().__init__(geometry.wire_type | ld.List)
         self.from_list = geometry.from_list
 
-    def receive(self, value):
+    def receive(self, value: object):
         if isinstance(value, np.ndarray):
             value = value.tolist()
         if isinstance(value, list):
@@ -130,7 +132,7 @@ class GeometryObject(ld.ObjectNode, ABC):
         """Build the geometry from the component inputs."""
 
     @abstractmethod
-    def send_components(self, value):
+    def send_components(self, value: object):
         """Send the component outputs for the current geometry."""
 
     def hidden_ports(self):
@@ -141,7 +143,7 @@ class GeometryObject(ld.ObjectNode, ABC):
     def current_value(self):
         return self.value if self.uses_value else self.construct()
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if self.uses_value and "value" not in ports and "out" in self.sent:
             return
         value = self.current_value()
@@ -149,14 +151,14 @@ class GeometryObject(ld.ObjectNode, ABC):
         self.send_components(value)
 
 
-def read_vertices(values):
+def read_vertices(values: object):
     if not isinstance(values, (list, tuple)):
-        raise ValueError("Expected a list of points.")
+        raise ValueError("Expected a list of points.")  # noqa: TRY004 - Port conversion reports invalid input with ValueError.
     points = []
     for value in values:
         if isinstance(value, Point):
             points.append(value)
-        elif isinstance(value, (list, tuple)) and len(value) == 2:
+        elif isinstance(value, (list, tuple)) and len(value) == POINT_DIMENSIONS:
             points.append(Point(*value))
         else:
             raise ValueError("Each vertex must be a Point or numeric x, y pair.")
@@ -185,14 +187,16 @@ class Shape:
         return self.points
 
     def vertices(self) -> QPolygonF:
-        from PyQt6.QtCore import QPointF
-        from PyQt6.QtGui import QPolygonF
+
+        from PyQt6.QtCore import QPointF  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
+        from PyQt6.QtGui import QPolygonF  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
         return QPolygonF([QPointF(p.x, p.y) for p in self.boundary_points()])
 
     def path(self) -> QPainterPath:
-        from PyQt6.QtCore import QPointF
-        from PyQt6.QtGui import QPainterPath, QPolygonF
+
+        from PyQt6.QtCore import QPointF  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
+        from PyQt6.QtGui import QPainterPath, QPolygonF  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
         path = QPainterPath()
         path.addPolygon(self.vertices())
@@ -214,16 +218,12 @@ class Shape:
     def from_list(cls, items: list) -> Self:
         """Reads an ordered series of points or a list of contours."""
         if not isinstance(items, list):
-            raise ValueError("Shape conversion requires a list of points.")
+            raise ValueError("Shape conversion requires a list of points.")  # noqa: TRY004 - Port conversion reports invalid input with ValueError.
 
         first = items[0] if items else None
-        if (
-            isinstance(first, (list, tuple))
-            and first
-            and isinstance(first[0], (Point, list, tuple))
-        ):
+        if isinstance(first, (list, tuple)) and first and isinstance(first[0], (Point, list, tuple)):
             rings = [read_vertices(ring) for ring in items]
-            if len(rings) > 1 and any(len(set(ring)) < 3 for ring in rings):
+            if len(rings) > 1 and any(len(set(ring)) < POLYGON_VERTICES for ring in rings):
                 raise ValueError("Each contour of a compound shape needs three distinct points.")
             return cls(rings[0], tuple(rings[1:]))
         return cls(read_vertices(items))
@@ -245,7 +245,7 @@ class Shape:
             return shapely.Polygon()
         if len(set(points)) == 1:
             return shapely.Point(points[0])
-        if len(points) == 2:
+        if len(points) == SEGMENT_VERTICES:
             return shapely.LineString(points)
         polygon = shapely.Polygon(points)
         if self.other_rings:
@@ -261,7 +261,7 @@ class Shape:
     def center(self) -> Point | None:
         if not self.points:
             return None
-        if len(self.points) > 2 and self.geometry.area:
+        if len(self.points) >= POLYGON_VERTICES and self.geometry.area:
             middle = self.geometry.centroid
             return Point(middle.x, middle.y)
         x0, y0, x1, y1 = self.geometry.bounds
@@ -312,9 +312,7 @@ class Ellipse(Shape):
         if not width or not height:
             return super().geometry
         disk = ORIGIN.buffer(1, quad_segs=ARC_SEGMENTS)
-        return affinity.affine_transform(
-            disk, [width / 2, 0, 0, height / 2, (a.x + b.x) / 2, (a.y + b.y) / 2]
-        )
+        return affinity.affine_transform(disk, [width / 2, 0, 0, height / 2, (a.x + b.x) / 2, (a.y + b.y) / 2])
 
     def in_unit_circle(self, geometry: shapely.Geometry) -> shapely.Geometry:
         x0, y0, x1, y1 = self.geometry.bounds
@@ -322,7 +320,8 @@ class Ellipse(Shape):
         return affinity.scale(shifted, 2 / (x1 - x0), 2 / (y1 - y0), origin=(0, 0))
 
     def path(self) -> QPainterPath:
-        from PyQt6.QtGui import QPainterPath
+
+        from PyQt6.QtGui import QPainterPath  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
         path = QPainterPath()
         path.addEllipse(self.bounds)
@@ -355,11 +354,11 @@ class Ellipse(Shape):
         return hypot(x + a * c, y + b * s) <= 1 + RELATIVE_BOUNDARY_TOLERANCE
 
 
-def is_oval(shape):
+def is_oval(shape: Point | Shape | None):
     return isinstance(shape, Ellipse) and shape.geometry.geom_type == "Polygon"
 
 
-def boundary_tolerance(geometry):
+def boundary_tolerance(geometry: shapely.Geometry):
     """Allows for rounding when a computed point lands on a segment."""
     if geometry.is_empty:
         return 0.0
@@ -367,7 +366,7 @@ def boundary_tolerance(geometry):
     return RELATIVE_BOUNDARY_TOLERANCE * hypot(right - left, top - bottom)
 
 
-def contains(outer, inner):
+def contains(outer: Point | Shape | None, inner: Point | Shape | None):
     """Checks the entire inner geometry, including the boundary of the outer geometry."""
     if outer is None or inner is None:
         return False
@@ -375,16 +374,11 @@ def contains(outer, inner):
         if is_oval(inner):
             return outer.covers_ellipse(inner)
         points = shapely.get_coordinates(outer.in_unit_circle(inner.geometry))
-        return bool(len(points)) and all(
-            hypot(x, y) <= 1 + RELATIVE_BOUNDARY_TOLERANCE for x, y in points
-        )
+        return bool(len(points)) and all(hypot(x, y) <= 1 + RELATIVE_BOUNDARY_TOLERANCE for x, y in points)
     if is_oval(inner):
         # Only the filled area can enclose a disk. Its nearest boundary must clear the radius.
         area = inner.in_unit_circle(outer.geometry).buffer(0)
-        return (
-            area.contains(ORIGIN)
-            and area.boundary.distance(ORIGIN) >= 1 - RELATIVE_BOUNDARY_TOLERANCE
-        )
+        return area.contains(ORIGIN) and area.boundary.distance(ORIGIN) >= 1 - RELATIVE_BOUNDARY_TOLERANCE
     a, b = outer.geometry, inner.geometry
     if a.covers(b):
         return True
@@ -395,7 +389,7 @@ def contains(outer, inner):
     return False
 
 
-def intersects(a, b):
+def intersects(a: Point | Shape | None, b: Point | Shape | None):
     """Returns true when any point belongs to both shapes, including their boundaries."""
     if a is None or b is None:
         return False
@@ -422,7 +416,7 @@ def intersects(a, b):
     return hypot(x * t / (t + rx * rx), y * t / (t + ry * ry)) <= 1 + RELATIVE_BOUNDARY_TOLERANCE
 
 
-def offset(shape, distance):
+def offset(shape: Point | Shape | None, distance: float):
     """Moves the boundary outward by a signed distance in coordinate units."""
     if shape is None or distance == 0:
         return shape

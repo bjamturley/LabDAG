@@ -1,17 +1,23 @@
 """The main window: the menus, the files, and the autosave."""
 
+from __future__ import annotations
+
 import logging
 import pathlib
 from functools import partial
+from types import TracebackType
 
 from PyQt6.QtCore import (
     QEvent,
+    QObject,
     QSettings,
     Qt,
     QTimer,
 )
 from PyQt6.QtGui import (
+    QCloseEvent,
     QKeySequence,
+    QShowEvent,
 )
 from PyQt6.QtWidgets import (
     QFileDialog,
@@ -27,6 +33,7 @@ from PyQt6.QtWidgets import (
 )
 
 from labdag.loader import ORDER, load
+from labdag.node import Node
 from labdag.types import read_json
 from labdag.ui.chips import BUNDLED, in_library, store
 from labdag.ui.plugins import PluginDialog, enabled_plugins
@@ -53,7 +60,7 @@ class Window(QWidget):
     has a menu that holds the reason. The graph starts paused, and pauses when a file opens.
     """
 
-    def __init__(self, plugins, failed=None):
+    def __init__(self, plugins: dict[str, list[type[Node]]], failed: dict[str, str] | None = None):
         super().__init__()
         self.failed = failed or {}
         self.plugin_dialog = None
@@ -66,7 +73,7 @@ class Window(QWidget):
 
         self.player = QToolButton(checkable=True)
         self.player.toggled.connect(self.play)
-        self.play(False)
+        self.play(on=False)
         self.defaults, self.others = QMenuBar(), QMenuBar()
         plus = icon_button("plus", "Manage plugins")
         plus.clicked.connect(self.manage_plugins)
@@ -88,7 +95,7 @@ class Window(QWidget):
             )
         self.search = None
         self.fill_menus()
-        find = self.addAction("Find a node…", lambda: self.search.open())
+        find = self.addAction("Find a node…", lambda: self.search.open())  # noqa: PLW0108 - Reloading plugins replaces the search widget.
         find.setShortcut(QKeySequence.StandardKey.Find)
         files = QMenu(self)
         open_action = files.addAction(icon("open"), "Open…", self.open)
@@ -127,8 +134,8 @@ class Window(QWidget):
         """Lists the plugins of the scene in the component menus and the node search."""
         for line in (self.defaults, self.others):
             line.clear()
-        self.scene.fill(self.defaults, True)
-        self.scene.fill(self.others, False)
+        self.scene.fill(self.defaults, default=True)
+        self.scene.fill(self.others, default=False)
         for place, reason in self.failed.items():
             names = [name.capitalize() if name.islower() else name for name in place.split(".")]
             line = self.defaults if place.partition(".")[0] in ORDER else self.others
@@ -154,28 +161,25 @@ class Window(QWidget):
         self.scene.set_plugins(load(failed=self.failed, enabled=enabled_plugins()))
         self.fill_menus()
 
-    def report(self, kind, error, trace):
+    def report(self, kind: type[BaseException], error: BaseException, trace: TracebackType | None):
         """Logs and shows an error that no other code handled."""
         log.error("Unhandled %s", kind.__name__, exc_info=(kind, error, trace))
         self.view.message.post(f"{kind.__name__}: {error}")
 
-    def showEvent(self, event):
+    def showEvent(self, event: QShowEvent):
         super().showEvent(event)
         self.windowHandle().installEventFilter(self)
 
-    def eventFilter(self, watched, event):
+    def eventFilter(self, watched: QObject, event: QEvent):
         if watched is self.windowHandle():
             kind = event.type()
-            if (
-                kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
-                and event.key() == Qt.Key.Key_Z
-            ):
+            if kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Z:
                 return self.view.tie_key(event)
             if kind == QEvent.Type.FocusOut:
                 self.view.cancel_stroke()
         return super().eventFilter(watched, event)
 
-    def play(self, on):
+    def play(self, on: bool):  # noqa: FBT001 - Qt emits the toggle state by position.
         """Plays or pauses the graph. The button shows what a click does next."""
         icon = QStyle.StandardPixmap.SP_MediaPause if on else QStyle.StandardPixmap.SP_MediaPlay
         self.player.setIcon(self.style().standardIcon(icon))
@@ -185,7 +189,7 @@ class Window(QWidget):
         else:
             self.scene.graph.pause()
 
-    def adopt(self, path):
+    def adopt(self, path: str | None):
         """Takes a path as the file of the canvas, and lists it first among the recent files."""
         self.file = path
         self.library_chip = bool(path) and in_library(path)
@@ -200,7 +204,7 @@ class Window(QWidget):
         for path in QSettings().value("recent", [], list):
             self.recents.addAction(path, partial(self.load, path))
 
-    def replace_scene(self, scene, path):
+    def replace_scene(self, scene: Scene, path: str | None):
         self.scene.edited.disconnect(self.schedule_save)
         self.player.setChecked(False)
         self.view.resetTransform()
@@ -244,7 +248,7 @@ class Window(QWidget):
         if path:
             self.load(path)
 
-    def load(self, path):
+    def load(self, path: str):
         """Opens a file in place of the canvas."""
         self.commit_fields()
         if not self.leave():
@@ -288,7 +292,7 @@ class Window(QWidget):
     def autosave(self):
         self.write(self.file)
 
-    def write(self, path):
+    def write(self, path: str):
         self.scene.graph.flush(should_limit_to_pending=True)
         try:
             data = self.scene.dump(folder=pathlib.Path(path).parent)
@@ -309,7 +313,7 @@ class Window(QWidget):
         self.modified = False
         return True
 
-    def closeEvent(self, event):
+    def closeEvent(self, event: QCloseEvent):
         self.commit_fields()
         if not self.leave():
             event.ignore()

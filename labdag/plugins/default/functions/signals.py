@@ -1,5 +1,7 @@
 """Process and measure signals of one or more channels."""
 
+from __future__ import annotations
+
 from dataclasses import replace
 
 import numpy as np
@@ -24,7 +26,7 @@ class Gain(ld.Node):
     decibels = ld.In(ld.Number)
     out = ld.Out(SignalType, like="signal")
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         source = Signal.of(self.signal)
         self.out = replace(source, samples=source.samples * 10 ** (self.decibels / 20))
 
@@ -36,22 +38,21 @@ class Mix(ld.Node):
     tracks = ld.Stack(signal=ld.In(SignalType), gain=ld.In(ld.Number, 1.0))
     out = ld.Out(SignalType)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         entries = [track for track in self.tracks if track.signal is not None]
         rates = {track.signal.sample_rate for track in entries if isinstance(track.signal, Signal)}
         if len(rates) > 1:
             raise ValueError("Tracks must have the same sample rate. Resample them before mixing.")
         tracks = [(Signal.of(track.signal).samples, track.gain) for track in entries]
         frames = max((len(data) for data, _ in tracks), default=0)
-        widths = {data.shape[1] for data, _ in tracks if data.ndim == 2}
+        widths = {data.shape[1] for data, _ in tracks if data.ndim > 1}
         if len(widths - {1}) > 1:
             raise ValueError("Multichannel tracks must have the same channel count.")
         shape = (frames, max(widths)) if widths else (frames,)
         mixed = np.zeros(shape, dtype=np.float32)
         for data, gain in tracks:
-            if mixed.ndim == 2 and data.ndim == 1:
-                data = data[:, None]
-            mixed[: len(data)] += data * gain
+            samples = data[:, None] if mixed.ndim > 1 and data.ndim == 1 else data
+            mixed[: len(samples)] += samples * gain
         self.out = Signal(mixed, next(iter(rates), SAMPLE_RATE))
 
 
@@ -67,7 +68,7 @@ class Resample(ld.Node):
     output_rate = ld.In(ld.Number, SAMPLE_RATE)
     out = ld.Out(SignalType, like="signal")
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         source = Signal.of(self.signal, self.input_rate)
         samples = source.samples
         ratio = rate(self.output_rate) / source.sample_rate
@@ -108,7 +109,7 @@ class FrequencyFilter(ld.Node):
     def start(self):
         self.settings = None
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if self.signal is None:
             self.settings = None
             return
@@ -127,9 +128,7 @@ class FrequencyFilter(ld.Node):
                 raise ValueError("Cutoff must be above zero and below half the sample rate.")
             if band and not self.cutoff < self.high_cutoff < sample_rate / 2:
                 raise ValueError("High cutoff must be above cutoff and below half the sample rate.")
-            self.sos = scipy.signal.butter(
-                4, edges, FILTER_TYPES[self.mode], fs=sample_rate, output="sos"
-            )
+            self.sos = scipy.signal.butter(4, edges, FILTER_TYPES[self.mode], fs=sample_rate, output="sos")
             self.state = np.zeros((len(self.sos), 2, *data.shape[1:]))
             self.settings = settings
         if data.size:
@@ -153,7 +152,7 @@ class Spectrum(ld.Node):
     frequencies = ld.Out(ld.Array)
     power = ld.Out(ld.Array)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         source = Signal.of(self.signal, self.sample_rate)
         data = source.samples
         if len(data):
@@ -164,7 +163,7 @@ class Spectrum(ld.Node):
             self.frequencies, self.power = np.empty(0), np.empty_like(data)
 
 
-def channel_samples(signal, channel):
+def channel_samples(signal: Signal, channel: int):
     """Read one channel by its zero-based index."""
     source = Signal.of(signal)
     if not float(channel).is_integer() or not 0 <= channel < source.width:
@@ -189,11 +188,9 @@ class Peaks(ld.Node):
     indexes = ld.Out(ld.Array)
     heights = ld.Out(ld.Array)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         data = np.abs(channel_samples(self.signal, self.channel))
-        indexes, _ = scipy.signal.find_peaks(
-            data, prominence=self.prominence, distance=self.distance
-        )
+        indexes, _ = scipy.signal.find_peaks(data, prominence=self.prominence, distance=self.distance)
         self.indexes, self.heights = indexes, data[indexes]
 
 
@@ -211,7 +208,7 @@ class Level(ld.Node):
     peak = ld.Out(ld.Number)
     dbfs = ld.Out(ld.Number)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         data = channel_samples(self.signal, self.channel)
         rms = float(np.sqrt(np.mean(np.square(data, dtype=np.float64)))) if data.size else 0.0
         self.rms = rms

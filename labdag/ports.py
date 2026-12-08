@@ -42,7 +42,7 @@ class In(Generic[Value]):
 
     def __init__(
         self,
-        type: DataType[Value],
+        dtype: DataType[Value],
         default: object = ...,
         choices: tuple | dict[str, str] = (),
         beside: str | None = None,
@@ -58,13 +58,13 @@ class In(Generic[Value]):
         has_slider: bool = False,
         place: str | None = None,
     ) -> None:
-        self.type = type
-        self.default = type.default if default is ... else default
+        self.type = dtype
+        self.default = dtype.default if default is ... else default
         self.is_required = is_required
         self.choices = choices
         self.should_sort_choices = should_sort_choices
         self.beside = beside
-        self.should_persist = should_persist and type is not types.Trigger
+        self.should_persist = should_persist and dtype is not types.Trigger
         self.is_multiline = is_multiline
         self.row_label = row_label
         # File suffixes, media categories, "*", or tests of a path that create this node on a
@@ -99,22 +99,15 @@ class In(Generic[Value]):
     def check(self, value: object) -> None:
         if self.choices and value not in self.choices:
             raise ValueError(f"{self.name} expects one of {self.choices}, received {value!r}.")
-        if (
-            self.is_bounded
-            and isinstance(value, Real)
-            and not typing.cast("Real", self.low) <= value <= self.high
-        ):
-            raise ValueError(
-                f"{self.name} expects a number from {self.low:g} to {self.high:g}, "
-                f"received {value:g}."
-            )
+        if self.is_bounded and isinstance(value, Real) and not typing.cast("Real", self.low) <= value <= self.high:
+            raise ValueError(f"{self.name} expects a number from {self.low:g} to {self.high:g}, received {value:g}.")
 
     def receive(self, value: object) -> object:
         """Returns the value to store for this input. Raises ValueError to refuse the value."""
         self.check(value)
         return value
 
-    def read_file(self, node: Node, path: str) -> object:
+    def read_file(self, _node: Node, path: str) -> object:
         """Read the selected file. An input can use its node's settings to select the data."""
         if self.type.load_file is None:
             raise ValueError(f"{self.type.name} has no file loader.")
@@ -159,7 +152,7 @@ class Out(Generic[Value]):
 
     def __init__(
         self,
-        type: DataType[Value],
+        dtype: DataType[Value],
         like: str | None = None,
         *,
         beside: str | None = None,
@@ -168,7 +161,7 @@ class Out(Generic[Value]):
         should_keep_latest: bool = False,
         place: str | None = None,
     ) -> None:
-        self.type = type
+        self.type = dtype
         self.like = like
         self.beside = beside or like
         self.should_show_value = should_show_value
@@ -191,7 +184,7 @@ class Out(Generic[Value]):
     def __set__(self, node: Node, value: Value | None) -> None:
         node.graph.emit(node, self.name, value)
 
-    def carried_type(self, source: DataType, value: object) -> DataType:
+    def carried_type(self, source: DataType, _value: object) -> DataType:
         """Returns the type an Any output sends for a source type or local value."""
         return source
 

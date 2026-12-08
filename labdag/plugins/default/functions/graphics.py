@@ -1,5 +1,7 @@
 """Spatial transforms, color adjustments, and shape annotations for images and videos."""
 
+from __future__ import annotations
+
 from math import isfinite
 
 import numpy as np
@@ -15,7 +17,7 @@ from PyQt6.QtGui import (
 )
 
 import labdag as ld
-from labdag.geometry import BoxType, GeometryInput, Line, Point, Shape, ShapeType
+from labdag.geometry import SEGMENT_VERTICES, BoxType, GeometryInput, Line, Point, Shape, ShapeType
 from labdag.media import images
 from labdag.media.images import Image, ImageType
 from labdag.media.video import GraphicsNode, still
@@ -30,7 +32,7 @@ class Dimensions(GraphicsNode):
     width = ld.Out(ld.Number)
     height = ld.Out(ld.Number)
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         super().update(ports)
         image = still(self.current_frame)
         self.width = image.width() if image is not None else None
@@ -46,7 +48,7 @@ class Crop(GraphicsNode):
     KIND = "labdag.crop"
     box = GeometryInput(BoxType)
 
-    def transform(self, image):
+    def transform(self, image: QImage):
         if self.box is None:
             return image
         region = self.box.bounds.intersected(QRectF(image.rect()))
@@ -62,7 +64,7 @@ class Resize(GraphicsNode):
     width = ld.In(ld.Number, 640)
     height = ld.In(ld.Number, 480)
 
-    def transform(self, image):
+    def transform(self, image: QImage):
         if not all(float(n).is_integer() and n > 0 for n in (self.width, self.height)):
             raise ValueError("Width and height must be positive whole numbers.")
         resized = image.scaled(int(self.width), int(self.height), transformMode=SMOOTH)
@@ -77,7 +79,7 @@ class Rotate(GraphicsNode):
     KIND = "labdag.rotate"
     degrees = ld.In(ld.Number, 90)
 
-    def transform(self, image):
+    def transform(self, image: QImage):
         if not isfinite(self.degrees):
             raise ValueError("Rotation must be finite.")
         return Image(image.transformed(QTransform().rotate(self.degrees), SMOOTH))
@@ -89,7 +91,7 @@ class Flip(GraphicsNode):
     KIND = "labdag.flip"
     axis = ld.In(ld.Text, "Horizontal", choices=("Horizontal", "Vertical", "Both"))
 
-    def transform(self, image):
+    def transform(self, image: QImage):
         return Image(image.mirrored(self.axis != "Vertical", self.axis != "Horizontal"))
 
 
@@ -98,7 +100,7 @@ class Grayscale(GraphicsNode):
 
     KIND = "labdag.grayscale"
 
-    def transform(self, image):
+    def transform(self, image: QImage):
         rgba = images.pixels(image)
         luma = np.rint(rgba[..., :3] @ np.array([0.299, 0.587, 0.114], np.float32))
         rgba[..., :3] = luma[..., None]
@@ -110,7 +112,7 @@ class Invert(GraphicsNode):
 
     KIND = "labdag.invert"
 
-    def transform(self, image):
+    def transform(self, image: QImage):
         inverted = Image(image.convertToFormat(QImage.Format.Format_RGBA8888))
         inverted.invertPixels()
         return inverted
@@ -125,7 +127,7 @@ class Difference(GraphicsNode):
     KIND = "labdag.difference"
     reference = ld.In(ImageType)
 
-    def transform(self, image):
+    def transform(self, image: QImage):
         if self.reference is None:
             return None
         if image.size() != self.reference.size():
@@ -137,7 +139,7 @@ class Difference(GraphicsNode):
         return Image.from_array(rgba)
 
 
-def pixel_path(shape):
+def pixel_path(shape: Point | Shape):
     """Returns the filled region in frame pixels, with one-pixel points and lines."""
     if isinstance(shape, Point):
         shape = Shape((shape,))
@@ -148,7 +150,7 @@ def pixel_path(shape):
         path = QPainterPath()
         path.addRect(bounds.x(), bounds.y(), 1, 1)
         return path
-    segment = isinstance(shape, Line) or (type(shape) is Shape and len(shape.points) == 2)
+    segment = isinstance(shape, Line) or (type(shape) is Shape and len(shape.points) == SEGMENT_VERTICES)
     if bounds.isEmpty() or segment:
         path = QPainterPath()
         path.addPolygon(shape.vertices())
@@ -163,7 +165,7 @@ class Mask(GraphicsNode):
     shape = ld.In(ShapeType)
     invert = ld.In(ld.Bool)
 
-    def transform(self, image):
+    def transform(self, image: QImage):
         if self.shape is None:
             return image
         region = pixel_path(self.shape)
@@ -189,7 +191,7 @@ class Overlay(GraphicsNode):
         super().__init__(graph)
         self.app = None
 
-    def transform(self, image):
+    def transform(self, image: QImage):
         layers = [(row.key, row.shape, row.label) for row in self.shapes if row.shape is not None]
         if not layers:
             return image
@@ -207,7 +209,5 @@ class Overlay(GraphicsNode):
                 painter.strokePath(path, QPen(color, 2))
                 visible = path.boundingRect().intersected(frame)
                 if label and not visible.isEmpty():
-                    images.draw_label(
-                        painter, result, visible.left(), visible.top(), label, color, above=True
-                    )
+                    images.draw_label(painter, result, visible.left(), visible.top(), label, color, above=True)
         return result

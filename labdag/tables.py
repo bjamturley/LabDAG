@@ -6,13 +6,16 @@ import csv
 import pathlib
 import re
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import closing
-from typing import ClassVar, overload
+from typing import TYPE_CHECKING, ClassVar, overload
 
 import numpy as np
 
 import labdag as ld
+
+if TYPE_CHECKING:
+    from labdag.ui.table_view import TableView
 
 DELIMITERS = {".csv": ",", ".tsv": "\t"}
 SQLITE_SUFFIXES = (".sqlite", ".sqlite3", ".db")
@@ -21,7 +24,7 @@ TABLE_SUFFIXES = (*DELIMITERS, *SQLITE_SUFFIXES)
 NUMBERS = (int, float, complex, np.number)
 
 
-def column(values):
+def column(values: Sequence | np.ndarray):
     """Keep one cell per row, including lists and arrays stored in individual cells."""
     if isinstance(values, np.ndarray):
         if values.ndim != 1:
@@ -45,7 +48,7 @@ class LogColumn:
     place when the array keeps its type. Any other cell builds the array again.
     """
 
-    def __init__(self, count):
+    def __init__(self, count: int):
         self.cells = [None] * count
         self.array = column(self.cells)
         # Whether every cell is empty.
@@ -53,7 +56,7 @@ class LogColumn:
         # Whether a cell holds a value that is neither a number nor empty.
         self.mixed = False
 
-    def append(self, value):
+    def append(self, value: object):
         self.cells.append(value)
         count = len(self.cells)
         number = isinstance(value, NUMBERS)
@@ -85,7 +88,7 @@ class LogColumn:
         return cells
 
 
-def distinct_names(names):
+def distinct_names(names: Iterable[str]):
     """Number duplicate headings without taking another column's name."""
     reserved = set(names)
     counts = {}
@@ -103,7 +106,7 @@ def distinct_names(names):
                     break
 
 
-def read_columns(header, rows):
+def read_columns(header: Iterable, rows: Iterable):
     columns = {name: [] for name in distinct_names(header)}
     for number, row in enumerate(rows, 2):
         if len(row) != len(columns):
@@ -116,7 +119,7 @@ def read_columns(header, rows):
 PADDED_INTEGER = re.compile(r"^[+-]?0\d", re.MULTILINE)
 
 
-def csv_column(cells):
+def csv_column(cells: Sequence):
     """Read numeric columns while preserving identifiers such as 007."""
     stripped = [cell.strip() for cell in cells]
     if not any(stripped) or PADDED_INTEGER.search("\n".join(stripped)):
@@ -134,7 +137,7 @@ def csv_column(cells):
         return cells
 
 
-def sql_identifier(name):
+def sql_identifier(name: str):
     """Quote a SQLite table or column name."""
     if not name:
         raise ValueError("Enter a SQLite table or column name.")
@@ -215,12 +218,12 @@ class Table:
         return f"{len(self)} rows, {len(self.columns)} columns"
 
 
-def read_relation(db, name):
-    result = db.execute(f"SELECT * FROM {sql_identifier(name)}")
+def read_relation(db: sqlite3.Connection, name: str):
+    result = db.execute(f"SELECT * FROM {sql_identifier(name)}")  # noqa: S608 - sql_identifier quotes the relation name.
     return Table(read_columns([field[0] for field in result.description], result))
 
 
-def read_table_file(path, *, read_sqlite=None):
+def read_table_file(path: str, *, read_sqlite: Callable | None = None):
     """Read a table. A SQLite reader can choose a relation from the open database."""
     path = pathlib.Path(path)
     suffix = path.suffix.lower()
@@ -246,7 +249,7 @@ def read_table_file(path, *, read_sqlite=None):
 
 
 def table_view():
-    from labdag.ui.table_view import TableView
+    from labdag.ui.table_view import TableView  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
     view = TableView()
     return view, view.display
@@ -270,7 +273,7 @@ class TablePreview(ld.Node):
     def figure(self):
         return table_view()[0]
 
-    def draw(self, figure):
+    def draw(self, figure: TableView):
         figure.display(self.out)
 
 
@@ -280,14 +283,16 @@ class Name(ld.In):
     def __init__(self):
         super().__init__(ld.Text, None, choices=("",), should_sort_choices=False)
 
-    def check(self, value):
+    def check(self, value: object):
         if value is not None and not isinstance(value, str):
             raise ValueError(f"{self.name} expects a name.")
         if self.choices != ("",) and value is not None:
             super().check(value)
 
 
-def replace_cells(values, index, value, source_dtype=None):
+def replace_cells(
+    values: Sequence | np.ndarray, index: int | list, value: object, source_dtype: np.dtype | None = None
+):
     """Copy a column and preserve cell values when an edit requires a different type."""
     if values.dtype == source_dtype or (value is None and values.dtype.kind in "fcMm"):
         result = values.copy()
@@ -309,11 +314,11 @@ class TableSelection(TablePreview):
     def hidden_ports(self):
         return {"column"} if self.scope == "Row" else {"row"}
 
-    def positions(self, cells):
+    def positions(self, cells: Sequence):
         """Return a permutation for a sort, or replace rejected indexes with None for a filter."""
         raise NotImplementedError
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         table = self.table
         names = tuple(table.columns) if table is not None else ()
         chosen = names[0] if names and self.column is None else self.column
@@ -336,9 +341,7 @@ class TableSelection(TablePreview):
                 if source is None:
                     columns[name] = replace_cells(columns[name], row, None)
                 else:
-                    columns[name] = replace_cells(
-                        columns[name], row, cells[source], table[names[source]].dtype
-                    )
+                    columns[name] = replace_cells(columns[name], row, cells[source], table[names[source]].dtype)
             self.out = Table(columns)
             return
         if self.column not in table.columns:

@@ -21,12 +21,12 @@ class Cells(QAbstractTableModel):
         self.names = tuple(table.columns) if table is not None else ()
         self.endResetModel()
 
-    def rowCount(self, parent=None):
+    def rowCount(self, parent: QModelIndex | None = None):
         if self.table is None or (parent is not None and parent.isValid()):
             return 0
         return len(self.table)
 
-    def columnCount(self, parent=None):
+    def columnCount(self, parent: QModelIndex | None = None):
         return 0 if parent is not None and parent.isValid() else len(self.names)
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> str | None:

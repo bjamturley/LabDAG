@@ -1,6 +1,10 @@
+from __future__ import annotations
+
+import pathlib
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,7 +23,7 @@ from labdag.plugins.mouselite import _worker
 from labdag.ui.scene import Scene
 
 
-def wait_for(graph, condition, seconds=5):
+def wait_for(graph: Graph, condition: Callable, seconds: int = 5):
     timeout = time.monotonic() + seconds
     while time.monotonic() < timeout:
         graph.flush(should_limit_to_pending=True)
@@ -29,7 +33,7 @@ def wait_for(graph, condition, seconds=5):
     pytest.fail("Timed out waiting for MouseLite.")
 
 
-def image(red):
+def image(red: int):
     rgb = np.full((60, 120, 3), (red, 23, 99), np.uint8)
     return Image.from_array(rgb)
 
@@ -47,7 +51,7 @@ class Pipeline:
     def reset(self):
         self.resets += 1
 
-    def process_frame(self, frame, index):
+    def process_frame(self, frame: np.ndarray, index: int):
         blue, green, red = frame[0, 0]
         assert (blue, green) == (99, 23)
         self.calls.append((index, red, self.top_k))
@@ -74,32 +78,32 @@ class Pipeline:
             },
         )
 
-    def annotate(self, frame, detections):
+    def annotate(self, frame: np.ndarray, _detections: SimpleNamespace):
         return frame.copy()
 
 
 @pytest.fixture
-def local_worker(monkeypatch):
+def _local_worker(monkeypatch: pytest.MonkeyPatch) -> None:
     class Worker(_worker.Tracker):
         def __init__(self):
             super().__init__()
             self.closed = threading.Event()
 
-        def stop(self):
+        def stop(self) -> None:
             pass
 
-        def close(self):
+        def close(self) -> None:
             self.closed.set()
 
     monkeypatch.setattr(mouselite, "InferenceWorker", Worker)
 
 
 @pytest.fixture
-def tracking(monkeypatch, local_worker):
+def tracking(monkeypatch: pytest.MonkeyPatch, _local_worker: None):
     pipeline = Pipeline()
     loads, frames, errors = [], [], []
 
-    def load(frame, model, status):
+    def load(frame: mouselite.Frame, model: object | None, _status: Callable) -> Pipeline:
         loads.append((frame.model, frame.tracker, model))
         return pipeline
 
@@ -118,7 +122,8 @@ def tracking(monkeypatch, local_worker):
         graph.pause()
 
 
-def test_identity_follows_id_through_reordering_absence_and_rebinding(tracking, app):
+@pytest.mark.usefixtures("app")
+def test_identity_follows_id_through_reordering_absence_and_rebinding(tracking: tuple):
     graph, node, pipeline, _, frames, errors = tracking
     graph.push(node, "mice")
     resident, intruder = node.mice
@@ -136,7 +141,8 @@ def test_identity_follows_id_through_reordering_absence_and_rebinding(tracking, 
     assert saved["nodes"][0]["values"]["mice.0.label"] == "Resident"
     assert "mice.0.track" not in saved["nodes"][0]["values"]
     reopened = Graph().load(saved, [mouselite.MouseLite])[0]
-    assert reopened.image is None and reopened.mice[0].track == "Unbound"
+    assert reopened.image is None
+    assert reopened.mice[0].track == "Unbound"
     node.image = image(2)
     wait_for(graph, lambda: len(frames) == 2)
     named = frames[-1]
@@ -161,29 +167,31 @@ def test_identity_follows_id_through_reordering_absence_and_rebinding(tracking, 
     assert resident.track == "#4"
     node.image = image(4)
     wait_for(graph, lambda: len(frames) == 4)
-    assert frames[-1]["mice.0.present"] and not frames[-1]["mice.1.present"]
+    assert frames[-1]["mice.0.present"]
+    assert not frames[-1]["mice.1.present"]
     resident.track = "Unbound"
     graph.flush()
     intruder.track = "#4"
     node.image = image(4)
     wait_for(graph, lambda: len(frames) == 5)
-    assert frames[-1]["mice.1.center"] == Point(7, 14) and not frames[-1]["mice.0.present"]
-    assert len(pipeline.calls) == len(frames) and not errors
+    assert frames[-1]["mice.1.center"] == Point(7, 14)
+    assert not frames[-1]["mice.0.present"]
+    assert len(pipeline.calls) == len(frames)
+    assert not errors
 
 
 def test_segmentation_worker_sends_only_the_shape_for_a_mask():
     mask = np.zeros((1, 1024, 1280), bool)
     mask[0, 10:20, 5:30] = True
-    detections = SimpleNamespace(
-        xyxy=[[5, 10, 30, 20]], confidence=[0.9], tracker_id=[4], mask=mask, data={}
-    )
+    detections = SimpleNamespace(xyxy=[[5, 10, 30, 20]], confidence=[0.9], tracker_id=[4], mask=mask, data={})
     (record,) = _worker.track_records(detections)
     assert isinstance(record["mask"], Shape)
     assert record["mask"].geometry.area == 250
     assert not any(isinstance(value, np.ndarray) for value in record.values())
 
 
-def test_segmentation_shape_matches_mask_pixels_in_graphics_nodes(tracking, app):
+@pytest.mark.usefixtures("app")
+def test_segmentation_shape_matches_mask_pixels_in_graphics_nodes(tracking: tuple):
     graph, node, pipeline, _, frames, errors = tracking
     mask, overlay = graph.add(Mask), graph.add(Overlay)
     for target, port in ((mask, "shape"), (overlay, "shapes.0.shape")):
@@ -209,14 +217,17 @@ def test_segmentation_shape_matches_mask_pixels_in_graphics_nodes(tracking, app)
     expected[:] = False
     node.image = image(5)
     wait_for(graph, lambda: len(frames) == 3)
-    assert mask.shape == Shape(()) and not pixels(mask.sent["out"])[..., 3].any()
+    assert mask.shape == Shape(())
+    assert not pixels(mask.sent["out"])[..., 3].any()
     node.image = image(3)
     wait_for(graph, lambda: len(frames) == 4)
-    assert mask.shape is None and overlay.shapes[0].shape is None
+    assert mask.shape is None
+    assert overlay.shapes[0].shape is None
     assert not errors
 
 
-def test_video_wire_replays_the_current_frame_and_tracks_the_next(tracking, app):
+@pytest.mark.usefixtures("app")
+def test_video_wire_replays_the_current_frame_and_tracks_the_next(tracking: tuple):
     graph, node, pipeline, _, frames, errors = tracking
     video = graph.add(VideoNode)
     first = Video(None, image(1), 0)
@@ -228,7 +239,8 @@ def test_video_wire_replays_the_current_frame_and_tracks_the_next(tracking, app)
     second = Video(None, image(2), 0.1)
     video.value = second
     wait_for(graph, lambda: len(frames) == 2)
-    assert node.image is second.image and video.sent["out"] is second
+    assert node.image is second.image
+    assert video.sent["out"] is second
     graph.pause()
     graph.play()
     graph.flush()
@@ -240,7 +252,8 @@ def test_video_wire_replays_the_current_frame_and_tracks_the_next(tracking, app)
     assert not errors
 
 
-def test_single_mouse_row_follows_replacement_id(tracking, app):
+@pytest.mark.usefixtures("app")
+def test_single_mouse_row_follows_replacement_id(tracking: tuple):
     graph, node, _, _, frames, errors = tracking
     overlay = graph.add(Overlay)
     graph.connect(node, "mice.0.box", overlay, "shapes.0.shape")
@@ -249,18 +262,21 @@ def test_single_mouse_row_follows_replacement_id(tracking, app):
     row.label = "Mouse 1"
     node.image = image(5)
     wait_for(graph, lambda: len(frames) == 1)
-    assert row.track == "Unbound" and not frames[-1]["mice.0.present"]
+    assert row.track == "Unbound"
+    assert not frames[-1]["mice.0.present"]
     row.track = "#0"
     for count, red in enumerate((3, 7), start=2):
         node.image = image(red)
         wait_for(graph, lambda count=count: len(frames) == count)
-        assert row.track == "#0" and not frames[-1]["mice.0.present"]
+        assert row.track == "#0"
+        assert not frames[-1]["mice.0.present"]
         assert overlay.shapes[0].shape is None
 
     node.image = image(6)
     wait_for(graph, lambda: len(frames) == 4)
     result = frames[-1]
-    assert row.track == "#2" and result["mice.0.present"]
+    assert row.track == "#2"
+    assert result["mice.0.present"]
     assert node.inputs["mice.0.track"].choices == ("Unbound", "#2")
     assert row.label == "Mouse 1"
     assert result["mice.0.center"] == Point(5, 14)
@@ -269,8 +285,8 @@ def test_single_mouse_row_follows_replacement_id(tracking, app):
     assert not errors
 
 
-@pytest.mark.parametrize("limit,rows,previous", [(None, 1, 8), (None, 2, 5), (2, 1, 5)])
-def test_multi_mouse_row_keeps_selected_id(tracking, limit, rows, previous):
+@pytest.mark.parametrize(("limit", "rows", "previous"), [(None, 1, 8), (None, 2, 5), (2, 1, 5)])
+def test_multi_mouse_row_keeps_selected_id(tracking: tuple, limit: int | None, rows: int, previous: int):
     graph, node, _, _, frames, errors = tracking
     if rows == 2:
         graph.push(node, "mice")
@@ -283,11 +299,13 @@ def test_multi_mouse_row_keeps_selected_id(tracking, limit, rows, previous):
     wait_for(graph, lambda: len(frames) == 2)
     node.image = image(6)
     wait_for(graph, lambda: len(frames) == 3)
-    assert row.track == "#0" and not frames[-1]["mice.0.present"]
-    assert frames[-1]["mice.0.box"] is None and not errors
+    assert row.track == "#0"
+    assert not frames[-1]["mice.0.present"]
+    assert frames[-1]["mice.0.box"] is None
+    assert not errors
 
 
-def test_busy_worker_keeps_the_newest_image(tracking):
+def test_busy_worker_keeps_the_newest_image(tracking: tuple):
     graph, node, pipeline, _, frames, errors = tracking
     pipeline.release.clear()
     node.image = image(1)
@@ -302,13 +320,15 @@ def test_busy_worker_keeps_the_newest_image(tracking):
     first, latest = frames
     np.testing.assert_array_equal(pixels(first["out"]), pixels(image(1)))
     np.testing.assert_array_equal(pixels(latest["out"]), pixels(image(6)))
-    assert first["skipped"] == 0 and latest["skipped"] == 4
-    assert latest["frame_index"] == 5 and latest["time_s"] >= first["time_s"]
+    assert first["skipped"] == 0
+    assert latest["skipped"] == 4
+    assert latest["frame_index"] == 5
+    assert latest["time_s"] >= first["time_s"]
     assert not errors
 
 
 @pytest.mark.parametrize("change", ["limit", "pause", "tracker", "remove"])
-def test_session_change_discards_in_flight_frame(tracking, change):
+def test_session_change_discards_in_flight_frame(tracking: tuple, change: str):
     graph, node, pipeline, loads, frames, errors = tracking
     node.image = image(4)
     wait_for(graph, lambda: len(frames) == 1)
@@ -336,18 +356,22 @@ def test_session_change_discards_in_flight_frame(tracking, change):
     graph.flush()
     pipeline.release.set()
     wait_for(graph, lambda: len(frames) == 2)
-    assert frames[-1]["session"] == 2 and frames[-1]["frame_index"] == 0
+    assert frames[-1]["session"] == 2
+    assert frames[-1]["frame_index"] == 0
     assert pipeline.calls == [(0, 4, None), (1, 1, None), (0, 2, node.max_mice)]
     if change == "tracker":
         assert loads[-1] == (("Detection", "Nano", ""), "ocsort", pipeline.model)
     elif change == "limit":
-        assert len(loads) == 1 and pipeline.resets == 1
+        assert len(loads) == 1
+        assert pipeline.resets == 1
     else:
-        assert len(loads) == 2 and loads[-1][-1] is None
+        assert len(loads) == 2
+        assert loads[-1][-1] is None
     assert not errors
 
 
-def test_optional_dependency_failure_retries_on_play(monkeypatch, local_worker, tmp_path):
+@pytest.mark.usefixtures("_local_worker")
+def test_optional_dependency_failure_retries_on_play(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
     monkeypatch.setitem(sys.modules, "mouselite", None)
     failures = []
     graph = Graph(failed=failures.append)
@@ -359,17 +383,21 @@ def test_optional_dependency_failure_retries_on_play(monkeypatch, local_worker, 
     assert image(1).save(str(path))
     graph.set_file(node, "image", str(path))
     wait_for(graph, lambda: bool(failures))
-    assert "uv sync --extra mouselite" in failures[0] and "annotated" not in node.sent
-    monkeypatch.setattr(_worker, "load_pipeline", lambda frame, model, status: Pipeline())
+    assert "uv sync --extra mouselite" in failures[0]
+    assert "annotated" not in node.sent
+    monkeypatch.setattr(_worker, "load_pipeline", lambda _frame, _model, _status: Pipeline())
     graph.pause()
     graph.play()
     wait_for(graph, lambda: "annotated" in node.sent)
-    assert node.sent["session"] == 2 and node.sent["frame_index"] == 0
+    assert node.sent["session"] == 2
+    assert node.sent["frame_index"] == 0
     np.testing.assert_array_equal(pixels(node.sent["out"]), pixels(image(1)))
     graph.pause()
 
 
-def test_play_retries_stalled_startup_and_worker_exit_leaves_graph_running(monkeypatch, tmp_path):
+def test_play_retries_stalled_startup_and_worker_exit_leaves_graph_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+):
     monkeypatch.chdir(Path(mouselite.__file__).resolve().parents[1])
     module = tmp_path / "mouselite.py"
     module.write_text(
@@ -389,25 +417,29 @@ def test_play_retries_stalled_startup_and_worker_exit_leaves_graph_running(monke
     graph.play()
     try:
         node.image = image(1)
-        wait_for(graph, lambda: (tmp_path / "started").exists(), seconds=20)
+        wait_for(graph, (tmp_path / "started").exists, seconds=20)
         first = node.worker.process
-        assert first.poll() is None and node.sent["status"] == "Starting tracker"
+        assert first.poll() is None
+        assert node.sent["status"] == "Starting tracker"
         node.image = image(2)
         graph.flush()
-        assert node.pending is not None and not errors
+        assert node.pending is not None
+        assert not errors
         (tmp_path / "exit").touch()
         graph.pause()
         graph.play()
         node.image = image(3)
         wait_for(graph, lambda: bool(errors), seconds=20)
-        assert first.poll() is not None and node.worker is None
+        assert first.poll() is not None
+        assert node.worker is None
         assert "worker disconnected" in node.sent["status"]
-        assert graph.is_playing and "annotated" not in node.sent
+        assert graph.is_playing
+        assert "annotated" not in node.sent
     finally:
         graph.pause()
 
 
-def test_model_download_shows_as_the_status(monkeypatch, tmp_path):
+def test_model_download_shows_as_the_status(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
     package = tmp_path / "mouselite"
     package.mkdir()
     (package / "__init__.py").touch()
@@ -433,7 +465,7 @@ def test_model_download_shows_as_the_status(monkeypatch, tmp_path):
     statuses, errors = [], []
     graph = Graph(failed=errors.append)
     node = graph.add(mouselite.MouseLite)
-    graph.changed = lambda owner, port: port == "status" and statuses.append(node.sent[port])
+    graph.changed = lambda _owner, port: port == "status" and statuses.append(node.sent[port])
     graph.play()
     try:
         node.image = image(1)
@@ -455,8 +487,10 @@ def test_model_download_shows_as_the_status(monkeypatch, tmp_path):
         graph.pause()
 
 
-def test_editor_binds_a_visible_track_and_switches_model_ports(app, monkeypatch, local_worker):
-    monkeypatch.setattr(_worker, "load_pipeline", lambda frame, model, status: Pipeline())
+@pytest.mark.usefixtures("app")
+@pytest.mark.usefixtures("_local_worker")
+def test_editor_binds_a_visible_track_and_switches_model_ports(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(_worker, "load_pipeline", lambda _frame, _model, _status: Pipeline())
     scene = Scene({"mouselite": [mouselite.MouseLite]})
     scene.add(mouselite.MouseLite, QPointF())
     graph = scene.graph
@@ -474,13 +508,16 @@ def test_editor_binds_a_visible_track_and_switches_model_ports(app, monkeypatch,
         assert [picker.itemText(i) for i in range(picker.count())] == ["Unbound", "#4", "#17"]
         picker.textActivated.emit("#17")
         graph.flush()
-        assert node.mice[0].track == "#17" and item.figure.image is node.sent["annotated"]
+        assert node.mice[0].track == "#17"
+        assert item.figure.image is node.sent["annotated"]
         limit = item.fields[node, "max_mice"][0]
         assert limit.text() == ""
         node.image = image(2)
         wait_for(graph, lambda: node.sent["frame_index"] == 1)
-        assert node.max_mice is None and node.mice[0].track == "#17"
-        assert node.sent["mice.0.present"] and node.sent["mice.0.center"] == Point(20, 14)
+        assert node.max_mice is None
+        assert node.mice[0].track == "#17"
+        assert node.sent["mice.0.present"]
+        assert node.sent["mice.0.center"] == Point(20, 14)
         limit.setText("2")
         limit.returnPressed.emit()
         graph.flush()
@@ -507,7 +544,7 @@ def test_editor_binds_a_visible_track_and_switches_model_ports(app, monkeypatch,
         graph.pause()
 
 
-def test_detection_controls_reach_the_worker(tracking):
+def test_detection_controls_reach_the_worker(tracking: tuple):
     graph, node, pipeline, loads, frames, errors = tracking
     node.max_mice, node.threshold, node.nms_threshold = 1, 0.25, 0.75
     node.model, node.size, node.custom_weights = "Segmentation", "Small", "local.pth"
@@ -518,8 +555,10 @@ def test_detection_controls_reach_the_worker(tracking):
     node.max_mice = 1.5
     node.image = image(2)
     graph.flush()
-    assert errors and "positive whole number" in errors[-1]
+    assert errors
+    assert "positive whole number" in errors[-1]
     node.max_mice = None
     node.image = image(2)
     wait_for(graph, lambda: len(frames) == 2)
-    assert pipeline.top_k is None and len(loads) == 1
+    assert pipeline.top_k is None
+    assert len(loads) == 1

@@ -1,19 +1,27 @@
 """The canvas items that show a node or a chip with its ports, and the notes."""
 
+from __future__ import annotations
+
 import re
+from collections.abc import Callable, Collection, Iterable
 from functools import partial
+from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import (
     QLineF,
     QPointF,
     QRectF,
     QSize,
+    QSizeF,
     Qt,
     QTimer,
     pyqtSignal,
 )
 from PyQt6.QtGui import (
     QColor,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
     QPainterPath,
     QPen,
     QPolygonF,
@@ -29,6 +37,8 @@ from PyQt6.QtWidgets import (
     QGraphicsItem,
     QGraphicsPathItem,
     QGraphicsProxyWidget,
+    QGraphicsSceneContextMenuEvent,
+    QGraphicsSceneMouseEvent,
     QGraphicsTextItem,
     QGridLayout,
     QHBoxLayout,
@@ -37,12 +47,14 @@ from PyQt6.QtWidgets import (
     QMenu,
     QStackedWidget,
     QStyle,
+    QStyleOptionGraphicsItem,
     QVBoxLayout,
     QWidget,
 )
 
 import labdag as ld
 from labdag.preview import FIGURE, SMALLEST
+from labdag.ui.canvas_style import LIGHTNESS_MIDPOINT
 from labdag.ui.chips import Chip
 from labdag.ui.widgets import (
     FAILED,
@@ -55,6 +67,9 @@ from labdag.ui.widgets import (
     path_editor,
 )
 from labdag.ui.wires import Wire
+
+if TYPE_CHECKING:
+    from labdag.ui.scene import Scene
 
 PORT_RADIUS = 7
 # The look of a new note: its text, the color of the text, and its point size.
@@ -71,7 +86,7 @@ QLineEdit[title] { background: transparent; border: none; font-weight: bold; }
 """
 
 
-def title(cls) -> str:
+def title(cls: type) -> str:
     """Uses the node's title or adds spaces between words in its class name."""
     if label := getattr(cls, "TITLE", None):
         return label
@@ -89,7 +104,7 @@ class Port(QGraphicsEllipseItem):
 
     ARROW = (QLineF(-3.5, 0, 3.5, 0), QLineF(1, -2.5, 3.5, 0), QLineF(1, 2.5, 3.5, 0))
 
-    def __init__(self, item, node, name):
+    def __init__(self, item: NodeItem | Note, node: ld.Node, name: str):
         super().__init__(-PORT_RADIUS, -PORT_RADIUS, 2 * PORT_RADIUS, 2 * PORT_RADIUS, item)
         self.node, self.name, self.is_output = node, name, name in node.outputs
         self.setCursor(Qt.CursorShape.CrossCursor)
@@ -100,7 +115,7 @@ class Port(QGraphicsEllipseItem):
         """Horizontal direction away from the node at this port."""
         return 1 if self.is_output != self.parentItem().look.get("flipped", False) else -1
 
-    def paint(self, painter, option, widget):
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None):
         super().paint(painter, option, widget)
         painter.setPen(QPen(Qt.GlobalColor.white, 1.5))
         if self.name in self.node.locked:
@@ -111,7 +126,7 @@ class Port(QGraphicsEllipseItem):
             painter.scale(self.direction, 1)
             painter.drawLines(self.ARROW)
 
-    def mousePressEvent(self, event):
+    def mousePressEvent(self, _event: QGraphicsSceneMouseEvent):
         """Starts a wire here. A linked input picks up its latest wire from the far end."""
         wires = reversed(self.scene().wires.values())
         self.linked = next((wire for wire in wires if wire.target is self), None)
@@ -122,10 +137,10 @@ class Port(QGraphicsEllipseItem):
         self.scene().addItem(self.wire)
         self.scene().highlight(self.origin)
 
-    def mouseMoveEvent(self, event):
+    def mouseMoveEvent(self, event: QGraphicsSceneMouseEvent):
         self.wire.draw(event.scenePos())
 
-    def mouseReleaseEvent(self, event):
+    def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent):
         scene = self.scene()
         scene.removeItem(self.wire)
         scene.highlight(None)
@@ -134,9 +149,7 @@ class Port(QGraphicsEllipseItem):
         if target is None and not self.linked and not any(isinstance(i, NodeItem) for i in under):
             scene.released.emit(self, event.scenePos())
         elif target is not self:
-            previous = (
-                (self.origin.node, self.origin.name, self.node, self.name) if self.linked else None
-            )
+            previous = (self.origin.node, self.origin.name, self.node, self.name) if self.linked else None
             scene.link(self.origin, target, replace=previous)
         # The canvas renews the item of a chip whose ports changed, once this event ends.
         QTimer.singleShot(0, scene.rewire)
@@ -149,22 +162,22 @@ class Grip(QLabel):
     where it lets go.
     """
 
-    def __init__(self, hover, drop):
+    def __init__(self, hover: Callable, drop: Callable):
         super().__init__(toolTip="Drag to reorder", accessibleName="Reorder entry")
         self.setPixmap(icon("grip").pixmap(QSize(14, 16), self.devicePixelRatioF()))
         self.hover, self.drop = hover, drop
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
-    def height(self, event):
+    def height(self, event: QMouseEvent):
         return self.mapTo(self.window(), event.position().toPoint()).y()
 
-    def mousePressEvent(self, event):
+    def mousePressEvent(self, _event: QMouseEvent):
         self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
-    def mouseMoveEvent(self, event):
+    def mouseMoveEvent(self, event: QMouseEvent):
         self.hover(self.height(event))
 
-    def mouseReleaseEvent(self, event):
+    def mouseReleaseEvent(self, event: QMouseEvent):
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.drop(self.height(event))
 
@@ -175,9 +188,9 @@ class Title(QLineEdit):
     # Carries the text when an edit ends.
     renamed = pyqtSignal(str)
 
-    def __init__(self, text):
+    def __init__(self, text: str):
         super().__init__(text, readOnly=True, alignment=Qt.AlignmentFlag.AlignCenter)
-        self.setProperty("title", True)
+        self.setProperty("title", True)  # noqa: FBT003 - Qt takes the property value by position.
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self.setMinimumWidth(self.fontMetrics().horizontalAdvance(text) + 24)
@@ -194,7 +207,7 @@ class Title(QLineEdit):
             self.setReadOnly(True)
             self.renamed.emit(self.text())
 
-    def mousePressEvent(self, event):
+    def mousePressEvent(self, event: QMouseEvent):
         if self.isReadOnly():
             event.ignore()
         else:
@@ -204,7 +217,7 @@ class Title(QLineEdit):
 class Corner(QGraphicsPathItem):
     """Drag this handle to resize the node's figure or field."""
 
-    def __init__(self, item):
+    def __init__(self, item: NodeItem | Note):
         super().__init__(item)
         mark = QPainterPath()
         mark.addPolygon(QPolygonF([QPointF(-3, -14), QPointF(-3, -3), QPointF(-14, -3)]))
@@ -213,10 +226,10 @@ class Corner(QGraphicsPathItem):
         self.setBrush(QColor("#b0b0b0"))
         self.setCursor(Qt.CursorShape.SizeFDiagCursor)
 
-    def mousePressEvent(self, event):
+    def mousePressEvent(self, _event: QGraphicsSceneMouseEvent):
         self.size = self.parentItem().resize_target.size()
 
-    def mouseMoveEvent(self, event):
+    def mouseMoveEvent(self, event: QGraphicsSceneMouseEvent):
         moved = event.scenePos() - event.buttonDownScenePos(Qt.MouseButton.LeftButton)
         self.parentItem().resize(self.size + QSize(int(moved.x()), int(moved.y())))
 
@@ -224,7 +237,7 @@ class Corner(QGraphicsPathItem):
 class Panel(QGraphicsProxyWidget):
     """Shows the panel of a node on the canvas."""
 
-    def paint(self, painter, option, widget=None):
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None = None):
         """Renders the part of the panel inside the area that the view paints again.
 
         Qt offers the bounds of that whole area, so one figure that changes on another node
@@ -243,7 +256,7 @@ class Panel(QGraphicsProxyWidget):
             self.widget().render(painter, rect.topLeft(), QRegion(rect))
 
 
-def scopes(owner):
+def scopes(owner: ld.Node | ld.Entry):
     """Lists the ports of a node outside its stacks, then those of each stack entry.
 
     Each scope includes its Entry, or None for fixed ports.
@@ -278,7 +291,7 @@ class NodeItem(QGraphicsItem):
     of the node.
     """
 
-    def __init__(self, node, scene, look):
+    def __init__(self, node: ld.Node, scene: Scene, look: dict):
         super().__init__()
         self.node, self.look = node, look
         # The scene that edits the node. The item joins it once it is complete.
@@ -343,7 +356,7 @@ class NodeItem(QGraphicsItem):
             for outputs in (False, True):
                 for owner in dict.fromkeys(owner for owner, _ in self.shows):
                     for ports, entry in scopes(owner):
-                        self.add_rows(owner, self.rows(owner, ports, entry, outputs), entry)
+                        self.add_rows(owner, self.rows(owner, ports, entry, outputs=outputs), entry)
                     if not outputs:
                         self.place_bottom_rows(owner)
         else:
@@ -363,9 +376,7 @@ class NodeItem(QGraphicsItem):
         # The point on each side where the wires of a minimized node meet.
         self.stubs = {}
         for side in {port.is_output for port in self.ports.values()} if self.minimized else ():
-            self.stubs[side] = QGraphicsEllipseItem(
-                -PORT_RADIUS, -PORT_RADIUS, 2 * PORT_RADIUS, 2 * PORT_RADIUS, self
-            )
+            self.stubs[side] = QGraphicsEllipseItem(-PORT_RADIUS, -PORT_RADIUS, 2 * PORT_RADIUS, 2 * PORT_RADIUS, self)
             self.stubs[side].setBrush(QColor("#9e9e9e"))
         self.corner = Corner(self) if self.resize_target else None
         self.arrange()
@@ -377,7 +388,7 @@ class NodeItem(QGraphicsItem):
         if not self.is_chip:
             self.title.setToolTip(type(node).__doc__ or "")
         if self.color:
-            ink = "white" if self.color.lightness() < 128 else "black"
+            ink = "white" if self.color.lightness() < LIGHTNESS_MIDPOINT else "black"
             self.title.setStyleSheet(f"color: {ink};")
         self.title.renamed.connect(partial(scene.rename, node))
         self.top = QWidget()
@@ -416,7 +427,7 @@ class NodeItem(QGraphicsItem):
         top.setColumnMinimumWidth(0, buttons.sizeHint().width())
         self.column.addWidget(self.top)
 
-    def build_body(self, own, hidden):
+    def build_body(self, own: dict[str, ld.In | ld.Out | ld.Stack], hidden: Collection[str]):
         """Builds the rows of a node: its inputs, its stacks, its outputs, and its figure.
 
         A figure that edits the node comes above the stacks, below the outputs.
@@ -440,7 +451,7 @@ class NodeItem(QGraphicsItem):
             if isinstance(port, ld.Out) and port.place == "top" and (node, name) in self.anchors:
                 self.column.insertWidget(1, self.anchors[node, name])
 
-    def build_stack(self, stack, declared):
+    def build_stack(self, stack: str, declared: ld.Stack):
         """Builds the rows of each entry of a stack, then the button that adds an entry."""
         node, scene = self.node, self.editor
         # The key and first row of each entry, for the grips to find where they land.
@@ -452,19 +463,19 @@ class NodeItem(QGraphicsItem):
         marker.setStyleSheet("background: palette(highlight);")
         marker.hide()
 
-        def land(key, height):
+        def land(key: int, height: float) -> tuple[int, list[QWidget]]:
             """Finds where an entry lands, and the rows of the other entries."""
             others = [row for other, row in entries if other != key]
             return sum(row.y() < height for row in others), others
 
-        def hover(key, height):
+        def hover(key: int, height: float) -> None:
             place, others = land(key, height)
             edge = others[place].y() if place < len(others) else grow.y()
             marker.setGeometry(16, edge - 4, self.panel.width() - 32, 2)
             marker.raise_()
             marker.show()
 
-        def drop(key, height):
+        def drop(key: int, height: float) -> None:
             scene.move(node, stack, key, land(key, height)[0])
 
         for entry in getattr(node, stack):
@@ -473,22 +484,22 @@ class NodeItem(QGraphicsItem):
             remove.setEnabled(len(node.stacks[stack]) > declared.minimum)
             remove.clicked.connect(lambda _, key=key: scene.pop(node, stack, key))
             listed = [
-                *self.rows(node, declared.ports, entry, False),
-                *self.rows(node, declared.ports, entry, True),
+                *self.rows(node, declared.ports, entry, outputs=False),
+                *self.rows(node, declared.ports, entry, outputs=True),
             ] or [([], [])]
             listed[0][0].insert(0, Grip(partial(hover, key), partial(drop, key)))
             listed[0][0].append(remove)
             entries.append((key, self.add_rows(node, listed, entry)))
         self.column.addWidget(grow, alignment=Qt.AlignmentFlag.AlignHCenter)
 
-    def fire(self, owner, name):
+    def fire(self, owner: ld.Node | ld.Entry, name: str):
         """Builds the button that fires a Trigger input."""
         graph = self.editor.graph
         button = icon_button("trigger", f"Fire {name}")
         button.clicked.connect(lambda: graph.fire(owner, name))
         return button
 
-    def field(self, owner, name):
+    def field(self, owner: ld.Node | ld.Entry, name: str):
         """Builds the widget that shows the value of a port, and keeps it by the port."""
         scene = self.editor
         port = owner.inputs.get(name) or owner.outputs[name]
@@ -500,7 +511,7 @@ class NodeItem(QGraphicsItem):
             ):
                 field, show = editor(port, partial(scene.send, owner, name))
 
-                def pick():
+                def pick() -> None:
                     path, _ = QFileDialog.getOpenFileName(
                         field, "Open file", owner.files.get(name, ""), port.type.file_filter
                     )
@@ -508,9 +519,7 @@ class NodeItem(QGraphicsItem):
                         scene.select_file(owner, name, path)
 
                 if isinstance(field, QLineEdit):
-                    action = field.addAction(
-                        icon("open"), QLineEdit.ActionPosition.TrailingPosition
-                    )
+                    action = field.addAction(icon("open"), QLineEdit.ActionPosition.TrailingPosition)
                     action.setToolTip("Open file")
 
                     action.triggered.connect(pick)
@@ -531,7 +540,7 @@ class NodeItem(QGraphicsItem):
             widget.addWidget(picker)
             widget.addWidget(viewer)
 
-            def show(value):
+            def show(value: object) -> None:
                 if scene.graph.sources(owner, name):
                     widget.setCurrentWidget(viewer)
                     viewer.display(value)
@@ -548,7 +557,7 @@ class NodeItem(QGraphicsItem):
         made[1](scene.latest(owner, name))
         return made[0]
 
-    def label(self, owner, name, named):
+    def label(self, owner: ld.Node | ld.Entry, name: str, *, named: bool):
         """Builds the label of a port. On a chip, it starts with the title of the node."""
         name = name.replace("_", " ")
         if self.is_chip:
@@ -556,7 +565,9 @@ class NodeItem(QGraphicsItem):
             return QLabel(f"{title} {name}" if named else title)
         return QLabel(name) if named else None
 
-    def rows(self, owner, ports, entry, outputs):
+    def rows(
+        self, owner: ld.Node | ld.Entry, ports: dict[str, ld.In | ld.Out], entry: ld.Entry | None, *, outputs: bool
+    ):
         """Lists the rows for the inputs, or for the outputs that pass no input on.
 
         The ports are those of a node or those of one stack entry. Each row is the list
@@ -569,29 +580,23 @@ class NodeItem(QGraphicsItem):
 
         port_name = entry.port if entry else str
 
-        def shown(name):
+        def shown(name: str) -> bool:
             return not self.is_chip or (owner, port_name(name)) in self.shows
 
         if owner in self.hidden:
             ports = {n: p for n, p in ports.items() if port_name(n) not in self.hidden[owner]}
-        inputs = [
-            name for name, port in ports.items() if isinstance(port, ld.In) and not port.beside
-        ]
+        inputs = [name for name, port in ports.items() if isinstance(port, ld.In) and not port.beside]
         passed = {
             port.beside: name
             for name, port in ports.items()
             if isinstance(port, ld.Out) and port.beside in inputs and shown(port.beside)
         }
         if outputs:
-            alone = [
-                name
-                for name, port in ports.items()
-                if isinstance(port, ld.Out) and name not in passed.values()
-            ]
+            alone = [name for name, port in ports.items() if isinstance(port, ld.Out) and name not in passed.values()]
             return [
                 (
                     [
-                        self.label(owner, name, ports[name].should_show_label or len(alone) > 1),
+                        self.label(owner, name, named=ports[name].should_show_label or len(alone) > 1),
                         self.field(owner, port_name(name)),
                     ],
                     [name],
@@ -627,14 +632,14 @@ class NodeItem(QGraphicsItem):
             if display != name and name == "value":
                 named = False
             if entry and ports[name].row_label:
-                tag = self.label(owner, ports[name].row_label(entry.index), True)
+                tag = self.label(owner, ports[name].row_label(entry.index), named=True)
             else:
-                tag = self.label(owner, name, named and not ports[name].choices)
+                tag = self.label(owner, name, named=named and not ports[name].choices)
             widgets = [tag, *side, self.field(owner, port_name(display))]
             listed.append((widgets[::-1] if ports[name].type == ld.Trigger else widgets, handles))
         return listed
 
-    def add_rows(self, owner, listed, entry=None):
+    def add_rows(self, owner: ld.Node | ld.Entry, listed: Iterable, entry: ld.Entry | None = None):
         """Adds rows to the panel and returns the first one."""
         first = None
         port_name = entry.port if entry else str
@@ -646,7 +651,7 @@ class NodeItem(QGraphicsItem):
             first = first or row
         return first
 
-    def place_bottom_rows(self, owner):
+    def place_bottom_rows(self, owner: ld.Node | ld.Entry):
         """Place bottom inputs below the existing rows."""
         for name, port in owner.port_specs.items():
             if isinstance(port, ld.In) and port.place == "bottom" and (owner, name) in self.anchors:
@@ -657,7 +662,7 @@ class NodeItem(QGraphicsItem):
         self.column.addWidget(self.figure)
         self.editor.graph.call(self.node.draw, self.figure)
 
-    def flip(self, flipped):
+    def flip(self, flipped: bool):  # noqa: FBT001 - Qt emits the toggle state by position.
         with self.editor.edit():
             self.look["flipped"] = flipped
         self.arrange()
@@ -694,7 +699,7 @@ class NodeItem(QGraphicsItem):
         if self.corner:
             self.corner.setPos(frame.bottomRight())
 
-    def resize(self, size):
+    def resize(self, size: QSize):
         """Fits the node around the resized widget."""
         target = self.resize_target
         minimum = SMALLEST if target is self.figure else target.minimumSizeHint()
@@ -708,7 +713,7 @@ class NodeItem(QGraphicsItem):
     def boundingRect(self):
         return self.outline.boundingRect().adjusted(-1, -1, 1, 1)
 
-    def paint(self, painter, option, widget):
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, _widget: QWidget | None):
         palette = option.palette
         painter.fillPath(self.outline, palette.base())
         painter.setClipPath(self.outline)
@@ -720,12 +725,12 @@ class NodeItem(QGraphicsItem):
             edge = QColor(FAILED)
         painter.strokePath(self.outline, QPen(edge, 2))
 
-    def mousePressEvent(self, event):
+    def mousePressEvent(self, event: QGraphicsSceneMouseEvent):
         """Takes the focus from the editors on a press outside them."""
         self.scene().setFocusItem(None)
         super().mousePressEvent(event)
 
-    def mouseDoubleClickEvent(self, event):
+    def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent):
         """Opens the title for an edit on a double click in the header.
 
         Enters a chip on a double click below its header.
@@ -735,7 +740,7 @@ class NodeItem(QGraphicsItem):
         elif self.opener:
             self.opener.click()
 
-    def offer(self, position):
+    def offer(self, position: QPointF):
         """Shows the menu of the node at a position on the screen."""
         menu = QMenu()
         menu.addAction("Color…", self.recolor)
@@ -753,7 +758,7 @@ class NodeItem(QGraphicsItem):
                 self.look["color"] = color.name()
             self.scene().rebuild_later(self.node)
 
-    def itemChange(self, change, value):
+    def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: object):
         """Moves the node in steps of the grid while the scene snaps, and keeps its wires on."""
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange and self.scene():
             return self.scene().grid(value)
@@ -774,7 +779,7 @@ class Note(QGraphicsTextItem):
     drag of its corner scales the text.
     """
 
-    def __init__(self, position, level, look):
+    def __init__(self, position: QPointF, level: Chip | None, look: dict):
         super().__init__(look["text"])
         # The chip whose inside holds the note, if any.
         self.level, self.look = level, look
@@ -794,7 +799,7 @@ class Note(QGraphicsTextItem):
     def size(self):
         return self.boundingRect().size().toSize()
 
-    def resize(self, size):
+    def resize(self, size: QSize):
         """Scales the text until the note reaches a size."""
         box = self.boundingRect()
         scale = max(size.width() / box.width(), size.height() / box.height())
@@ -809,7 +814,7 @@ class Note(QGraphicsTextItem):
         self.setFont(font)
         self.setDefaultTextColor(QColor(self.look["color"]))
 
-    def frame(self, size):
+    def frame(self, size: QSizeF):
         """Keeps the corner outside the text as the text grows."""
         self.corner.setPos(size.width() + 14, size.height() + 14)
 
@@ -842,7 +847,7 @@ class Note(QGraphicsTextItem):
             self.dress()
             self.scene().edited.emit()
 
-    def paint(self, painter, option, widget):
+    def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget | None):
         chosen = self.isSelected() or self.hasFocus()
         option.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_HasFocus)
         super().paint(painter, option, widget)
@@ -850,20 +855,20 @@ class Note(QGraphicsTextItem):
             painter.setPen(QPen(option.palette.highlight().color(), 0))
             painter.drawRect(self.boundingRect())
 
-    def keyPressEvent(self, event):
+    def keyPressEvent(self, event: QKeyEvent):
         if event.key() == Qt.Key.Key_Escape:
             self.clearFocus()
         # The key that added the note repeats while the user holds it.
         elif self.toPlainText() or not event.isAutoRepeat():
             super().keyPressEvent(event)
 
-    def mouseDoubleClickEvent(self, event):
+    def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent):
         if self.hasFocus():
             super().mouseDoubleClickEvent(event)
         else:
             self.edit()
 
-    def contextMenuEvent(self, event):
+    def contextMenuEvent(self, event: QGraphicsSceneContextMenuEvent):
         """Shows the menu of the note. An open text shows the menu of its editor."""
         if self.hasFocus():
             super().contextMenuEvent(event)
@@ -873,7 +878,7 @@ class Note(QGraphicsTextItem):
         menu.addAction("Edit", self.edit)
         menu.exec(event.screenPos())
 
-    def itemChange(self, change, value):
+    def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: object):
         """Moves the note in steps of the grid while the scene snaps."""
         changes = QGraphicsItem.GraphicsItemChange
         if change == changes.ItemPositionChange and self.scene():

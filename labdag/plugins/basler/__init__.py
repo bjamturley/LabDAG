@@ -1,9 +1,15 @@
 """Image acquisition from Basler cameras through the optional pypylon SDK."""
 
+from __future__ import annotations
+
 import threading
+from typing import TYPE_CHECKING
 
 import labdag as ld
 from labdag.media.images import Image, ImagePreview, ImageType
+
+if TYPE_CHECKING:
+    from pypylon import pylon
 
 # Frame fields that require the camera to append a data chunk.
 CHUNKS = {
@@ -70,14 +76,14 @@ class BaslerCamera(ImagePreview, ld.Node):
         self.open_camera(self.settings[-1])
         self.connected = True
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if self.camera is None or self.configuration() != self.settings:
             self.graph.call(self.start)
         elif ports & {"exposure_us", "gain"}:
             self.set_controls(self.camera, ports)
 
         if "capture" in ports and self.mode == "Software" and self.camera is not None:
-            from pypylon import pylon
+            from pypylon import pylon  # noqa: PLC0415 - Load the optional camera SDK on device access.
 
             camera = self.camera
             if camera.CanWaitForFrameTriggerReady() and not camera.WaitForFrameTriggerReady(
@@ -86,9 +92,9 @@ class BaslerCamera(ImagePreview, ld.Node):
                 raise RuntimeError("Camera was busy when capture fired.")
             camera.ExecuteSoftwareTrigger()
 
-    def open_camera(self, chunks):
+    def open_camera(self, chunks: frozenset[str]):
         try:
-            from pypylon import pylon
+            from pypylon import pylon  # noqa: PLC0415 - Load the optional camera SDK on device access.
         except ModuleNotFoundError as error:
             if error.name != "pypylon":
                 raise
@@ -116,11 +122,11 @@ class BaslerCamera(ImagePreview, ld.Node):
                 camera.TriggerSource.Value = "Software" if self.mode == "Software" else self.line
             self.set_controls(camera, {"exposure_us", "gain"})
             if chunks:
-                if not camera.ChunkModeActive.TrySetValue(True):
-                    raise ValueError("Camera does not support frame metadata chunks.")
+                if not camera.ChunkModeActive.TrySetValue(True):  # noqa: FBT003 - The SDK takes the feature value by position.
+                    raise ValueError("Camera does not support frame metadata chunks.")  # noqa: TRY301 - Close the camera if configuration fails.
                 for chunk in sorted(chunks):
                     if not camera.ChunkSelector.TrySetValue(chunk):
-                        raise ValueError(f"Camera lacks metadata: {chunk}.")
+                        raise ValueError(f"Camera lacks metadata: {chunk}.")  # noqa: TRY301 - Close the camera if configuration fails.
                     camera.ChunkEnable.Value = True
             converter = pylon.ImageFormatConverter()
             converter.OutputPixelFormat = pylon.PixelType_RGB8packed
@@ -133,8 +139,8 @@ class BaslerCamera(ImagePreview, ld.Node):
             camera.Close()
             raise
 
-    def set_controls(self, camera, ports):
-        from pypylon import genicam
+    def set_controls(self, camera: pylon.InstantCamera, ports: set[str]):
+        from pypylon import genicam  # noqa: PLC0415 - Load the optional camera SDK on device access.
 
         for port, feature, auto in (
             ("exposure_us", "ExposureTime", "ExposureAuto"),
@@ -148,11 +154,11 @@ class BaslerCamera(ImagePreview, ld.Node):
                     automatic.Value = "Off"
                 nodes.GetNode(feature).Value = value
 
-    def grab(self, camera, converter):
+    def grab(self, camera: pylon.InstantCamera, converter: pylon.ImageFormatConverter):
         """Queues each SDK buffer for one graph turn. The SDK bounds the number of buffers."""
-        from pypylon import pylon
+        from pypylon import pylon  # noqa: PLC0415 - Load the optional camera SDK on device access.
 
-        def current():
+        def current() -> bool:
             return self.camera is camera
 
         try:
@@ -161,11 +167,14 @@ class BaslerCamera(ImagePreview, ld.Node):
                 if result:
                     self.post(self.publish, result, converter, active=current)
                 elif camera.IsCameraDeviceRemoved() or not camera.IsGrabbing():
-                    raise RuntimeError("Camera disconnected or acquisition stopped.")
-        except Exception as error:
+                    self.post(
+                        self.disconnect, RuntimeError("Camera disconnected or acquisition stopped."), active=current
+                    )
+                    return
+        except Exception as error:  # noqa: BLE001 - Report backend failures to the graph thread.
             self.post(self.disconnect, error, active=current)
 
-    def publish(self, result, converter):
+    def publish(self, result: pylon.GrabResult, converter: pylon.ImageFormatConverter):
         with result:
             if not result.GrabSucceeded():
                 raise RuntimeError(result.GetErrorDescription())
@@ -186,7 +195,7 @@ class BaslerCamera(ImagePreview, ld.Node):
             entry.out = value
         self.frame_ready = True
 
-    def disconnect(self, error):
+    def disconnect(self, error: Exception):
         self.stop()
         self.connected = False
         raise error

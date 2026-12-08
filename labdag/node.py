@@ -9,7 +9,7 @@ from collections import Counter
 from collections.abc import Callable, Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import TYPE_CHECKING, ClassVar, TypeVar
+from typing import TYPE_CHECKING, ClassVar, Self, TypeVar, cast
 
 from labdag import types
 from labdag.ports import In, Out, Stack
@@ -45,36 +45,24 @@ class Node:
     }
 
     def __init_subclass__(cls) -> None:
-        declared = {
-            name: port for name, port in vars(cls).items() if isinstance(port, In | Out | Stack)
-        }
+        declared = {name: port for name, port in vars(cls).items() if isinstance(port, In | Out | Stack)}
         for name in declared:
             if name in cls.USED or name in vars(Node):
-                raise TypeError(
-                    f"{cls.__name__} has a port named {name}, which a node uses itself."
-                )
+                raise TypeError(f"{cls.__name__} has a port named {name}, which a node uses itself.")
         ports = cls.ports | declared
-        last = {
-            name: port for name, port in ports.items() if getattr(port, "place", "") == "bottom"
-        }
+        last = {name: port for name, port in ports.items() if getattr(port, "place", "") == "bottom"}
         cls.ports = {name: port for name, port in ports.items() if name not in last} | last
 
-    def __init__(
-        self, graph: Graph, *, port_specs: dict[str, In | Out | Stack] | None = None
-    ) -> None:
+    def __init__(self, graph: Graph, *, port_specs: dict[str, In | Out | Stack] | None = None) -> None:
         self.graph = graph
         self.port_specs = self.ports if port_specs is None else port_specs
-        self._run: object | None = None
-        self._worker: ThreadPoolExecutor | None = None
-        self._stack_choices: dict[tuple[str, str], tuple[tuple | dict[str, str], object]] = {}
+        self.run_token: object | None = None
+        self.background_executor: ThreadPoolExecutor | None = None
+        self.stack_choices: dict[tuple[str, str], tuple[tuple | dict[str, str], object]] = {}
         self.locked: set[str] = set()
-        self.inputs = {
-            name: copy.copy(port) for name, port in self.port_specs.items() if isinstance(port, In)
-        }
+        self.inputs = {name: copy.copy(port) for name, port in self.port_specs.items() if isinstance(port, In)}
         self.required_inputs = {name for name, port in self.inputs.items() if port.is_required}
-        self.outputs = {
-            name: port for name, port in self.port_specs.items() if isinstance(port, Out)
-        }
+        self.outputs = {name: port for name, port in self.port_specs.items() if isinstance(port, Out)}
         # Stable row keys in display order.
         self.stacks: dict[str, list[int]] = {
             name: [] for name, port in self.port_specs.items() if isinstance(port, Stack)
@@ -91,7 +79,7 @@ class Node:
         self.sent_types: dict[str, DataType] = {}
         # Each job of background work whose result has yet to reach the thread of the graph, by
         # a token of the job.
-        self._jobs = {}
+        self.background_jobs = {}
 
     def start(self) -> None:
         """Acquire resources for this run. The graph calls stop() on pause or removal."""
@@ -149,17 +137,13 @@ class Node:
         self.values[port] = self.inputs[port].receive(value)
         self.graph.changed(self, port)
 
-    def set_stack_choices(
-        self, stack: str, port: str, choices: tuple | dict[str, str], default: object
-    ) -> None:
+    def set_stack_choices(self, stack: str, port: str, choices: tuple | dict[str, str], default: object) -> None:
         """Configure a choice input for current and future rows of this instance."""
-        self._stack_choices[stack, port] = choices, default
+        self.stack_choices[stack, port] = choices, default
         for entry in getattr(self, stack):
             name = entry.port(port)
             self.inputs[name].default = default
-            self.set_choices(
-                name, choices, self.values[name] if self.values[name] in choices else default
-            )
+            self.set_choices(name, choices, self.values[name] if self.values[name] in choices else default)
 
     def is_wired(self, port: str) -> bool:
         """Return whether a link feeds this input."""
@@ -200,14 +184,12 @@ class Node:
         is full, a worker waits for space unless should_block=False requests an immediate False.
         The graph handles callback exceptions as node failures.
         """
-        run = self._run
+        run = self.run_token
 
-        def current():
-            return run is not None and self._run is run and (active is None or active())
+        def current() -> bool:
+            return run is not None and self.run_token is run and (active is None or active())
 
-        return self.graph.queue(
-            partial(action, *args), self, active=current, should_block=should_block
-        )
+        return self.graph.queue(partial(action, *args), self, active=current, should_block=should_block)
 
     def background(
         self,
@@ -227,40 +209,40 @@ class Node:
         finishes, the graph discards its result or exception. If work or done raises,
         the graph calls on_error() before it reports the exception.
         """
-        if self._worker is None:
-            self._worker = ThreadPoolExecutor(1, thread_name_prefix=type(self).__name__)
+        if self.background_executor is None:
+            self.background_executor = ThreadPoolExecutor(1, thread_name_prefix=type(self).__name__)
         if should_keep_latest:
-            for token, job in list(self._jobs.items()):
+            for token, job in list(self.background_jobs.items()):
                 if job.cancel():
-                    del self._jobs[token]
-        elif len(self._jobs) >= BACKLOG:
+                    del self.background_jobs[token]
+        elif len(self.background_jobs) >= BACKLOG:
             raise ValueError("The job queue is full.")
-        run, token = self._run, object()
+        run, token = self.run_token, object()
 
-        def settle(result, failed):
+        def settle(result: Result | Exception, failed: bool, /) -> None:  # noqa: FBT001 - Node.post delivers callback arguments by position.
             """Deliver the result or raise the worker exception on the graph thread."""
-            self._jobs.pop(token, None)
+            self.background_jobs.pop(token, None)
             self.graph.release()
             if active is not None and not active():
                 return
             try:
                 if failed:
-                    raise result
+                    raise cast("Exception", result)  # noqa: TRY301 - Run the error callback for both worker and delivery failures.
                 if done is not None:
-                    done(result)
+                    done(cast("Result", result))
             except Exception:
                 if on_error is not None:
                     on_error()
                 raise
 
-        def job():
+        def job() -> None:
             try:
                 result, failed = work(), False
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - Deliver worker failures on the graph thread.
                 result, failed = error, True
-            self.post(settle, result, failed, active=lambda: self._run is run)
+            self.post(settle, result, failed, active=lambda: self.run_token is run)
 
-        self._jobs[token] = self._worker.submit(job)
+        self.background_jobs[token] = self.background_executor.submit(job)
 
 
 class ObjectNode(Node):
@@ -287,14 +269,11 @@ class Missing(Node):
     The saved links supply the input and output port names.
     """
 
-    def __init__(
-        self, graph: Graph, saved: dict, inputs: Iterable[str], outputs: Iterable[str]
-    ) -> None:
+    def __init__(self, graph: Graph, saved: dict, inputs: Iterable[str], outputs: Iterable[str]) -> None:
         self.saved = {key: saved[key] for key in SAVED if key in saved}
         self.TITLE = f"{saved['kind'].rpartition('.')[2]} (missing)"
         ports: dict[str, In | Out | Stack] = {
-            name: In(Trigger if count > 1 else types.Any, None)
-            for name, count in Counter(inputs).items()
+            name: In(Trigger if count > 1 else types.Any, None) for name, count in Counter(inputs).items()
         }
         ports |= {name: Out(types.Any) for name in outputs}
         for name, port in ports.items():
@@ -314,14 +293,11 @@ def node_kinds(classes: Iterable[type[Node]], known: dict[str, type[Node]] | Non
     for cls in classes:
         kind = vars(cls).get("KIND")
         if not isinstance(kind, str) or not re.fullmatch(r"[\w-]+(?:\.[\w-]+)+", kind):
-            raise ValueError(
-                f"{cls.__module__}.{cls.__name__} must declare a plugin-qualified KIND."
-            )
+            raise ValueError(f"{cls.__module__}.{cls.__name__} must declare a plugin-qualified KIND.")
         owner = kinds.setdefault(kind, cls)
         if owner is not cls:
             raise ValueError(
-                f"{owner.__module__}.{owner.__name__} and {cls.__module__}.{cls.__name__} "
-                f"both declare KIND {kind!r}."
+                f"{owner.__module__}.{owner.__name__} and {cls.__module__}.{cls.__name__} both declare KIND {kind!r}."
             )
     return kinds
 
@@ -329,10 +305,12 @@ def node_kinds(classes: Iterable[type[Node]], known: dict[str, type[Node]] | Non
 class Failure(str):
     """The message of a failure: the class name of the node that failed, then the detail."""
 
+    __slots__ = ("detail", "node")
+
     detail: str
     node: Node
 
-    def __new__(cls, detail: str, node: Node) -> Failure:
+    def __new__(cls, detail: str, node: Node) -> Self:
         message = super().__new__(cls, type(node).__name__ + detail)
         message.detail = detail
         message.node = node

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import numpy as np
 import pytest
 from PyQt6.QtGui import QImage
@@ -8,7 +10,7 @@ from labdag.plugins.default.functions import Convert
 from labdag.plugins.default.functions import graphics as tools
 
 
-def transform(node, **inputs):
+def transform(node: type, **inputs: object):
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(node)
@@ -31,7 +33,8 @@ def test_convert_round_trips_pixels_and_handles_row_padding():
     graph.flush()
     image, result = source.sent["out"], sink.sent["out"]
     assert isinstance(image, Image)
-    assert image.width() == 5 and image.height() == 3
+    assert image.width() == 5
+    assert image.height() == 3
     np.testing.assert_array_equal(result[..., :3], original)
     assert np.all(result[..., 3] == 255)
     original[:] = 0
@@ -64,7 +67,7 @@ def test_bgr_round_trip_preserves_colors_across_padded_rows():
         (tools.Invert, {}, [[235, 215, 195], [175, 155, 135]]),
     ],
 )
-def test_image_pixel_transforms(node, inputs, expected):
+def test_image_pixel_transforms(node: type, inputs: dict, expected: list):
     data = np.array([[20, 40, 60], [80, 100, 120]], np.uint8)
     source = transform(Convert, to="Image", value=data)
     image = transform(node, value=source, **inputs)
@@ -84,7 +87,7 @@ def test_resize_scales_full_image_to_exact_dimensions():
 
 
 @pytest.mark.parametrize(("port", "value"), [("width", 0), ("height", 1.5), ("width", np.inf)])
-def test_resize_reports_invalid_dimensions_and_recovers(port, value):
+def test_resize_reports_invalid_dimensions_and_recovers(port: str, value: float):
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(tools.Resize)
@@ -108,7 +111,7 @@ def test_grayscale_preserves_alpha():
 
 
 @pytest.mark.parametrize("bad", [np.empty((0, 2)), np.zeros((1, 4, 2)), np.array([[np.nan]])])
-def test_array_to_image_reports_bad_pixels_and_recovers(bad):
+def test_array_to_image_reports_bad_pixels_and_recovers(bad: np.ndarray):
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(Convert)
@@ -116,7 +119,8 @@ def test_array_to_image_reports_bad_pixels_and_recovers(bad):
     graph.play()
     node.value = bad
     graph.flush()
-    assert len(errors) == 1 and "out" not in node.sent
+    assert len(errors) == 1
+    assert "out" not in node.sent
     node.value = np.array([[42]])
     graph.flush()
     assert node.sent["out"].pixelColor(0, 0).red() == 42

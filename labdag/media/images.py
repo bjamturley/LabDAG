@@ -21,15 +21,17 @@ from PyQt6.QtWidgets import QApplication, QWidget
 
 import labdag as ld
 
+IMAGE_DIMENSIONS = 2
+RGB_CHANNELS = 3
+RGBA_CHANNELS = 4
 
-def pixels(image, *, is_bgr=False):
+
+def pixels(image: QImage, *, is_bgr: bool = False):
     """Copies the pixels into an RGBA array, or a three-channel BGR array."""
-    channels = 3 if is_bgr else 4
+    channels = RGB_CHANNELS if is_bgr else RGBA_CHANNELS
     if image.isNull():
         return np.empty((0, 0, channels), np.uint8)
-    frame = image.convertToFormat(
-        QImage.Format.Format_BGR888 if is_bgr else QImage.Format.Format_RGBA8888
-    )
+    frame = image.convertToFormat(QImage.Format.Format_BGR888 if is_bgr else QImage.Format.Format_RGBA8888)
     data = frame.constBits().asarray(frame.sizeInBytes())
     return np.ndarray(
         (frame.height(), frame.width(), channels),
@@ -56,12 +58,12 @@ class Image(QImage):
     def from_array(cls, data: np.ndarray, *, is_bgr: bool = False) -> Image:
         """Copies grayscale, RGB, or RGBA pixels. Set is_bgr for three-channel BGR input."""
         if not isinstance(data, np.ndarray):
-            raise ValueError("Image conversion requires an array.")
-        if data.ndim == 2:
+            raise ValueError("Image conversion requires an array.")  # noqa: TRY004 - Port conversion reports invalid input with ValueError.
+        if data.ndim == IMAGE_DIMENSIONS:
             encoding = QImage.Format.Format_Grayscale8
-        elif data.ndim == 3 and data.shape[2] == 3:
+        elif data.ndim == IMAGE_DIMENSIONS + 1 and data.shape[-1] == RGB_CHANNELS:
             encoding = QImage.Format.Format_BGR888 if is_bgr else QImage.Format.Format_RGB888
-        elif data.ndim == 3 and data.shape[2] == 4:
+        elif data.ndim == IMAGE_DIMENSIONS + 1 and data.shape[-1] == RGBA_CHANNELS:
             encoding = QImage.Format.Format_RGBA8888
         else:
             raise ValueError("Expected a height by width array of grayscale, RGB, or RGBA pixels.")
@@ -143,7 +145,7 @@ class ImageView(QWidget):
         target.moveCenter(self.rect().center())
         return target
 
-    def paintEvent(self, event: QPaintEvent) -> None:
+    def paintEvent(self, _event: QPaintEvent) -> None:
         painter = QPainter(self)
         painter.fillRect(self.rect(), Qt.GlobalColor.black)
         if self.image is not None:
@@ -179,11 +181,11 @@ def drawing_application():
         args = [] if sys.platform in {"win32", "darwin"} else ["-platform", "offscreen"]
         app = QApplication(["labdag", *args])
     if not isinstance(app, QGuiApplication):
-        raise RuntimeError("Drawing text on images requires a QGuiApplication.")
+        raise RuntimeError("Drawing text on images requires a QGuiApplication.")  # noqa: TRY004 - The existing Qt application controls font availability.
     return app
 
 
-def draw_label(painter, image, x, y, label, color, *, above=False):
+def draw_label(painter: QPainter, image: QImage, x: float, y: float, label: str, color: QColor, *, above: bool = False):
     """Draws a label at a source pixel and keeps it inside the image."""
     metrics = painter.fontMetrics()
     width, height = metrics.horizontalAdvance(label) + 6, metrics.height() + 2

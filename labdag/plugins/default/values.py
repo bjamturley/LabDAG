@@ -1,12 +1,14 @@
 """Nodes for primitive values."""
 
+from __future__ import annotations
+
 import labdag as ld
 
 
-def holder(kind_id, kind, *, drop_files=()):
+def holder(kind_id: str, kind: ld.DataType, *, drop_files: tuple[str, ...] = ()):
     """Builds the node that holds a value of a type and sends it on."""
 
-    def update(self, ports):
+    def update(self: ld.Node, _ports: set[str]) -> None:
         self.out = self.value
 
     return type(
@@ -37,5 +39,5 @@ class Textfield(ld.Node):
     text = ld.In(ld.Text, is_multiline=True)
     out = ld.Out(ld.Text, like="text")
 
-    def update(self, ports):
+    def update(self: ld.Node, _ports: set[str]):
         self.out = self.text

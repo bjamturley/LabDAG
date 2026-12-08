@@ -1,9 +1,15 @@
 """Live images from a selected camera."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import labdag as ld
 from labdag.media.images import Image, ImagePreview, ImageType
+from labdag.plugins.default._devices import CaptureSource
 
-from .._devices import CaptureSource
+if TYPE_CHECKING:
+    from PyQt6.QtMultimedia import QCameraDevice, QVideoFrame
 
 MENU = "system"
 
@@ -20,27 +26,27 @@ class Camera(ImagePreview, CaptureSource):
         self.session = None
 
     def available_devices(self):
-        from PyQt6.QtMultimedia import QMediaDevices
+        from PyQt6.QtMultimedia import QMediaDevices  # noqa: PLC0415 - Load the multimedia backend on device access.
 
         for device in sorted(QMediaDevices.videoInputs(), key=lambda device: bytes(device.id())):
             yield device.description(), device
 
-    def device_key(self, label, device):
+    def device_key(self, _label: str, device: QCameraDevice):
         return bytes(device.id()).hex()
 
-    def capture(self, frame):
+    def capture(self, frame: QVideoFrame):
         if frame.isValid():
             image = frame.toImage()
             if not image.isNull():
                 self.out = Image(image)
 
-    def media_error(self, error, message):
+    def media_error(self, _error: object, message: str):
         self.active = None
         self.report(message)
 
     def start(self):
         self.stop()
-        from PyQt6.QtMultimedia import QCamera, QMediaCaptureSession, QMediaDevices, QVideoSink
+        from PyQt6.QtMultimedia import QCamera, QMediaCaptureSession, QMediaDevices, QVideoSink  # noqa: PLC0415 - Load the multimedia backend on device access.
 
         device = self.selected_device()
         if device is None:
@@ -62,7 +68,7 @@ class Camera(ImagePreview, CaptureSource):
             self.stop()
             raise
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "device" in ports and self.device != self.active:
             self.graph.call(self.start)
 

@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+import pathlib
 import pickle
 from unittest.mock import Mock
 
@@ -14,7 +17,7 @@ from labdag.signals import Signal, SignalType
 
 
 @pytest.mark.parametrize("channels", [1, 2])
-def test_audio_file_preserves_samples_rate_and_channels(tmp_path, channels):
+def test_audio_file_preserves_samples_rate_and_channels(tmp_path: pathlib.Path, channels: int):
     samples = np.linspace(-1, 1, 8, dtype=np.float32)
     if channels == 2:
         samples = np.column_stack((samples, -samples))
@@ -23,7 +26,7 @@ def test_audio_file_preserves_samples_rate_and_channels(tmp_path, channels):
     clip = SignalType.load_file(str(path))
     assert clip.sample_rate == 32000
     np.testing.assert_array_equal(clip.samples, samples, strict=True)
-    restored = pickle.loads(pickle.dumps(clip))
+    restored = pickle.loads(pickle.dumps(clip))  # noqa: S301 - The test reads records it just wrote.
     assert restored.sample_rate == clip.sample_rate
     np.testing.assert_array_equal(restored.samples, samples, strict=True)
 
@@ -38,7 +41,8 @@ def test_signal_object_passes_signals_and_applies_rate_to_arrays():
     graph.play()
     graph.flush()
     clip = receiver.sent["out"]
-    assert clip is source.sent["out"] and clip.sample_rate == 8000
+    assert clip is source.sent["out"]
+    assert clip.sample_rate == 8000
     np.testing.assert_array_equal(clip.samples, source.value)
     preview = Mock()
     preview.width.return_value = 256
@@ -52,7 +56,8 @@ def test_signal_object_passes_signals_and_applies_rate_to_arrays():
     assert receiver.sent["out"] is stored
     source.sample_rate = 44100
     graph.flush()
-    assert source.sent["out"] is stored and stored.sample_rate == 24000
+    assert source.sent["out"] is stored
+    assert stored.sample_rate == 24000
     graph.disconnect(source, "out", receiver, "value")
     graph.flush()
     assert receiver.sent["out"] is None
@@ -61,7 +66,7 @@ def test_signal_object_passes_signals_and_applies_rate_to_arrays():
     graph.pause()
 
 
-def test_signal_object_restores_file_after_save_and_disconnect(tmp_path):
+def test_signal_object_restores_file_after_save_and_disconnect(tmp_path: pathlib.Path):
     path = tmp_path / "source.wav"
     sf.write(path, np.array([0.5, -0.25]), 22050, subtype="FLOAT")
     graph = Graph()
@@ -100,5 +105,6 @@ def test_signal_names_its_channels_and_gives_an_array_input_its_samples():
     graph.play()
     graph.flush()
     assert gain.sent["out"].channels == ("left", "right")
-    assert isinstance(mean.array, np.ndarray) and mean.sent["out"] == 1
+    assert isinstance(mean.array, np.ndarray)
+    assert mean.sent["out"] == 1
     graph.pause()

@@ -1,5 +1,7 @@
 """Orbitable wireframe previews for 3D geometry nodes."""
 
+from __future__ import annotations
+
 from math import cos, pi, sin
 
 import numpy as np
@@ -15,7 +17,7 @@ class MeshObject(GeometryObject):
     def figure(self):
         return MeshPreview()
 
-    def draw(self, figure):
+    def draw(self, figure: MeshPreview):
         value = self.out if self.graph.is_playing else self.current_value()
         figure.set_mesh(getattr(value, "mesh", value))
 
@@ -28,7 +30,7 @@ class MeshPreview(QWidget):
         self.pitch = pi / 8
         self.zoom = 1.0
         self.drag = None
-        self.setProperty("canvasInput", True)
+        self.setProperty("canvasInput", True)  # noqa: FBT003 - Qt takes the property value by position.
         self.setAccessibleName("Mesh preview")
         self.setToolTip("Drag to orbit · Scroll to zoom")
         self.setAccessibleDescription(self.toolTip())
@@ -46,7 +48,7 @@ class MeshPreview(QWidget):
             self.pairs = mesh.edges.ravel().tolist()
         self.update()
 
-    def paintEvent(self, event: QPaintEvent) -> None:
+    def paintEvent(self, _event: QPaintEvent) -> None:
         with QPainter(self) as painter:
             painter.fillRect(self.rect(), QColor("#20282b"))
             if self.mesh is None or not len(self.mesh.vertices):

@@ -1,11 +1,15 @@
+from __future__ import annotations
+
 import json
+import pathlib
 
 import numpy as np
 import pytest
+import trimesh
 from PyQt6.QtCore import QPoint, QPointF, Qt
 from PyQt6.QtGui import QWheelEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QFileDialog, QToolButton
+from PyQt6.QtWidgets import QApplication, QFileDialog, QToolButton, QWidget
 
 import labdag as ld
 from labdag import geometry as planar
@@ -19,8 +23,9 @@ from labdag.ui.scene import Scene
 from labdag.ui.window import Window
 
 
+@pytest.mark.usefixtures("app")
 def test_mesh_file_picker_reloads_the_file_and_keeps_it_after_a_failed_import(
-    app, tmp_path, monkeypatch
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ):
     scene = Scene({"geometry": [nodes.Mesh, nodes.Cube]})
     scene.add(nodes.Mesh, QPointF())
@@ -30,7 +35,7 @@ def test_mesh_file_picker_reloads_the_file_and_keeps_it_after_a_failed_import(
     path = tmp_path / "four corners.obj"
     path.write_text("v 0 0 2\nv 2 0 2\nv 2 2 2\nv 0 2 2\nf 1 2 3 4\n", encoding="ascii")
 
-    def choose(parent, title, directory, filters):
+    def choose(_parent: QWidget | None, _title: str, _directory: str, filters: str) -> tuple:
         assert all(f"*{ext}" in filters for ext in spatial.MESH_SUFFIXES)
         return str(path), filters
 
@@ -46,7 +51,8 @@ def test_mesh_file_picker_reloads_the_file_and_keeps_it_after_a_failed_import(
     bad.write_text("v 0 0 0\n", encoding="ascii")
     with pytest.raises(ValueError, match="no mesh faces"):
         graph.set_file(mesh, "value", str(bad))
-    assert mesh.files == {"value": str(path)} and len(mesh.value.faces) == 2
+    assert mesh.files == {"value": str(path)}
+    assert len(mesh.value.faces) == 2
 
     graph.connect(cube, "out", mesh, "value")
     graph.play()
@@ -65,13 +71,13 @@ def test_mesh_file_picker_reloads_the_file_and_keeps_it_after_a_failed_import(
     assert mesh.sent["out"].center().z == pytest.approx(8)
     restored.set_file(mesh, "value", "")
     restored.flush()
-    assert not mesh.files and len(mesh.sent["out"].faces) == 0
+    assert not mesh.files
+    assert len(mesh.sent["out"].faces) == 0
     graph.pause()
 
 
 @pytest.mark.parametrize("suffix", [".stl", ".ply", ".off", ".glb", ".gltf"])
-def test_read_mesh_files_in_scene_coordinates(tmp_path, suffix):
-    import trimesh
+def test_read_mesh_files_in_scene_coordinates(tmp_path: pathlib.Path, suffix: str):
 
     path = tmp_path / f"model{suffix}"
     surface = trimesh.creation.box(extents=[2, 4, 6])
@@ -159,21 +165,23 @@ def test_mesh_component_and_local_geometry_values_survive_copy_and_reload():
     graph.play()
     graph.flush()
     assert receiver.mesh is sphere.value.mesh
-    assert center.shape is sphere.value and center.sent["out"] == point
+    assert center.shape is sphere.value
+    assert center.sent["out"] == point
     copied = Graph().load(json.loads(json.dumps(graph.dump([receiver]))), classes)
     np.testing.assert_equal(copied[0].mesh.faces, receiver.mesh.faces)
     loaded = Graph(failed=pytest.fail)
     a, b, c, d, _ = loaded.load(json.loads(json.dumps(graph.dump())), classes)
     loaded.play()
     loaded.flush()
-    assert a.sent["out"] == cube.value and b.sent["out"] == sphere.value
+    assert a.sent["out"] == cube.value
+    assert b.sent["out"] == sphere.value
     np.testing.assert_equal(c.sent["vertices_out"], mesh.value.vertices)
     np.testing.assert_equal(c.sent["faces_out"], mesh.value.faces)
     assert d.mesh is b.value.mesh
 
 
 @pytest.mark.parametrize("resolution", [3, 8, 31])
-def test_sphere_tessellation_is_closed_with_outward_normals(resolution):
+def test_sphere_tessellation_is_closed_with_outward_normals(resolution: int):
     center = spatial.Point3D(3, 1, -4)
     sphere = spatial.Sphere(center, 2.5, resolution)
     mesh = sphere.mesh
@@ -235,9 +243,7 @@ def test_local_mesh_and_point_distance_survive_reload_and_recover_after_bad_face
     graph.flush()
 
     loaded = Graph(failed=pytest.fail)
-    mesh, center, distance = loaded.load(
-        json.loads(json.dumps(graph.dump())), [nodes.Mesh, Center, Distance]
-    )
+    mesh, center, distance = loaded.load(json.loads(json.dumps(graph.dump())), [nodes.Mesh, Center, Distance])
     loaded.play()
     loaded.flush()
     np.testing.assert_equal(mesh.sent["faces_out"], [[2, 1, 0]])
@@ -259,12 +265,12 @@ def test_local_mesh_and_point_distance_survive_reload_and_recover_after_bad_face
         ([(0, 0, 0)] * 3, [[0, 1, -1]], "outside"),
     ],
 )
-def test_invalid_mesh_inputs(vertices, faces, error):
+def test_invalid_mesh_inputs(vertices: list, faces: list, error: str):
     with pytest.raises(ValueError, match=error):
         spatial.Mesh(vertices, faces)
 
 
-def test_mesh_preview_in_the_canvas_orbits_zooms_and_tracks_paused_edits(app):
+def test_mesh_preview_in_the_canvas_orbits_zooms_and_tracks_paused_edits(app: QApplication):
     window = Window({"geometry": [nodes.Sphere, nodes.Mesh]})
     window.show()
     scene, view = window.scene, window.view

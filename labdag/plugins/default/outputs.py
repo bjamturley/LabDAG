@@ -1,5 +1,7 @@
 """Sound, notifications, and files."""
 
+from __future__ import annotations
+
 import logging
 import pathlib
 import pickle
@@ -34,7 +36,7 @@ class Speaker:
     """An open output device that plays the sound queued on it."""
 
     def __init__(self, device: int, channels: int):
-        import sounddevice as sd
+        import sounddevice as sd  # noqa: PLC0415 - Load the native audio library on first use.
 
         self.channels = channels
         self.queued = deque()
@@ -53,7 +55,7 @@ class Speaker:
             self.stream.close()
             raise
 
-    def queue(self, sound):
+    def queue(self, sound: Signal | np.ndarray):
         source = Signal.of(sound)
         data = source.samples
         if not len(data):
@@ -68,7 +70,7 @@ class Speaker:
         with self.lock:
             self.queued.append(clip)
 
-    def play(self, out, frames, time, status):
+    def play(self, out: np.ndarray, frames: int, _time: object, _status: object):
         """Fills the next block of the stream from the queued sound, then with silence."""
         filled = 0
         with self.lock:
@@ -104,12 +106,12 @@ class Speakers(ld.Node):
     sound = ld.In(SignalType)
     speakers = ld.Stack(device=Device(ld.Text))
 
-    def __init__(self, graph):
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.devices = {}
         default = ""
         try:
-            import sounddevice as sd
+            import sounddevice as sd  # noqa: PLC0415 - Load the native audio library on first use.
 
             host = sd.default.hostapi
             self.devices = {
@@ -118,10 +120,8 @@ class Speakers(ld.Node):
                 if device["hostapi"] == host and device["max_output_channels"]
             }
             default_index = sd.default.device[1]
-            default = next(
-                (name for name, (i, _) in self.devices.items() if i == default_index), ""
-            )
-        except Exception as error:
+            default = next((name for name, (i, _) in self.devices.items() if i == default_index), "")
+        except Exception as error:  # noqa: BLE001 - Device discovery can fail in the native audio driver.
             logging.getLogger(__name__).warning("Audio device discovery failed: %s", error)
         choices = tuple(self.devices)
         if not default:
@@ -138,7 +138,7 @@ class Speakers(ld.Node):
                 raise ValueError(f"No available audio output for {device!r}.")
             self.open[device] = Speaker(*self.devices[device])
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "speakers" in ports or any(row.has_changed(ports, "device") for row in self.speakers):
             self.graph.call(self.start)
         if "sound" not in ports or self.sound is None:
@@ -167,7 +167,7 @@ class Notification(ld.Node):
         self.tray = QSystemTrayIcon(icon)
         self.tray.show()
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "text" in ports:
             self.tray.showMessage("LabDAG", str(self.text))
 
@@ -196,7 +196,7 @@ class Email(ld.Node):
     body = ld.In(ld.Text, is_multiline=True)
     send = ld.In(ld.Trigger)
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "send" not in ports:
             return
         recipient = (self.to or "").strip()
@@ -221,7 +221,7 @@ class Email(ld.Node):
         self.background(partial(self.deliver, message, host, port, self.username, self.password))
 
     @staticmethod
-    def deliver(message, host, port, username, password):
+    def deliver(message: EmailMessage, host: str, port: int, username: str, password: str) -> None:
         context = ssl.create_default_context()
         if port == smtplib.SMTP_SSL_PORT:
             connection = smtplib.SMTP_SSL(host, port, timeout=SMTP_TIMEOUT, context=context)
@@ -248,16 +248,16 @@ class SaveTable(ld.Node):
     table = ld.In(TableType)
     path = ld.In(ld.Path)
     format = ld.In(ld.Text, "CSV", choices=("CSV", "SQLite", "XLSX"))
-    overwrite = ld.In(ld.Bool, False)
+    overwrite = ld.In(ld.Bool, default=False)
 
-    def __init__(self, graph):
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.saves = deque()
         self.export = TableExport()
         # One thread at a time uses the export.
         self.lock = threading.Lock()
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         replace = self.overwrite and "overwrite" in ports
         if self.table is None or ("table" not in ports and not replace):
             return
@@ -276,17 +276,18 @@ class SaveTable(ld.Node):
     def write(self):
         self.background(partial(self.save, self.saves), self.wrote)
 
-    def save(self, saves):
+    def save(self, saves: deque):
         """Runs the oldest of the saves on the worker thread, and returns its failure."""
         with self.lock:
             try:
                 if saves:
-                    self.export.save(*saves[0])
-            except Exception as error:
+                    table, path, file_format, overwrite = saves[0]
+                    self.export.save(table, path, file_format, overwrite=overwrite)
+            except Exception as error:  # noqa: BLE001 - Return the export failure to the graph thread.
                 return error
         return None
 
-    def wrote(self, error):
+    def wrote(self, error: Exception | None):
         self.saves.popleft()
         if self.saves:
             self.write()
@@ -297,7 +298,8 @@ class SaveTable(ld.Node):
         with self.lock:
             try:
                 for save in self.saves:
-                    self.export.save(*save)
+                    table, path, file_format, overwrite = save
+                    self.export.save(table, path, file_format, overwrite=overwrite)
             finally:
                 # A save that starts late on the worker thread finds no work.
                 self.saves.clear()
@@ -328,7 +330,7 @@ class SaveAudio(ld.Node):
         """Open the encoder once the first audio block supplies its rate and channel count."""
         if first is None:
             return
-        import soundfile as sf
+        import soundfile as sf  # noqa: PLC0415 - Load the native audio library on first use.
 
         subtype = {"WAV": "PCM_16", "FLAC": "PCM_16", "OGG": "VORBIS"}[self.format]
         file = QSaveFile(self.path)
@@ -351,7 +353,7 @@ class SaveAudio(ld.Node):
             raise
         self.file = file
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if self.file is not None and self.path != self.file.fileName():
             self.stop()
         if "sound" not in ports or self.sound is None:
@@ -374,9 +376,7 @@ class SaveAudio(ld.Node):
             self.encoder.samplerate,
             self.encoder.channels,
         ):
-            raise ValueError(
-                "Choose a new path for a different format, sample rate, or channel count."
-            )
+            raise ValueError("Choose a new path for a different format, sample rate, or channel count.")
         try:
             self.encoder.write(np.clip(data, -1, 1))
         except Exception:
@@ -403,7 +403,7 @@ class SaveImage(ld.Node):
     path = ld.In(ld.Path)
     format = ld.In(ld.Text, "PNG", choices=("PNG", "JPEG", "BMP"))
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "image" not in ports or self.image is None:
             return
         if not self.path:
@@ -432,7 +432,7 @@ class SaveVideo(ld.Node):
     path = ld.In(ld.Path)
     format = ld.In(ld.Text, "H.264", choices=("H.264", "MPEG-4"))
     fps = ld.In(ld.Number, 30)
-    overwrite = ld.In(ld.Bool, False)
+    overwrite = ld.In(ld.Bool, default=False)
 
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
@@ -452,7 +452,7 @@ class SaveVideo(ld.Node):
     def hidden_ports(self):
         return {"fps"} if self.graph.input_type(self, "frames") == ImageBufferType else set()
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         clip = self.frames
         if self.recording and (self.recording.path != self.path or clip is None):
             self.stop()
@@ -478,9 +478,7 @@ class SaveVideo(ld.Node):
         if self.recording is None:
             self.start(ImageBuffer(frames, fps))
         elif (self.format, fps) != (self.recording.codec, self.recording.fps):
-            raise ValueError(
-                "Turn on overwrite or choose a new path to change the format or frame rate."
-            )
+            raise ValueError("Turn on overwrite or choose a new path to change the format or frame rate.")
         else:
             for image in frames:
                 self.recording.send(image)
@@ -499,17 +497,19 @@ class SaveRaw(ld.Node):
     value = ld.In(ld.Any)
     path = ld.In(ld.Path)
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "value" not in ports:
             return
         if not self.path:
             raise ValueError("Missing file path.")
         record = pickle.dumps(self.value, protocol=pickle.HIGHEST_PROTOCOL)
-        with open(self.path, "ab", buffering=0) as file:
+        with pathlib.Path(self.path).open("ab", buffering=0) as file:
             start = file.tell()
             try:
-                if file.write(record) != len(record):
-                    raise OSError("Incomplete raw record.")
+                written = file.write(record)
             except OSError:
                 file.truncate(start)
                 raise
+            if written != len(record):
+                file.truncate(start)
+                raise OSError("Incomplete raw record.")

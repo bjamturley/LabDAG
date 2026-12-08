@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+import pathlib
 import pickle
 import smtplib
 import ssl
@@ -9,7 +12,9 @@ from unittest.mock import MagicMock, Mock
 import numpy as np
 import pytest
 import soundfile as sf
+from PyQt6.QtCore import QRectF, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter
+from PyQt6.QtWidgets import QApplication
 
 from labdag.graph import Graph
 from labdag.media.images import Image
@@ -17,10 +22,11 @@ from labdag.plugins.default.figures import BarPlot, Heatmap, Histogram, LinePlot
 from labdag.plugins.default.outputs import Email, SaveAudio, SaveImage, SaveRaw, Speaker, Speakers
 from labdag.plugins.default.system import Day, Hour, Moment
 from labdag.signals import Signal
+from labdag.ui.chart import FigureView
 
 
 @pytest.mark.parametrize("port", [587, 465])
-def test_email_sends_the_message_from_each_trigger(monkeypatch, port):
+def test_email_sends_the_message_from_each_trigger(monkeypatch: pytest.MonkeyPatch, port: int):
     starttls, implicit = MagicMock(), MagicMock()
     monkeypatch.setattr(smtplib, "SMTP", starttls)
     monkeypatch.setattr(smtplib, "SMTP_SSL", implicit)
@@ -81,7 +87,7 @@ def test_email_credentials_round_trip_with_the_canvas_and_selection():
         assert (restored.username, restored.password) == ("lab", "test-password")
 
 
-def test_email_reports_tls_failure_before_login_or_delivery(monkeypatch):
+def test_email_reports_tls_failure_before_login_or_delivery(monkeypatch: pytest.MonkeyPatch):
     connect = MagicMock()
     monkeypatch.setattr(smtplib, "SMTP", connect)
     smtp = connect.return_value.__enter__.return_value
@@ -105,13 +111,13 @@ def test_email_reports_tls_failure_before_login_or_delivery(monkeypatch):
         graph.pause()
 
 
-@pytest.mark.parametrize("format", ["WAV", "FLAC", "OGG"])
-def test_save_audio_records_successive_blocks_with_channels_and_rate(tmp_path, format):
+@pytest.mark.parametrize("file_format", ["WAV", "FLAC", "OGG"])
+def test_save_audio_records_successive_blocks_with_channels_and_rate(tmp_path: pathlib.Path, file_format: str):
     errors = []
     graph = Graph(failed=errors.append)
     save = graph.add(SaveAudio)
-    path = tmp_path / f"clip.{format.lower()}"
-    save.path, save.format, save.sample_rate = str(path), format, 24000
+    path = tmp_path / f"clip.{file_format.lower()}"
+    save.path, save.format, save.sample_rate = str(path), file_format, 24000
     graph.play()
     graph.flush()
     assert not path.exists()
@@ -121,21 +127,23 @@ def test_save_audio_records_successive_blocks_with_channels_and_rate(tmp_path, f
         save.sound = block
         graph.flush()
     graph.pause()
-    assert save.file is None and save.encoder is None
+    assert save.file is None
+    assert save.encoder is None
     graph.play()
     graph.flush()
     graph.pause()
     assert not errors
     restored, rate = sf.read(path, always_2d=True)
-    assert sf.info(path).format == format
-    assert rate == 24000 and restored.shape == stereo.shape
-    if format == "OGG":
+    assert sf.info(path).format == file_format
+    assert rate == 24000
+    assert restored.shape == stereo.shape
+    if file_format == "OGG":
         assert np.sqrt(np.mean((restored - stereo) ** 2)) < 0.03
     else:
         np.testing.assert_allclose(restored, stereo, atol=1 / 32768)
 
 
-def test_save_audio_preserves_the_recording_when_settings_conflict(tmp_path):
+def test_save_audio_preserves_the_recording_when_settings_conflict(tmp_path: pathlib.Path):
     errors = []
     graph = Graph(failed=errors.append)
     save = graph.add(SaveAudio)
@@ -158,7 +166,9 @@ def test_save_audio_preserves_the_recording_when_settings_conflict(tmp_path):
     assert (sf.info(other).frames, sf.info(other).channels) == (2, 2)
 
 
-def test_save_audio_preserves_the_destination_if_the_encoder_fails(tmp_path, monkeypatch):
+def test_save_audio_preserves_the_destination_if_the_encoder_fails(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
     errors = []
     graph = Graph(failed=errors.append)
     save = graph.add(SaveAudio)
@@ -166,7 +176,7 @@ def test_save_audio_preserves_the_destination_if_the_encoder_fails(tmp_path, mon
     path.write_bytes(b"previous")
     save.path = str(path)
 
-    def fail(file, *args, **kwargs):
+    def fail(file: object, *_args: object, **_kwargs: object) -> None:
         file.write(b"partial")
         raise RuntimeError("Unsupported format settings")
 
@@ -179,7 +189,9 @@ def test_save_audio_preserves_the_destination_if_the_encoder_fails(tmp_path, mon
     assert path.read_bytes() == b"previous"
 
 
-def test_uploaded_audio_keeps_its_rate_and_channels_in_save_and_playback(tmp_path, monkeypatch):
+def test_uploaded_audio_keeps_its_rate_and_channels_in_save_and_playback(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
     driver = Mock()
     driver.default.hostapi, driver.default.device = 0, (0, 0)
     driver.query_devices.return_value = [{"name": "Stereo", "hostapi": 0, "max_output_channels": 2}]
@@ -195,7 +207,8 @@ def test_uploaded_audio_keeps_its_rate_and_channels_in_save_and_playback(tmp_pat
     graph.play()
     graph.flush()
     stream = driver.OutputStream.call_args.kwargs
-    assert stream["channels"] == 2 and stream["samplerate"] == 48000
+    assert stream["channels"] == 2
+    assert stream["samplerate"] == 48000
     played = np.empty((4, 2), np.float32)
     stream["callback"](played, len(played), None, None)
     np.testing.assert_array_equal(played[::2], data)
@@ -206,7 +219,7 @@ def test_uploaded_audio_keeps_its_rate_and_channels_in_save_and_playback(tmp_pat
     np.testing.assert_array_equal(saved, data)
 
 
-def test_speaker_renders_slow_audio_in_device_blocks(monkeypatch):
+def test_speaker_renders_slow_audio_in_device_blocks(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setitem(sys.modules, "sounddevice", Mock())
     speaker = Speaker(0, 1)
     speaker.queue(Signal(np.array([0.0, 1.0]), 1))
@@ -221,15 +234,15 @@ def test_speaker_renders_slow_audio_in_device_blocks(monkeypatch):
     np.testing.assert_array_equal(last[47999:, 0], [-1, 0, 0])
 
 
-@pytest.mark.parametrize(
-    ("format", "signature"), [("PNG", b"\x89PNG"), ("JPEG", b"\xff\xd8"), ("BMP", b"BM")]
-)
-def test_save_image_writes_the_latest_frame_in_the_chosen_format(tmp_path, format, signature):
+@pytest.mark.parametrize(("file_format", "signature"), [("PNG", b"\x89PNG"), ("JPEG", b"\xff\xd8"), ("BMP", b"BM")])
+def test_save_image_writes_the_latest_frame_in_the_chosen_format(
+    tmp_path: pathlib.Path, file_format: str, signature: bytes
+):
     errors = []
     graph = Graph(failed=errors.append)
     save = graph.add(SaveImage)
     path = tmp_path / "capture"
-    save.path, save.format = str(path), format
+    save.path, save.format = str(path), file_format
     graph.play()
     graph.flush()
     assert not path.exists()
@@ -238,22 +251,25 @@ def test_save_image_writes_the_latest_frame_in_the_chosen_format(tmp_path, forma
         image.fill(QColor(color))
         save.image = image
         graph.flush()
-    assert not errors and path.read_bytes().startswith(signature)
+    assert not errors
+    assert path.read_bytes().startswith(signature)
     restored = QImage(str(path))
-    assert restored.size() == image.size() and restored.pixelColor(0, 0).blue() > 245
+    assert restored.size() == image.size()
+    assert restored.pixelColor(0, 0).blue() > 245
     previous = path.read_bytes()
     save.image = Image()
     graph.flush()
-    assert errors and path.read_bytes() == previous
+    assert errors
+    assert path.read_bytes() == previous
     graph.pause()
 
 
 @pytest.fixture
-def marks(monkeypatch):
+def marks(monkeypatch: pytest.MonkeyPatch):
     positions = {}
     draw_text = QPainter.drawText
 
-    def record(painter, rect, flags, label):
+    def record(painter: QPainter, rect: QRectF, flags: Qt.AlignmentFlag, label: str) -> None:
         positions[label] = rect.center()
         draw_text(painter, rect, flags, label)
 
@@ -261,7 +277,7 @@ def marks(monkeypatch):
     return positions
 
 
-def preview_image(preview):
+def preview_image(preview: FigureView):
     """Renders at the plot's logical size regardless of the screen's pixel density."""
     image = QImage(preview.size(), QImage.Format.Format_RGB32)
     preview.render(image)
@@ -269,7 +285,8 @@ def preview_image(preview):
 
 
 @pytest.mark.parametrize("kind", [LinePlot, BarPlot, ScatterPlot])
-def test_plot_draws_both_series_on_one_scale(app, marks, kind):
+@pytest.mark.usefixtures("app")
+def test_plot_draws_both_series_on_one_scale(marks: dict, kind: type):
     graph = Graph()
     plot = graph.add(kind)
     graph.push(plot, "series")
@@ -294,8 +311,9 @@ def test_plot_draws_both_series_on_one_scale(app, marks, kind):
     graph.pop(plot, "series", 0)
     marks.clear()
     graph.flush()
-    assert "Control" not in marks and plot.sent["image"] != image
-    graph.send(plot, "clear", True)
+    assert "Control" not in marks
+    assert plot.sent["image"] != image
+    graph.send(plot, "clear", value=True)
     graph.flush()
     assert plot.sent["image"] is None
     second.y = np.array([5, 6])
@@ -304,7 +322,8 @@ def test_plot_draws_both_series_on_one_scale(app, marks, kind):
     graph.pause()
 
 
-def test_histogram_counts_groups_with_shared_edges(app, marks):
+@pytest.mark.usefixtures("app")
+def test_histogram_counts_groups_with_shared_edges(marks: dict):
     graph = Graph()
     plot = graph.add(Histogram)
     graph.push(plot, "series")
@@ -339,7 +358,7 @@ def test_histogram_counts_groups_with_shared_edges(app, marks):
     graph.pause()
 
 
-def test_heatmap_preserves_rows_columns_scale_and_missing_cells(app, marks):
+def test_heatmap_preserves_rows_columns_scale_and_missing_cells(app: QApplication, marks: dict):
     errors = []
     graph = Graph(failed=errors.append)
     plot = graph.add(Heatmap)
@@ -350,13 +369,14 @@ def test_heatmap_preserves_rows_columns_scale_and_missing_cells(app, marks):
     assert {"0", "2"} <= marks.keys()
     low, mid, high = (image.pixelColor(x, 60) for x in (30, 140, 235))
     assert len({color.name() for color in (low, mid, high)}) == 3
-    assert image.pixelColor(140, 160) == high and image.pixelColor(235, 160) == low
+    assert image.pixelColor(140, 160) == high
+    assert image.pixelColor(235, 160) == low
     assert image.pixelColor(30, 160) == app.palette().base().color()
     preview = plot.figure()
     preview.resize(image.size())
     plot.draw(preview)
     assert preview_image(preview) == image
-    graph.send(plot, "clear", True)
+    graph.send(plot, "clear", value=True)
     graph.flush()
     assert plot.sent["image"] is None
     plot.matrix = np.full((1, 2), 7)
@@ -368,12 +388,14 @@ def test_heatmap_preserves_rows_columns_scale_and_missing_cells(app, marks):
     assert not errors
     plot.matrix = np.arange(3)
     graph.flush()
-    assert len(errors) == 1 and "two-dimensional" in str(errors[0])
+    assert len(errors) == 1
+    assert "two-dimensional" in str(errors[0])
     graph.pause()
 
 
 @pytest.mark.parametrize("kind", [LinePlot, BarPlot, ScatterPlot])
-def test_plot_exports_aligned_x_axes_before_any_preview_opens(app, tmp_path, marks, kind):
+@pytest.mark.usefixtures("app")
+def test_plot_exports_aligned_x_axes_before_any_preview_opens(tmp_path: pathlib.Path, marks: dict, kind: type):
     graph = Graph()
     plot, save = graph.add(kind), graph.add(SaveImage)
     graph.push(plot, "axes")
@@ -388,7 +410,8 @@ def test_plot_exports_aligned_x_axes_before_any_preview_opens(app, tmp_path, mar
     graph.flush()
 
     image = plot.sent["image"]
-    assert isinstance(image, Image) and QImage(str(path)) == image
+    assert isinstance(image, Image)
+    assert QImage(str(path)) == image
     assert marks["s"].y() < marks["ID"].y()
     for number, letter in zip(first.x, second.x, strict=True):
         assert marks[str(number)].x() == marks[letter].x()
@@ -413,12 +436,14 @@ def test_plot_exports_aligned_x_axes_before_any_preview_opens(app, tmp_path, mar
     graph.flush()
     graph.push(plot, "axes")
     graph.flush()
-    assert marks["0"].x() == marks["10"].x() and marks["2"].x() == marks["110"].x()
+    assert marks["0"].x() == marks["10"].x()
+    assert marks["2"].x() == marks["110"].x()
     graph.pause()
 
 
 @pytest.mark.parametrize("kind", [LinePlot, BarPlot, ScatterPlot])
-def test_plot_shares_numeric_x_positions_in_preview_and_output(app, marks, kind):
+@pytest.mark.usefixtures("app")
+def test_plot_shares_numeric_x_positions_in_preview_and_output(marks: dict, kind: type):
     graph = Graph()
     plot = graph.add(kind)
     graph.push(plot, "axes")
@@ -445,7 +470,8 @@ def test_plot_shares_numeric_x_positions_in_preview_and_output(app, marks, kind)
     second.x = ["350.0", np.nan]
     marks.clear()
     graph.flush()
-    assert marks["250"].x() < marks["350.0"].x() and "nan" not in marks
+    assert marks["250"].x() < marks["350.0"].x()
+    assert "nan" not in marks
     second.x = ["A", "B", "C"]
     graph.flush()
     assert marks["B"].x() == marks["150"].x()
@@ -458,7 +484,7 @@ def test_plot_shares_numeric_x_positions_in_preview_and_output(app, marks, kind)
     graph.pause()
 
 
-def test_save_raw_appends_standalone_records_of_different_types(tmp_path):
+def test_save_raw_appends_standalone_records_of_different_types(tmp_path: pathlib.Path):
     errors = []
     graph = Graph(failed=errors.append)
     save = graph.add(SaveRaw)
@@ -478,17 +504,17 @@ def test_save_raw_appends_standalone_records_of_different_types(tmp_path):
     graph.pause()
     assert not errors
     with path.open("rb") as file:
-        assert [pickle.load(file) for _ in range(5)] == [False, 0, "", b"\x00\xff", None]
-        restored = pickle.load(file)
-        assert restored == stamps and list(map(str, restored)) == list(map(str, stamps))
-        restored_image, restored_array = pickle.load(file)
+        assert [pickle.load(file) for _ in range(5)] == [False, 0, "", b"\x00\xff", None]  # noqa: S301 - The test reads records it just wrote.
+        restored = pickle.load(file)  # noqa: S301 - The test reads records it just wrote.
+        assert restored == stamps
+        assert list(map(str, restored)) == list(map(str, stamps))
+        restored_image, restored_array = pickle.load(file)  # noqa: S301 - The test reads records it just wrote.
         assert isinstance(restored_image, Image)
-        assert (
-            restored_image.format() == image.format() and restored_image.text("subject") == "test"
-        )
-        assert restored_image.constBits().asstring(
+        assert restored_image.format() == image.format()
+        assert restored_image.text("subject") == "test"
+        assert restored_image.constBits().asstring(image.sizeInBytes()) == image.constBits().asstring(
             image.sizeInBytes()
-        ) == image.constBits().asstring(image.sizeInBytes())
+        )
         assert restored_image.pixelColor(0, 0) == image.pixelColor(0, 0)
         np.testing.assert_array_equal(restored_array, array, strict=True)
         assert not file.read()

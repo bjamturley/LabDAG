@@ -1,5 +1,7 @@
 """Event sources and controls."""
 
+from __future__ import annotations
+
 import heapq
 import math
 import threading
@@ -20,7 +22,7 @@ class Button(ld.Node):
     value = ld.In(ld.Trigger)
     out = ld.Out(ld.Trigger, like="value")
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "value" in ports:
             self.out = True
 
@@ -33,7 +35,7 @@ class Listener(ld.Node):
     out = ld.Out(ld.Any, like="value")
     trigger = ld.Out(ld.Trigger)
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "value" in ports:
             self.out = self.value
             self.trigger = True
@@ -59,7 +61,7 @@ class Delay(ld.Node):
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "trigger" not in ports:
             return
         seconds = self.duration * SECONDS[self.unit]
@@ -110,11 +112,8 @@ class Ticker:
         self.thread = threading.Thread(target=self.tick, daemon=True)
         self.thread.start()
 
-    def update(self, ports):
-        if any(
-            self.inputs[name].type == ld.Trigger or self.values[name] != self.paced[name]
-            for name in ports
-        ):
+    def update(self, ports: set[str]):
+        if any(self.inputs[name].type == ld.Trigger or self.values[name] != self.paced[name] for name in ports):
             self.paced = dict(self.values)
             self.changed.set()
 
@@ -148,7 +147,7 @@ class Clock(Ticker, ld.Node):
     KIND = "labdag.clock"
     every = ld.In(ld.Number, 1.0)
     unit = ld.In(ld.Text, "seconds", choices=tuple(SECONDS))
-    enabled = ld.In(ld.Bool, True)
+    enabled = ld.In(ld.Bool, default=True)
     out = ld.Out(ld.Trigger)
 
     def on_tick(self):
@@ -178,7 +177,7 @@ class Scheduler(ld.Node):
         self.armed.clear()
         self.touch()
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "clear" in ports:
             self.stop()
             self.armed.clear()
@@ -222,7 +221,7 @@ class Scheduler(ld.Node):
         if not pending:
             return
 
-        def wake():
+        def wake() -> None:
             self.post(self.touch, "due", active=lambda: self.alarm is alarm)
 
         # Recheck the wall clock during long waits so clock changes reach the schedule.

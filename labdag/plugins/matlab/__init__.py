@@ -1,14 +1,22 @@
 """Call a local MATLAB function from a LabDAG graph."""
 
+from __future__ import annotations
+
 import pathlib
 import threading
+from collections.abc import Sequence
 from functools import partial
 from queue import SimpleQueue
+from types import ModuleType
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 import labdag as ld
 from labdag.signals import Signal
+
+if TYPE_CHECKING:
+    from matlab.engine import MatlabEngine
 
 MENU = "MATLAB"
 SETUP = "https://www.mathworks.com/help/matlab/matlab_external/install-the-matlab-engine-for-python.html"
@@ -29,7 +37,7 @@ ARRAY_CLASSES = {
 }
 
 
-def snapshot(value, position):
+def snapshot(value: object, position: int):
     """Copy an argument on the graph thread before its source can reuse it."""
     if value is None:
         raise ValueError(f"Connect a value to argument {position} or remove its row.")
@@ -41,7 +49,7 @@ def snapshot(value, position):
         array = np.asarray(value)
         if array.dtype.name not in ARRAY_CLASSES:
             raise ValueError(f"Argument {position} has unsupported dtype {array.dtype}.")
-        if array.ndim < 2:
+        if array.ndim <= 1:
             array = array.reshape(array.size, 1)
         return np.array(array, dtype=array.dtype.newbyteorder("="), order="F", copy=True)
     if isinstance(value, int) and not -(2**63) <= value < 2**63:
@@ -51,14 +59,17 @@ def snapshot(value, position):
     raise TypeError(f"Argument {position} has unsupported type {type(value).__name__}.")
 
 
-def call_function(matlab, engine, path, args, count, stopped):
+def call_function(
+    matlab: ModuleType, engine: MatlabEngine, path: pathlib.Path, args: Sequence, count: int, stopped: threading.Event
+):
     engine.cd(str(path.parent), nargout=0)
     found = engine.which(path.stem)
     if not found or pathlib.Path(found).resolve() != path:
         raise ValueError(f"MATLAB resolved {path.stem} to {found!r}, expected {path}.")
 
     arguments = []
-    for value in args:
+    for argument in args:
+        value = argument
         if isinstance(value, np.ndarray):
             constructor = getattr(matlab, ARRAY_CLASSES[value.dtype.name])
             options = {"is_complex": True} if np.iscomplexobj(value) else {}
@@ -77,7 +88,8 @@ def call_function(matlab, engine, path, args, count, stopped):
     values = (result,) if count == 1 else result
     array_types = tuple(getattr(matlab, name) for name in set(ARRAY_CLASSES.values()))
     converted = []
-    for position, value in enumerate(values, 1):
+    for position, returned in enumerate(values, 1):
+        value = returned
         if isinstance(value, complex):
             value = np.array([[value]])
         elif isinstance(value, array_types):
@@ -117,7 +129,7 @@ class MATLABFunction(ld.Node):
         self.in_flight = False
         self.touch("busy")
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "busy" in ports:
             self.busy = False
         if "trigger" not in ports:
@@ -131,28 +143,26 @@ class MATLABFunction(ld.Node):
         outputs = tuple(self.outputs[row.port("out")] for row in self.results)
         if self.requests is None:
             self.requests = SimpleQueue()
-            threading.Thread(
-                target=self.work, args=(self.requests, self.stopped), name=self.TITLE, daemon=True
-            ).start()
+            threading.Thread(target=self.work, args=(self.requests, self.stopped), name=self.TITLE, daemon=True).start()
         self.in_flight = True
         self.busy = True
         self.requests.put((path, args, outputs))
 
-    def work(self, requests, stopped):
+    def work(self, requests: SimpleQueue, stopped: threading.Event):
         engine = None
         try:
             while (request := requests.get()) is not None and not stopped.is_set():
                 path, args, outputs = request
                 try:
                     if engine is None:
-                        import matlab.engine
+                        import matlab.engine  # noqa: PLC0415 - Start the optional MATLAB engine on the worker.
 
                         engine = matlab.engine.start_matlab()
                     if stopped.is_set():
                         break
                     values = call_function(matlab, engine, path, args, len(outputs), stopped)
                     deliver = partial(self.finish, path, outputs, values)
-                except Exception as error:
+                except Exception as error:  # noqa: BLE001 - Report backend failures to the graph thread.
                     if engine is None:
                         error = RuntimeError(f"Cannot start MATLAB: {error}. See {SETUP}")
                     elif isinstance(error, matlab.engine.RejectedExecutionError):
@@ -167,7 +177,7 @@ class MATLABFunction(ld.Node):
             if engine is not None:
                 engine.quit()
 
-    def finish(self, path, outputs, values, error=None):
+    def finish(self, path: pathlib.Path, outputs: Sequence, values: Sequence, error: Exception | None = None):
         self.in_flight = False
         try:
             if error is not None:

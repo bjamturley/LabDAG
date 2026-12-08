@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import NamedTuple
 
 import numpy as np
 from PyQt6.QtCore import QLineF, QPointF, QRectF, QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PyQt6.QtGui import QColor, QPainter, QPaintEvent, QPalette, QPen, QPolygonF, QResizeEvent
 from PyQt6.QtWidgets import QWidget
 
 from labdag.preview import SMALLEST, form
 from labdag.signals import Signal
+
+TICK_INTERVALS = 5
 
 INK = "#4c9be8"
 
@@ -25,19 +27,19 @@ class Series(NamedTuple):
 class FigureView(QWidget):
     resized = pyqtSignal(QSize, arguments=["size"])
 
-    def __init__(self, paint):
+    def __init__(self, paint: Callable):
         super().__init__()
         self.paint = paint
         self.args = ()
 
-    def set_plot(self, *args):
+    def set_plot(self, *args: object):
         self.args = args
         self.update()
 
-    def resizeEvent(self, event):
+    def resizeEvent(self, event: QResizeEvent):
         self.resized.emit(event.size())
 
-    def paintEvent(self, event):
+    def paintEvent(self, _event: QPaintEvent):
         with QPainter(self) as painter:
             painter.fillRect(self.rect(), self.palette().base())
             if self.args:
@@ -50,20 +52,20 @@ LABEL = 70
 AXIS_HEIGHT = 22
 
 
-def ticks(low, high):
+def ticks(low: float, high: float):
     """Lists round values that span a range in at most six steps."""
-    step = 10 ** np.floor(np.log10((high - low) / 5))
-    step *= next(scale for scale in (1, 2, 5, 10) if (high - low) / (step * scale) <= 5)
+    step = 10 ** np.floor(np.log10((high - low) / TICK_INTERVALS))
+    step *= next(scale for scale in (1, 2, 5, 10) if (high - low) / (step * scale) <= TICK_INTERVALS)
     return np.arange(np.ceil(low / step), np.floor(high / step) + 1) * step
 
 
-def thin(y, columns):
+def thin(y: np.ndarray, columns: int):
     """Picks the places and the values to draw of an array, for a plot some pixels wide.
 
     A long array keeps the low and the high of each stretch that shares a pixel.
     """
     size = y.size // max(columns, 1)
-    if size < 2:
+    if size <= 1:
         return np.arange(y.size), y
     starts = np.arange(0, y.size, size)
     edges = np.column_stack([np.minimum.reduceat(y, starts), np.maximum.reduceat(y, starts)])
@@ -73,16 +75,14 @@ def thin(y, columns):
 class Chart(FigureView):
     """A single-series chart for array and signal previews."""
 
-    def __init__(self, has_bars: bool, has_dots: bool) -> None:
+    def __init__(self, *, has_bars: bool, has_dots: bool) -> None:
         super().__init__(paint_chart)
         self.has_bars, self.has_dots = has_bars, has_dots
         self.samples = np.empty(0)
 
-    def plot(
-        self, axes: Sequence[tuple[str, Sequence[object] | np.ndarray]], y: np.ndarray
-    ) -> None:
+    def plot(self, axes: Sequence[tuple[str, Sequence[object] | np.ndarray]], y: np.ndarray) -> None:
         self.samples = y
-        self.set_plot(axes, [Series(y, "", QColor(INK))], self.has_bars, self.has_dots, False)
+        self.set_plot(axes, [Series(y, "", QColor(INK))], self.has_bars, self.has_dots, False)  # noqa: FBT003 - FigureView forwards the positional chart arguments.
 
 
 def plot_waveform(chart: Chart, signal: Signal | None) -> None:
@@ -106,7 +106,7 @@ def waveform_preview():
     return chart, lambda signal: plot_waveform(chart, signal)
 
 
-def numeric_positions(values):
+def numeric_positions(values: Sequence | np.ndarray):
     """Reads a one-dimensional numeric axis."""
     try:
         positions = np.asarray(values, float)
@@ -115,7 +115,7 @@ def numeric_positions(values):
     return positions if positions.ndim == 1 else None
 
 
-def sample_ticks(places, valid, spacing):
+def sample_ticks(places: np.ndarray, valid: np.ndarray, spacing: float):
     """Picks samples in X order with enough space between their labels."""
     indexes = np.flatnonzero(valid)
     indexes = indexes[np.argsort(places[indexes], kind="stable")]
@@ -127,7 +127,15 @@ def sample_ticks(places, valid, spacing):
 
 
 def paint_chart(
-    painter, rect, palette, axes, series, has_bars, has_dots, share_scale, bin_edges=None
+    painter: QPainter,
+    rect: QRectF,
+    palette: QPalette,
+    axes: Sequence[tuple[str, Sequence | np.ndarray]],
+    series: Sequence[Series],
+    has_bars: bool,  # noqa: FBT001 - FigureView passes the series options by position.
+    has_dots: bool,  # noqa: FBT001
+    share_scale: bool,  # noqa: FBT001
+    bin_edges: np.ndarray | None = None,
 ):
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     size = max(item.values.size for item in series)
@@ -145,12 +153,8 @@ def paint_chart(
     bounds = QRectF(0, 0, rect.width() / scale, rect.height() / scale)
     metrics = painter.fontMetrics()
     names = min(max(metrics.horizontalAdvance(name) for name, _ in axes) + 1, bounds.width() / 4)
-    frame = bounds.adjusted(
-        max(52, names + LABEL / 2 + 6), 10 + legend_height, -LABEL / 2, -24 - extra
-    )
-    places = (
-        numeric_positions(axes[0][1]) if shared or not has_bars or bin_edges is not None else None
-    )
+    frame = bounds.adjusted(max(52, names + LABEL / 2 + 6), 10 + legend_height, -LABEL / 2, -24 - extra)
+    places = numeric_positions(axes[0][1]) if shared or not has_bars or bin_edges is not None else None
     numbered = places is not None and places.size == size
     if not numbered:
         places = np.arange(size)
@@ -205,10 +209,10 @@ def paint_chart(
         pad = max(1, abs(left) * 0.01)
         left, right = left - pad, right + pad
 
-    def across(place):
+    def across(place: float | np.ndarray) -> float | np.ndarray:
         return frame.left() + (place - left) / (right - left) * frame.width()
 
-    def up(value):
+    def up(value: float | np.ndarray) -> float | np.ndarray:
         return frame.bottom() - (value - low) / (high - low) * frame.height()
 
     text = palette.text().color()
@@ -220,9 +224,7 @@ def paint_chart(
             painter.fillRect(QRectF(x, top + 6, 10, 10), item.color)
             painter.setPen(text)
             label = metrics.elidedText(item.label, Qt.TextElideMode.ElideRight, int(width - 20))
-            painter.drawText(
-                QRectF(x + 14, top, width - 20, AXIS_HEIGHT), Qt.AlignmentFlag.AlignVCenter, label
-            )
+            painter.drawText(QRectF(x + 14, top, width - 20, AXIS_HEIGHT), Qt.AlignmentFlag.AlignVCenter, label)
     side = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
     for tick in ticks(low, high):
         painter.setPen(RULE)
@@ -245,53 +247,64 @@ def paint_chart(
             marks = [(tick, f"{tick:g}") for tick in ticks(left, right)]
         else:
             positions, finite = rows[row]
-            tick_indexes = (
-                indexes if positions is places else sample_ticks(positions, finite, spacing)
-            )
-            if not len(values):
-                values = range(size)
+            tick_indexes = indexes if positions is places else sample_ticks(positions, finite, spacing)
+            labels = values if len(values) else range(size)
             marks = [
-                (positions[i], form(values[i]) if i < len(values) else str(i))
+                (positions[i], form(labels[i]) if i < len(labels) else str(i))
                 for i in tick_indexes
-                if row == 0 or i < len(values)
+                if row == 0 or i < len(labels)
             ]
         for place, label in marks:
             pos = across(place)
             painter.drawLine(QPointF(pos, top), QPointF(pos, top + 3))
             below = QRectF(pos - LABEL / 2, top + 4, LABEL, 18)
-            label = metrics.elidedText(label, Qt.TextElideMode.ElideRight, LABEL - 2)
-            painter.drawText(below, Qt.AlignmentFlag.AlignHCenter, label)
+            caption = metrics.elidedText(label, Qt.TextElideMode.ElideRight, LABEL - 2)
+            painter.drawText(below, Qt.AlignmentFlag.AlignHCenter, caption)
 
     group_width = bar_step * frame.width() / (right - left) * (1 if bin_edges is not None else 0.8)
     width = group_width / len(series)
     for index, (item, mask) in enumerate(zip(series, masks, strict=True)):
         offset = (index + 0.5) * width - group_width / 2
         paint_series(
-            painter, item, places, mask, across, up, frame, has_bars, has_dots, width, offset
+            painter,
+            item,
+            places,
+            mask,
+            across,
+            up,
+            frame,
+            has_bars=has_bars,
+            has_dots=has_dots,
+            width=width,
+            offset=offset,
         )
 
 
 def paint_series(
-    painter, item, places, valid, across, up, frame, has_bars, has_dots, width, offset
+    painter: QPainter,
+    item: Series,
+    places: np.ndarray,
+    valid: np.ndarray,
+    across: Callable,
+    up: Callable,
+    frame: QRectF,
+    *,
+    has_bars: bool,
+    has_dots: bool,
+    width: float,
+    offset: float,
 ):
     edges = np.flatnonzero(np.diff(valid, prepend=False, append=False))
     for start, end in edges.reshape(-1, 2):
         samples = item.values[start:end]
-        chosen, values = (
-            (np.arange(samples.size), samples) if has_dots else thin(samples, int(frame.width()))
-        )
+        chosen, values = (np.arange(samples.size), samples) if has_dots else thin(samples, int(frame.width()))
         xs = across(places[start:end][chosen]).tolist()
         ys = up(values).tolist()
         if has_bars:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(item.color)
             left, base = offset - width / 2, up(0)
-            painter.drawRects(
-                [
-                    QRectF(x + left, y, width, base - y).normalized()
-                    for x, y in zip(xs, ys, strict=True)
-                ]
-            )
+            painter.drawRects([QRectF(x + left, y, width, base - y).normalized() for x, y in zip(xs, ys, strict=True)])
         elif has_dots or len(xs) == 1:
             painter.setPen(QPen(item.color, 6 if has_dots else 2, cap=Qt.PenCapStyle.RoundCap))
             painter.drawPoints(QPolygonF([QPointF(x, y) for x, y in zip(xs, ys, strict=True)]))

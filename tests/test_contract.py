@@ -1,5 +1,7 @@
 """The rules that every node of every plugin meets, and the names that plugins build on."""
 
+from __future__ import annotations
+
 import json
 import pathlib
 import subprocess
@@ -7,6 +9,8 @@ import sys
 import threading
 import time
 from collections.abc import MutableMapping, MutableSequence, MutableSet
+from dataclasses import dataclass
+from pathlib import Path
 from unittest.mock import Mock
 
 import numpy as np
@@ -16,6 +20,7 @@ from PyQt6 import QtMultimedia
 import labdag as ld
 from labdag.graph import Failure, Graph
 from labdag.loader import load, optional
+from labdag.plugins.default.functions import Convert
 
 IMPORT_ERRORS = {}
 PLUGINS = load(failed=IMPORT_ERRORS)
@@ -44,7 +49,7 @@ MEMBERS = (
 
 
 @pytest.fixture
-def no_devices(monkeypatch):
+def no_devices(monkeypatch: pytest.MonkeyPatch):
     """Leaves the camera, the microphone, and the speakers of the computer alone."""
     sdk = Mock()
     sdk.pylon.TlFactory.GetInstance.return_value.EnumerateDevices.return_value = []
@@ -60,7 +65,9 @@ def no_devices(monkeypatch):
 
 
 @pytest.mark.parametrize("cls", NODES, ids=lambda cls: cls.KIND)
-def test_node_describes_itself_loads_again_and_stops_its_threads(app, no_devices, cls):
+@pytest.mark.usefixtures("app")
+@pytest.mark.usefixtures("no_devices")
+def test_node_describes_itself_loads_again_and_stops_its_threads(cls: type[ld.Node]):
     assert cls.__doc__
     failures = []
     graph = Graph(failed=failures.append)
@@ -99,11 +106,7 @@ def test_node_describes_itself_loads_again_and_stops_its_threads(app, no_devices
 
 def test_installed_plugins_load_for_contract_checks():
     unavailable = {plugin.name for plugin in optional() if plugin.missing}
-    assert not {
-        module: error
-        for module, error in IMPORT_ERRORS.items()
-        if module.partition(".")[0] not in unavailable
-    }
+    assert not {module: error for module, error in IMPORT_ERRORS.items() if module.partition(".")[0] not in unavailable}
 
 
 def test_plugins_find_the_names_they_build_on():
@@ -140,14 +143,14 @@ def test_plugins_find_the_names_they_build_on():
 
 
 @pytest.mark.parametrize("cls", NODES, ids=lambda cls: cls.KIND)
-def test_node_keeps_mutable_state_on_the_instance(cls):
+def test_node_keeps_mutable_state_on_the_instance(cls: type[ld.Node]):
     for base in cls.__mro__:
         for name, value in vars(base).items():
             if name in {"ports", "__annotations__"} or (base is ld.Node and name == "USED"):
                 continue
-            assert not isinstance(
-                value, (MutableMapping, MutableSequence, MutableSet, np.ndarray)
-            ), f"{base.__name__}.{name} shares mutable state across node instances"
+            assert not isinstance(value, (MutableMapping, MutableSequence, MutableSet, np.ndarray)), (
+                f"{base.__name__}.{name} shares mutable state across node instances"
+            )
 
 
 def test_mutable_input_defaults_belong_to_each_node_and_row():
@@ -160,14 +163,13 @@ def test_mutable_input_defaults_belong_to_each_node_and_row():
     graph.push(first, "rows")
     first.values_in[0].append(1)
     first.rows[0].fields["tags"].append("a")
-    assert second.values_in == [[]] and Samples.values_in.default == [[]]
+    assert second.values_in == [[]]
+    assert Samples.values_in.default == [[]]
     assert second.rows[0].fields == first.rows[1].fields == {"tags": []}
 
 
-@pytest.mark.parametrize(
-    "name", ["node", "stack", "key", "index", "has_changed", "is_wired", "input_type", "port"]
-)
-def test_stack_rejects_names_reserved_by_entries(name):
+@pytest.mark.parametrize("name", ["node", "stack", "key", "index", "has_changed", "is_wired", "input_type", "port"])
+def test_stack_rejects_names_reserved_by_entries(name: str):
     with pytest.raises(TypeError, match=name):
         ld.Stack(**{name: ld.In(ld.Number)})
 
@@ -180,11 +182,11 @@ def test_required_inputs_and_explicit_triggers():
         pulse = ld.Out(ld.Trigger)
         out = ld.Out(ld.Number)
 
-        def __init__(self, graph):
+        def __init__(self, graph: Graph):
             super().__init__(graph)
             self.calls = []
 
-        def update(self, ports):
+        def update(self, ports: set[str]) -> None:
             self.calls.append(ports)
             self.out = self.value + sum(row.value for row in self.rows)
 
@@ -195,10 +197,12 @@ def test_required_inputs_and_explicit_triggers():
     graph = ld.Graph()
     node, sink = graph.add(Processor), graph.add(PulseSink)
     graph.connect(node, "pulse", sink, "level")
-    graph.changed = lambda owner, port: levels.append(sink.level) if owner is sink else None
+    graph.changed = lambda owner, _port: levels.append(sink.level) if owner is sink else None
     graph.play()
     graph.flush()
-    assert isinstance(Processor.out, ld.Out) and node.out is None and not node.calls
+    assert isinstance(Processor.out, ld.Out)
+    assert node.out is None
+    assert not node.calls
     with pytest.raises(ValueError, match=r"Processor\.value requires a value"):
         node.require(Processor.value)
     with pytest.raises(ValueError, match="different node"):
@@ -207,14 +211,16 @@ def test_required_inputs_and_explicit_triggers():
     node.value, row.value = 4, 2
     graph.flush()
     assert node.require(Processor.value) == 4
-    assert node.out == 6 and row.has_changed(node.calls[-1], "value")
+    assert node.out == 6
+    assert row.has_changed(node.calls[-1], "value")
     node.fire("trigger")
     graph.fire(node, "trigger")
     graph.flush()
     assert node.calls[-2:] == [{"trigger"}, {"trigger"}]
     graph.fire(node, "pulse")
     graph.flush()
-    assert levels[-2:] == [True, False] and node.pulse is True
+    assert levels[-2:] == [True, False]
+    assert node.pulse is True
     graph.pop(node, "rows", row.key)
     graph.flush()
     assert node.out == 4
@@ -224,7 +230,7 @@ def test_required_inputs_and_explicit_triggers():
 
 def test_headless_graph_propagates_the_original_exception():
     class Broken(ld.Node):
-        def update(self, ports):
+        def update(self, _ports: set[str]) -> None:
             raise LookupError("missing sample")
 
     graph = ld.Graph()
@@ -234,11 +240,8 @@ def test_headless_graph_propagates_the_original_exception():
         graph.flush()
 
 
-def test_custom_type_casts_converts_and_round_trips_inside_a_union(isolated_types, tmp_path):
-    from dataclasses import dataclass
-    from pathlib import Path
-
-    from labdag.plugins.default.functions import Convert
+@pytest.mark.usefixtures("isolated_types")
+def test_custom_type_casts_converts_and_round_trips_inside_a_union(tmp_path: pathlib.Path):
 
     @dataclass
     class Sample:
@@ -265,7 +268,7 @@ def test_custom_type_casts_converts_and_round_trips_inside_a_union(isolated_type
         value = ld.In(union)
         out = ld.Out(kind)
 
-        def update(self, ports):
+        def update(self, _ports: set[str]) -> None:
             self.out = self.value
 
     class Sink(ld.Node):
@@ -332,7 +335,7 @@ graph.pause()
 """
     readme = (pathlib.Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     example = readme.split("### Build a graph", 1)[1].split("```python\n", 1)[1].split("```", 1)[0]
-    run = subprocess.run([sys.executable, "-c", source + example], check=True, capture_output=True)
+    run = subprocess.run([sys.executable, "-c", source + example], check=True, capture_output=True)  # noqa: S603 - Run the repository example with the current interpreter.
     assert run.stdout.strip() == b"25.0"
 
 
@@ -350,7 +353,8 @@ def test_entry_inspection_follows_row_moves_and_wires():
     graph.connect(source, "out", rows, entry.port("value"))
     graph.move(rows, "fields", entry.key, 0)
     assert (entry.index, entry.key) == (0, 1)
-    assert entry.is_wired("value") and entry.input_type("value") is ld.Number
+    assert entry.is_wired("value")
+    assert entry.input_type("value") is ld.Number
     assert entry.has_changed({entry.port("value")}, "value")
     assert not rows.fields[1].has_changed({entry.port("value")}, "value")
 
@@ -359,11 +363,11 @@ def test_failed_start_releases_resources_and_keeps_the_running_graph():
     events = []
 
     class Broken(ld.Node):
-        def start(self):
+        def start(self) -> None:
             events.append("start")
             raise LookupError("device unavailable")
 
-        def stop(self):
+        def stop(self) -> None:
             events.append("stop")
 
     graph = ld.Graph()
@@ -371,6 +375,7 @@ def test_failed_start_releases_resources_and_keeps_the_running_graph():
     graph.play()
     with pytest.raises(LookupError, match="device unavailable"):
         graph.add(Broken)
-    assert graph.nodes == [existing] and graph.is_playing
+    assert graph.nodes == [existing]
+    assert graph.is_playing
     assert events == ["start", "stop"]
     graph.close()

@@ -13,7 +13,7 @@ import labdag as ld
 SAMPLE_RATE = 48000
 
 
-def rate(value):
+def rate(value: object):
     if not math.isfinite(value) or value <= 0:
         raise ValueError("Sample rate must be positive and finite.")
     return value
@@ -34,9 +34,7 @@ class Signal:
     def __post_init__(self) -> None:
         data = np.asarray(self.samples)
         if data.ndim not in (1, 2) or data.dtype.kind not in "fiu" or data.shape[1:] == (0,):
-            raise ValueError(
-                "A signal requires real samples in a mono or frames-by-channels array."
-            )
+            raise ValueError("A signal requires real samples in a mono or frames-by-channels array.")
         self.samples = np.asarray(data, dtype=np.float32)
         self.sample_rate = rate(self.sample_rate)
         self.channels = tuple(self.channels)
@@ -50,10 +48,8 @@ class Signal:
 
     def __str__(self) -> str:
         names = f" ({', '.join(self.channels)})" if self.channels else ""
-        return (
-            f"{len(self.samples)} frames, {self.width} channel{'s' if self.width != 1 else ''}"
-            f"{names}, {self.sample_rate:g} Hz"
-        )
+        unit = "channel" if self.width == 1 else "channels"
+        return f"{len(self.samples)} frames, {self.width} {unit}{names}, {self.sample_rate:g} Hz"
 
     @classmethod
     def of(cls, value: Signal | np.ndarray, sample_rate: float = SAMPLE_RATE) -> Signal:
@@ -62,7 +58,7 @@ class Signal:
 
     @classmethod
     def read(cls, path: str) -> Signal:
-        import soundfile as sf
+        import soundfile as sf  # noqa: PLC0415 - Load the native audio library on first use.
 
         data, sample_rate = sf.read(path, dtype="float32")
         return cls(data, sample_rate)

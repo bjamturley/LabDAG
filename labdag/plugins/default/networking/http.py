@@ -4,7 +4,7 @@ import http.client
 import threading
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 import labdag as ld
 
@@ -23,9 +23,7 @@ class HTTP(ld.Node):
     """
 
     KIND = "labdag.http"
-    method = ld.In(
-        ld.Text, "GET", choices=("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
-    )
+    method = ld.In(ld.Text, "GET", choices=("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"))
     url = ld.In(ld.Text)
     headers = ld.Stack(name=ld.In(ld.Text), value=ld.In(ld.Text))
     authorization = ld.In(ld.Text)
@@ -36,7 +34,7 @@ class HTTP(ld.Node):
     out = ld.Out(ld.Text)
     received = ld.Out(ld.Trigger)
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "send" not in ports:
             return
         url = urlsplit(self.url)
@@ -49,10 +47,8 @@ class HTTP(ld.Node):
         self.background(request, self.deliver)
 
     @staticmethod
-    def request(method, url, headers, body):
-        client = (
-            http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-        )
+    def request(method: str, url: SplitResult, headers: dict[str, str], body: bytes) -> tuple[int, dict[str, str], str]:
+        client = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
         connection = client(url.hostname, url.port, timeout=CLIENT_TIMEOUT_SECONDS)
         try:
             target = url.path or "/"
@@ -70,7 +66,7 @@ class HTTP(ld.Node):
         finally:
             connection.close()
 
-    def deliver(self, response):
+    def deliver(self, response: tuple[int, dict[str, str], str]):
         self.status, self.response_headers, self.out = response
         self.received = True
 
@@ -104,9 +100,7 @@ class WebhookHandler(BaseHTTPRequestHandler):
         except (ValueError, LookupError):
             self.send_error(400, "Invalid request body or encoding")
             return
-        action = partial(
-            publish, node, target=self.path, headers=dict(self.headers), out=body, received=True
-        )
+        action = partial(publish, node, target=self.path, headers=dict(self.headers), out=body, received=True)
         if node.server is not self.server or not node.post(
             action, active=lambda: node.server is self.server, should_block=False
         ):
@@ -170,7 +164,7 @@ class Webhook(ld.Node):
         else:
             self.server.route = route
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if ports & {"host", "port", "enabled", "path", "reply"}:
             self.graph.call(self.start)
 

@@ -11,9 +11,9 @@ from labdag.ui.chart import line_preview, waveform_preview
 from labdag.ui.widgets import bool_editor, color_editor, path_editor
 
 EDITORS = {
-    ld.Bool: lambda port, send: bool_editor(send),
-    ld.Path: lambda port, send: path_editor(send),
-    ld.Color: lambda port, send: color_editor(send),
+    ld.Bool: lambda _port, send: bool_editor(send),
+    ld.Path: lambda _port, send: path_editor(send),
+    ld.Color: lambda _port, send: color_editor(send),
 }
 
 PREVIEWS = {

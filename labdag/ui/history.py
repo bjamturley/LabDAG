@@ -78,7 +78,7 @@ class History:
             if outermost:
                 self.commit()
 
-    def record(self, changes):
+    def record(self, changes: dict):
         """Keeps the parts that an edit changed, with the value of each before and after."""
         if changes:
             self.undos.append(changes)
@@ -97,7 +97,7 @@ class History:
             self.undos.append(self.redos.pop())
             self.restore(self.undos[-1], 1)
 
-    def restore(self, changes, side):
+    def restore(self, changes: dict, side: int):
         """Gives each part that an edit changed the value it had before or after the edit.
 
         A node or a chip that this side lacks leaves the canvas, and one that it has returns,
@@ -107,20 +107,12 @@ class History:
         target = {key: values[side] for key, values in changes.items()}
         styles = {key[0]: look for key, look in target.items() if key[1] == "look"}
         self.discard([element for element, look in styles.items() if look is ABSENT])
-        returned = [
-            element
-            for element, look in styles.items()
-            if look is not ABSENT and element not in self.styles
-        ]
+        returned = [element for element, look in styles.items() if look is not ABSENT and element not in self.styles]
         self.graph.readmit([element for element in returned if isinstance(element, ld.Node)], [])
         for element in returned:
             self.styles[element] = {}
         # A node that returns kept its stacks, its files, its locks, and its values.
-        kept = {
-            key: value
-            for key, value in target.items()
-            if value is not ABSENT and key[0] in self.styles
-        }
+        kept = {key: value for key, value in target.items() if value is not ABSENT and key[0] in self.styles}
         # Rebuild the canvas items for these elements.
         rebuilt = set(returned)
         for (node, part, *_), stacks in kept.items():
@@ -201,7 +193,7 @@ class History:
         self.rewire()
         self.edited.emit()
 
-    def restack(self, node, stacks):
+    def restack(self, node: ld.Node, stacks: dict[str, list[int]]):
         """Gives the stacks of a node the entries of a state, in order."""
         for stack, keys in stacks.items():
             for key in keys:

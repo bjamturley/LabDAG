@@ -1,13 +1,17 @@
+from __future__ import annotations
+
 import asyncio
 import http.client
 import socket
 import threading
 import time
+from collections.abc import Callable
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+import labdag as ld
 from labdag.graph import Graph
 from labdag.plugins.default.networking.http import HTTP, Webhook
 from labdag.plugins.default.networking.sockets import TCP, UDP
@@ -23,7 +27,7 @@ def graph():
     assert not errors
 
 
-def until(graph, condition):
+def until(graph: Graph, condition: Callable[[], bool]):
     deadline = time.monotonic() + 5
     while not condition():
         graph.flush()
@@ -31,14 +35,14 @@ def until(graph, condition):
         time.sleep(0.002)
 
 
-def send(graph, node, payload):
+def send(graph: Graph, node: ld.Node, payload: str | bytes):
     node.payload = payload
     node.send = False
     node.send = True
     graph.flush()
 
 
-def test_tcp_client_exchanges_utf8_lines_and_reports_disconnect(graph):
+def test_tcp_client_exchanges_utf8_lines_and_reports_disconnect(graph: Graph):
     with socket.create_server(("127.0.0.1", 0)) as listener:
         listener.settimeout(5)
         client = graph.add(TCP)
@@ -61,7 +65,7 @@ def test_tcp_client_exchanges_utf8_lines_and_reports_disconnect(graph):
         until(graph, lambda: not client.sent["connected"])
 
 
-def test_tcp_listens_again_after_peer_disconnect_and_graph_pause(graph):
+def test_tcp_listens_again_after_peer_disconnect_and_graph_pause(graph: Graph):
     node = graph.add(TCP)
     node.mode, node.port, node.format, node.enabled = "Listen", 0, "Hex", True
     graph.play()
@@ -85,7 +89,7 @@ def test_tcp_listens_again_after_peer_disconnect_and_graph_pause(graph):
         until(graph, lambda: node.sent["connected"])
 
 
-def test_graph_can_pause_while_socket_worker_starts(graph, monkeypatch):
+def test_graph_can_pause_while_socket_worker_starts(graph: Graph, monkeypatch: pytest.MonkeyPatch):
     starting, release = threading.Event(), threading.Event()
 
     class SlowRunner(asyncio.Runner):
@@ -118,7 +122,7 @@ def test_graph_can_pause_while_socket_worker_starts(graph, monkeypatch):
         ("Hex", "00 ff", b"\x00\xff"),
     ],
 )
-def test_udp_preserves_datagrams_and_sender(graph, fmt, payload, wire_data):
+def test_udp_preserves_datagrams_and_sender(graph: Graph, fmt: str, payload: str | bytes, wire_data: bytes):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
         peer.bind(("127.0.0.1", 0))
         peer.settimeout(5)
@@ -138,7 +142,7 @@ def test_udp_preserves_datagrams_and_sender(graph, fmt, payload, wire_data):
         assert (node.sent["sender_host"], node.sent["sender_port"]) == peer.getsockname()
 
 
-def test_http_and_webhook_exchange_text_headers_and_error_status(graph):
+def test_http_and_webhook_exchange_text_headers_and_error_status(graph: Graph):
     listener, request = graph.add(Webhook), graph.add(HTTP)
     listener.port, listener.reply, listener.enabled = 0, "received °", True
     graph.play()
@@ -149,7 +153,8 @@ def test_http_and_webhook_exchange_text_headers_and_error_status(graph):
     request.headers[0].name, request.headers[0].value = "Content-Type", "application/json"
     request.body = '{"sample":"°"}'
     graph.flush()
-    assert "out" not in request.sent and "out" not in listener.sent
+    assert "out" not in request.sent
+    assert "out" not in listener.sent
     request.send = True
     until(graph, lambda: request.sent.get("received"))
     assert request.sent["status"] == 200
@@ -168,12 +173,12 @@ def test_http_and_webhook_exchange_text_headers_and_error_status(graph):
     assert listener.sent["target"] == "/webhook?rig=3"
 
 
-def test_http_sends_command_snapshots_in_order(graph):
+def test_http_sends_command_snapshots_in_order(graph: Graph):
     commands = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
-        def respond(self):
+        def respond(self) -> None:
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             requests.append((self.command, self.path, body))
             data = (self.command + " °").encode("latin-1")
@@ -201,8 +206,7 @@ def test_http_sends_command_snapshots_in_order(graph):
                 request.send = True
             until(graph, lambda: len(responses.items) == len(commands))
             assert requests == [
-                (cmd, "/" + cmd, cmd.encode() if cmd in ("POST", "PUT", "PATCH") else b"")
-                for cmd in commands
+                (cmd, "/" + cmd, cmd.encode() if cmd in ("POST", "PUT", "PATCH") else b"") for cmd in commands
             ]
             assert responses.items == ["" if cmd == "HEAD" else cmd + " °" for cmd in commands]
         finally:
@@ -211,12 +215,12 @@ def test_http_sends_command_snapshots_in_order(graph):
 
 
 @pytest.mark.parametrize("lifecycle", ["pause", "remove"])
-def test_http_discards_old_response_and_cancels_queued_requests(graph, lifecycle):
+def test_http_discards_old_response_and_cancels_queued_requests(graph: Graph, lifecycle: str):
     started, release = threading.Event(), threading.Event()
     paths = []
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):
+        def do_GET(self) -> None:
             paths.append(self.path)
             started.set()
             release.wait(5)
@@ -261,7 +265,7 @@ def test_http_discards_old_response_and_cancels_queued_requests(graph, lifecycle
             thread.join()
 
 
-def test_webhook_rejects_invalid_body_and_releases_port(graph):
+def test_webhook_rejects_invalid_body_and_releases_port(graph: Graph):
     node = graph.add(Webhook)
     node.port, node.enabled = 0, True
     graph.play()

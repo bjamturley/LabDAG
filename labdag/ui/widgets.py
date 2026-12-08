@@ -4,20 +4,25 @@ from __future__ import annotations
 
 import pathlib
 from collections.abc import Callable
-from typing import TypeVar, cast
+from typing import TYPE_CHECKING, TypeVar, cast
 
 import numpy as np
 from PyQt6.QtCore import (
     QAbstractListModel,
     QModelIndex,
+    QPoint,
     QRect,
+    QSignalBlocker,
     QSize,
     Qt,
     pyqtSignal,
 )
 from PyQt6.QtGui import (
+    QCloseEvent,
     QColor,
+    QFocusEvent,
     QIcon,
+    QMouseEvent,
     QTextDocument,
 )
 from PyQt6.QtWidgets import (
@@ -26,6 +31,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QFrame,
+    QGraphicsView,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -41,6 +47,9 @@ from PyQt6.QtWidgets import (
 import labdag as ld
 from labdag.preview import FIGURE, form
 from labdag.types import color_text
+
+if TYPE_CHECKING:
+    from labdag.ui.scene import Scene
 
 Value = TypeVar("Value")
 
@@ -69,13 +78,11 @@ def beside(*widgets: QWidget) -> QWidget:
     return box
 
 
-def icon(name):
+def icon(name: str):
     return QIcon(str(ICONS / f"{name}.svg"))
 
 
-def icon_button(
-    name: str, label: str, parent: QWidget | None = None, **options: object
-) -> QToolButton:
+def icon_button(name: str, label: str, parent: QWidget | None = None, **options: object) -> QToolButton:
     button = QToolButton(parent, **options)
     button.setIcon(icon(name))
     button.setToolTip(label)
@@ -102,14 +109,14 @@ def line_editor(
     edit.setMinimumWidth(110)
     latest = None
 
-    def show(value):
+    def show(value: object) -> None:
         nonlocal latest
         latest = value
         if not edit.isModified():
             edit.setText(form(value))
             edit.setCursorPosition(0)
 
-    def commit():
+    def commit() -> None:
         edit.setModified(False)
         try:
             send(parse(edit.text()))
@@ -127,14 +134,14 @@ class Items(QAbstractListModel):
 
     rows = ()
 
-    def show(self, value):
+    def show(self, value: object):
         self.beginResetModel()
         if isinstance(value, np.ndarray):
             value = value.ravel()
         self.rows = value if isinstance(value, np.ndarray | list) else ()
         self.endResetModel()
 
-    def rowCount(self, parent=None):
+    def rowCount(self, _parent: QModelIndex | None = None):
         return len(self.rows)
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> str | None:
@@ -157,12 +164,12 @@ class Viewer(QLineEdit):
         self.popup = beside(self.list)
         self.popup.setParent(self, Qt.WindowType.Popup)
 
-    def display(self, value):
+    def display(self, value: object):
         self.setText(form(value))
         self.setCursorPosition(0)
         self.items.show(value)
 
-    def mousePressEvent(self, event):
+    def mousePressEvent(self, _event: QMouseEvent):
         if len(self.items.rows):
             self.popup.setGeometry(QRect(self.mapToGlobal(self.rect().bottomLeft()), LIST))
             self.popup.show()
@@ -185,7 +192,7 @@ def path_editor(
     folder = mode == QFileDialog.FileMode.Directory
     browse = icon_button("open", "Browse for a folder" if folder else "Browse for a file")
 
-    def pick():
+    def pick() -> None:
         window = QApplication.activeWindow()
         if folder:
             path = QFileDialog.getExistingDirectory(window, "Choose Folder", edit.text())
@@ -193,9 +200,7 @@ def path_editor(
             path, _ = QFileDialog.getOpenFileName(window, "Open File", edit.text(), file_filter)
         else:
             options = QFileDialog.Option.DontConfirmOverwrite
-            path, _ = QFileDialog.getSaveFileName(
-                window, "Choose File", edit.text(), file_filter, options=options
-            )
+            path, _ = QFileDialog.getSaveFileName(window, "Choose File", edit.text(), file_filter, options=options)
         if path:
             send(path)
 
@@ -203,34 +208,32 @@ def path_editor(
     return beside(edit, browse), show
 
 
-def bool_editor(send):
+def bool_editor(send: Callable):
     """Two buttons, of which the one for the value is down."""
     buttons = {value: QPushButton(form(value)) for value in (True, False)}
     for value, button in buttons.items():
         button.setCheckable(True)
-        button.setProperty("choice", True)
+        button.setProperty("choice", True)  # noqa: FBT003 - Qt takes the property value by position.
         button.setAutoExclusive(True)
         button.clicked.connect(lambda _, value=value: send(value))
     return beside(*buttons.values()), lambda value: buttons[bool(value)].setChecked(True)
 
 
-def choice_editor(port, send):
+def choice_editor(port: ld.In, send: Callable):
     box = QComboBox()
 
-    def activate(label):
+    def activate(label: str) -> None:
         send(box.currentData() if isinstance(port.choices, dict) else label)
 
     box.textActivated.connect(activate)
     choices = ()
 
-    def show(value):
+    def show(value: object) -> None:
         nonlocal choices
         if choices != port.choices:
             choices = port.choices
             box.clear()
-            items = (
-                choices.items() if isinstance(choices, dict) else ((key, key) for key in choices)
-            )
+            items = choices.items() if isinstance(choices, dict) else ((key, key) for key in choices)
             if port.should_sort_choices:
                 items = sorted(items, key=lambda item: item[1].casefold())
             for key, label in items:
@@ -246,18 +249,18 @@ def choice_editor(port, send):
 class TextBox(QPlainTextEdit):
     """A text field of several lines. It sends its content when it loses the focus."""
 
-    def __init__(self, send):
+    def __init__(self, send: Callable):
         super().__init__()
         self.send = send
         self.setTabChangesFocus(True)
         self.setMinimumWidth(220)
         self.setFixedHeight(5 * self.fontMetrics().lineSpacing() + 12)
 
-    def display(self, value):
+    def display(self, value: object):
         if not cast("QTextDocument", self.document()).isModified():
             self.setPlainText(form(value))
 
-    def focusOutEvent(self, event):
+    def focusOutEvent(self, event: QFocusEvent):
         document = cast("QTextDocument", self.document())
         if document.isModified():
             document.setModified(False)
@@ -265,7 +268,7 @@ class TextBox(QPlainTextEdit):
         super().focusOutEvent(event)
 
 
-def text_editor(send):
+def text_editor(send: Callable):
     box = TextBox(send)
     return box, box.display
 
@@ -282,28 +285,27 @@ def slider_editor(
     span = port.high - port.low
     slider.valueChanged.connect(lambda step: send(port.low + span * step / SLIDER))
 
-    def show(value):
+    def show(value: object) -> None:
         display(value)
         if value is not None and not slider.isSliderDown():
-            slider.blockSignals(True)
-            slider.setValue(round((value - port.low) / span * SLIDER))
-            slider.blockSignals(False)
+            with QSignalBlocker(slider):
+                slider.setValue(round((value - port.low) / span * SLIDER))
 
     return beside(slider, edit), show
 
 
-def color_editor(send):
+def color_editor(send: Callable):
     """A swatch that opens the color dialog, beside the color as text."""
     edit, display = line_editor(color_text, send)
     swatch = QToolButton()
     swatch.setToolTip("Choose color")
     swatch.setAccessibleName("Choose color")
 
-    def show(value):
+    def show(value: object) -> None:
         display(value)
         swatch.setStyleSheet(f"border: 1px solid palette(mid); background: {value};")
 
-    def pick():
+    def pick() -> None:
         color = QColorDialog.getColor(QColor(edit.text()), QApplication.activeWindow(), "Color")
         if color.isValid():
             send(color.name())
@@ -312,14 +314,12 @@ def color_editor(send):
     return beside(swatch, edit), show
 
 
-def editor(port: ld.In | ld.Out, send):
+def editor(port: ld.In | ld.Out, send: Callable):
     """Builds the editor that shows the values of a port."""
     if isinstance(port, ld.FileInput):
         return path_editor(
             send,
-            QFileDialog.FileMode.Directory
-            if port.is_directory
-            else QFileDialog.FileMode.ExistingFile,
+            QFileDialog.FileMode.Directory if port.is_directory else QFileDialog.FileMode.ExistingFile,
         )
     if getattr(port, "choices", ()):
         return choice_editor(port, send)
@@ -344,11 +344,9 @@ class Inspector(QFrame):
     It follows the value while it stays open. A press outside closes it.
     """
 
-    def __init__(self, view):
+    def __init__(self, view: QGraphicsView):
         super().__init__(view, Qt.WindowType.Popup)
-        self.setStyleSheet(
-            "Inspector { background: palette(base); border: 1px solid palette(mid); }"
-        )
+        self.setStyleSheet("Inspector { background: palette(base); border: 1px solid palette(mid); }")
         self.caption = QLabel()
         self.caption.setMaximumWidth(FIGURE.width())
         self.column = QVBoxLayout(self)
@@ -357,13 +355,13 @@ class Inspector(QFrame):
         self.preview = None
         self.display = None
 
-    def open(self, scene, node, port, position):
+    def open(self, scene: Scene, node: ld.Node, port: str, position: QPoint):
         self.scene, self.node, self.port = scene, node, port
         self.refresh()
         self.move(position)
         self.show()
 
-    def closeEvent(self, event):
+    def closeEvent(self, event: QCloseEvent):
         self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
         super().closeEvent(event)
 

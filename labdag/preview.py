@@ -1,16 +1,19 @@
 """Value formatting, the record view, and figure sizes for node previews."""
 
+from collections.abc import Callable, Sequence
 from typing import cast
 
 import numpy as np
 from PyQt6.QtCore import QSize
 from PyQt6.QtWidgets import QHeaderView, QTreeWidget, QTreeWidgetItem
 
+PREVIEW_END_ITEMS = 3
+
 FIGURE = QSize(320, 220)
 SMALLEST = QSize(160, 100)
 
 
-def item_text(item) -> str:
+def item_text(item: object) -> str:
     """Formats a value that a list or a record holds.
 
     A value with a wire type takes parentheses if its text has a comma.
@@ -22,14 +25,14 @@ def item_text(item) -> str:
     return f"({text})" if typed and "," in text else text
 
 
-def joined(items, count, text) -> str:
+def joined(items: Sequence, count: int, text: Callable[[object], str]) -> str:
     """Joins the text of each item. Of more than six items, it keeps the first and last three."""
-    if count > 6:
-        return ", ".join([*map(text, items[:3]), "…", *map(text, items[-3:])])
+    if count > 2 * PREVIEW_END_ITEMS:
+        return ", ".join([*map(text, items[:PREVIEW_END_ITEMS]), "…", *map(text, items[-PREVIEW_END_ITEMS:])])
     return ", ".join(map(text, items))
 
 
-def form(value) -> str:
+def form(value: object) -> str:
     """Format a value for display in a field, table, or chart.
 
     A value of a class reads as its `str`. A list reads as `[1, 2]` and a record as
@@ -51,7 +54,7 @@ def form(value) -> str:
     return str(value)
 
 
-def holds_parts(value) -> bool:
+def holds_parts(value: object) -> bool:
     """Tells a record or a list that has a part to show."""
     return isinstance(value, dict | list) and bool(value)
 
@@ -67,9 +70,7 @@ class RecordView(QTreeWidget):
         super().__init__()
         self.setColumnCount(2)
         self.setHeaderLabels(["Field", "Value"])
-        cast("QHeaderView", self.header()).setSectionResizeMode(
-            0, QHeaderView.ResizeMode.ResizeToContents
-        )
+        cast("QHeaderView", self.header()).setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.setAlternatingRowColors(True)
         self.setUniformRowHeights(True)
         self.record = None
@@ -95,9 +96,7 @@ class RecordView(QTreeWidget):
             child.setText(0, str(name))
             child.setText(1, form(part))
             nested = holds_parts(part)
-            child.setChildIndicatorPolicy(
-                policy.ShowIndicator if nested else policy.DontShowIndicator
-            )
+            child.setChildIndicatorPolicy(policy.ShowIndicator if nested else policy.DontShowIndicator)
             if not nested:
                 child.takeChildren()
             elif child.isExpanded():

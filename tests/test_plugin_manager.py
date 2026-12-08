@@ -1,23 +1,26 @@
 """Enable optional plugins and install missing dependencies through the plugin dialog."""
 
+from __future__ import annotations
+
+import pathlib
 import sys
 import time
 
 import pytest
 from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QDesktopServices
-from PyQt6.QtWidgets import QMenuBar, QPushButton, QToolButton
+from PyQt6.QtWidgets import QApplication, QMenuBar, QPushButton, QToolButton
 
 from labdag import loader
 from labdag.loader import load, optional
 from labdag.plugins.default.values import Path
 from labdag.plugins.matlab import MATLABFunction
-from labdag.ui.plugins import enabled_plugins, set_enabled_plugins
+from labdag.ui.plugins import PluginDialog, enabled_plugins, set_enabled_plugins
 from labdag.ui.window import Window
 
 
 @pytest.fixture
-def window(app):
+def window(app: QApplication):
     set_enabled_plugins(set())
     window = Window(load(enabled=set()), {})
     window.show()
@@ -27,16 +30,16 @@ def window(app):
     set_enabled_plugins(set())
 
 
-def plugin(name):
+def plugin(name: str):
     return next(plugin for plugin in optional() if plugin.name == name)
 
 
-def others(window):
+def others(window: Window):
     _, bar = window.findChildren(QMenuBar)
     return [action.text() for action in bar.actions()]
 
 
-def wait_for_install(app, dialog):
+def wait_for_install(app: QApplication, dialog: PluginDialog):
     deadline = time.monotonic() + 30
     while dialog.process is not None and time.monotonic() < deadline:
         app.processEvents()
@@ -44,21 +47,19 @@ def wait_for_install(app, dialog):
     assert dialog.process is None, "The install did not finish."
 
 
+@pytest.mark.usefixtures("app")
 def test_plus_button_opens_the_dialog_with_a_check_for_each_enabled_plugin(
-    app, window, monkeypatch
+    window: Window, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setattr(loader, "is_installed", lambda package: package != "pypylon")
     set_enabled_plugins({"ponemah"})
-    (plus,) = [
-        b for b in window.findChildren(QToolButton) if b.accessibleName() == "Manage plugins"
-    ]
+    (plus,) = [b for b in window.findChildren(QToolButton) if b.accessibleName() == "Manage plugins"]
     plus.click()
     dialog = window.plugin_dialog
-    assert dialog.isVisible() and dialog.windowTitle() == "Plugins"
+    assert dialog.isVisible()
+    assert dialog.windowTitle() == "Plugins"
     assert list(dialog.rows) == ["basler", "matlab", "mne", "mouselite", "ponemah"]
-    checked = {
-        name for name, (check, *_) in dialog.rows.items() if check.pixmap().isNull() is False
-    }
+    checked = {name for name, (check, *_) in dialog.rows.items() if check.pixmap().isNull() is False}
     assert checked == {"ponemah"}
     assert dialog.rows["ponemah"][3].text() == "Disable"
     assert dialog.rows["basler"][3].text() == "Install and enable"
@@ -68,22 +69,25 @@ def test_plus_button_opens_the_dialog_with_a_check_for_each_enabled_plugin(
     assert window.plugin_dialog is dialog
 
 
-def test_enable_and_disable_update_the_plugin_menu(app, window):
+@pytest.mark.usefixtures("app")
+def test_enable_and_disable_update_the_plugin_menu(window: Window):
     assert others(window) == []
     window.manage_plugins()
     dialog = window.plugin_dialog
     dialog.rows["ponemah"][3].click()
-    assert enabled_plugins() == {"ponemah"} and others(window) == ["Ponemah"]
+    assert enabled_plugins() == {"ponemah"}
+    assert others(window) == ["Ponemah"]
     assert not dialog.rows["ponemah"][0].pixmap().isNull()
     window.search.open()
     assert any(entry[1] == "Ponemah" for entry in window.search.entries)
     window.search.close()
     dialog.rows["ponemah"][3].click()
-    assert enabled_plugins() == set() and others(window) == []
+    assert enabled_plugins() == set()
+    assert others(window) == []
     assert dialog.rows["ponemah"][0].pixmap().isNull()
 
 
-def test_file_drops_follow_plugin_changes_on_the_open_canvas(window, tmp_path):
+def test_file_drops_follow_plugin_changes_on_the_open_canvas(window: Window, tmp_path: pathlib.Path):
     path = tmp_path / "measure.m"
     path.touch()
     scene = window.scene
@@ -95,11 +99,13 @@ def test_file_drops_follow_plugin_changes_on_the_open_canvas(window, tmp_path):
     assert scene.file_node(path) == (Path, "value")
 
 
-def test_install_fetches_missing_libraries_before_turning_the_plugin_on(app, window, monkeypatch):
+def test_install_fetches_missing_libraries_before_turning_the_plugin_on(
+    app: QApplication, window: Window, monkeypatch: pytest.MonkeyPatch
+):
     monkeypatch.setattr(loader, "is_installed", lambda package: package != "mne")
     commands = []
 
-    def command(extra):
+    def command(extra: str) -> tuple:
         commands.append(extra)
         return [sys.executable, "-c", "print('fetched', end='')"], None
 
@@ -107,33 +113,38 @@ def test_install_fetches_missing_libraries_before_turning_the_plugin_on(app, win
     window.manage_plugins()
     dialog = window.plugin_dialog
     dialog.rows["mne"][3].click()
-    assert commands == ["mne"] and dialog.process is not None
+    assert commands == ["mne"]
+    assert dialog.process is not None
     assert not dialog.rows["ponemah"][3].isEnabled()
     wait_for_install(app, dialog)
-    assert dialog.output.isVisible() and dialog.output.toPlainText().endswith("fetched")
-    assert enabled_plugins() == {"mne"} and "MNE" in others(window)
+    assert dialog.output.isVisible()
+    assert dialog.output.toPlainText().endswith("fetched")
+    assert enabled_plugins() == {"mne"}
+    assert "MNE" in others(window)
     assert dialog.rows["ponemah"][3].isEnabled()
 
 
-def test_failed_install_leaves_the_plugin_off_and_shows_why(app, window, monkeypatch):
-    monkeypatch.setattr(loader, "is_installed", lambda package: False)
+def test_failed_install_leaves_the_plugin_off_and_shows_why(
+    app: QApplication, window: Window, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(loader, "is_installed", lambda _package: False)
     monkeypatch.setattr(
         "labdag.ui.plugins.install_command",
-        lambda extra: ([sys.executable, "-c", "import sys; sys.exit(3)"], None),
+        lambda _extra: ([sys.executable, "-c", "import sys; sys.exit(3)"], None),
     )
     window.manage_plugins()
     dialog = window.plugin_dialog
     dialog.rows["basler"][3].click()
     wait_for_install(app, dialog)
-    assert enabled_plugins() == set() and others(window) == []
+    assert enabled_plugins() == set()
+    assert others(window) == []
     assert dialog.rows["basler"][2].text() == "Install failed: exit code 3"
-    assert (
-        dialog.rows["basler"][3].text() == "Install and enable"
-        and dialog.rows["basler"][3].isEnabled()
-    )
+    assert dialog.rows["basler"][3].text() == "Install and enable"
+    assert dialog.rows["basler"][3].isEnabled()
 
 
-def test_dialog_shows_why_an_enabled_plugin_did_not_load(app):
+@pytest.mark.usefixtures("app")
+def test_dialog_shows_why_an_enabled_plugin_did_not_load():
     set_enabled_plugins({"mne"})
     try:
         window = Window(load(enabled=set()), {"mne": "No module named 'mne'"})
@@ -144,13 +155,12 @@ def test_dialog_shows_why_an_enabled_plugin_did_not_load(app):
         set_enabled_plugins(set())
 
 
-def test_plugins_folder_button_opens_the_bundled_plugins_folder(app, window, monkeypatch):
+@pytest.mark.usefixtures("app")
+def test_plugins_folder_button_opens_the_bundled_plugins_folder(window: Window, monkeypatch: pytest.MonkeyPatch):
     opened = []
     monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url) or True)
     window.manage_plugins()
-    (button,) = [
-        b for b in window.plugin_dialog.findChildren(QPushButton) if b.text() == "Plugins Folder"
-    ]
+    (button,) = [b for b in window.plugin_dialog.findChildren(QPushButton) if b.text() == "Plugins Folder"]
     assert not button.icon().isNull()
     button.click()
     assert opened == [QUrl.fromLocalFile(str(loader.BUNDLED))]

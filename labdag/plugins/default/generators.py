@@ -11,10 +11,12 @@ from labdag.signals import SAMPLE_RATE, Signal, SignalType
 from .events import SECONDS, Ticker
 
 # Each shape gives the height of a wave from -1 to 1 at a count of cycles.
+SQUARE_DUTY_CYCLE = 0.5
+
 SHAPES = {
     "Sine": lambda cycles: np.sin(2 * np.pi * cycles),
     "Triangle": lambda cycles: 4 * np.abs((cycles - 0.25) % 1 - 0.5) - 1,
-    "Square": lambda cycles: np.where(cycles % 1 < 0.5, 1.0, -1.0),
+    "Square": lambda cycles: np.where(cycles % 1 < SQUARE_DUTY_CYCLE, 1.0, -1.0),
     "Sawtooth": lambda cycles: 2 * (cycles % 1) - 1,
 }
 
@@ -31,7 +33,7 @@ class Timer(Ticker, ld.Node):
     count = ld.In(ld.Text, "count up", choices=("count up", "count down"))
     every = ld.In(ld.Number, 1.0)
     unit = ld.In(ld.Text, "seconds", choices=tuple(SECONDS))
-    enabled = ld.In(ld.Bool, True)
+    enabled = ld.In(ld.Bool, default=True)
     reset = ld.In(ld.Trigger)
     out = ld.Out(ld.Number)
 
@@ -45,7 +47,7 @@ class Timer(Ticker, ld.Node):
             self.current = self.time
         super().start()
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "time" in ports or "reset" in ports:
             self.current = self.time
         self.out = self.current
@@ -79,7 +81,7 @@ class Stopwatch(ld.Node):
     def start(self):
         self.began = self.lap = time.perf_counter()
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         # The performance counter resolves microseconds on every platform.
         now = time.perf_counter()
         if "reset" in ports:
@@ -104,7 +106,7 @@ class Waveform(ld.Node):
     sample_rate = ld.In(ld.Number, float(SAMPLE_RATE))
     out = ld.Out(SignalType)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         seconds = np.arange(int(self.duration * self.sample_rate)) / self.sample_rate
         cycles = self.frequency * seconds + self.phase / 360
         self.out = Signal(SHAPES[self.shape](cycles), self.sample_rate)
@@ -127,7 +129,7 @@ class Random(ld.Node):
         super().__init__(graph)
         self.rng = None
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if self.rng is None or "seed" in ports:
             seed = self.seed
             self.rng = random.Random(seed.item() if isinstance(seed, np.generic) else seed)

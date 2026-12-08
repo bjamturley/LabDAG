@@ -33,7 +33,7 @@ def editor_for(dtype: DataType, *, is_output: bool = False) -> EditorFactory | N
     """Select the editor of a port. An output shows the editor of a built-in type only."""
     if not is_output and dtype in _editors:
         return _editors[dtype]
-    from labdag.ui.factories import EDITORS
+    from labdag.ui.factories import EDITORS  # noqa: PLC0415 - Factories depend on the editor registry.
 
     return EDITORS.get(dtype)
 
@@ -49,7 +49,7 @@ def preview_for(dtype: DataType, value: object = None) -> PreviewFactory | None:
                 return preview_for(actual)
             return None
         return next((factory for kind in dtype.members if (factory := preview_for(kind))), None)
-    from labdag.ui.factories import PREVIEWS
+    from labdag.ui.factories import PREVIEWS  # noqa: PLC0415 - Factories depend on the editor registry.
 
     return PREVIEWS.get(dtype)
 

@@ -1,6 +1,9 @@
 """Shared preview and image output for resizable figures."""
 
+from __future__ import annotations
+
 import numpy as np
+from PyQt6.QtCore import QSize
 from PyQt6.QtGui import QColor, QImage, QPainter
 
 import labdag as ld
@@ -19,10 +22,10 @@ class FigureNode(ld.Node):
         self.blank = False
         self.image_size = FIGURE
 
-    def data_changed(self, ports):
+    def data_changed(self, ports: set[str]) -> bool:
         return bool(ports.intersection(self.data_inputs))
 
-    def update(self, ports):
+    def update(self, ports: set[str]) -> None:
         if self.data_changed(ports):
             self.blank = False
         elif "clear" in ports:
@@ -39,17 +42,17 @@ class FigureNode(ld.Node):
             self.paint(painter, image.rect(), palette, *args)
         self.image = image
 
-    def figure(self):
+    def figure(self) -> FigureView:
         view = FigureView(self.paint)
         view.resized.connect(self.resize_image)
         return view
 
-    def resize_image(self, size):
+    def resize_image(self, size: QSize) -> None:
         if size != self.image_size:
             self.image_size = size
             self.touch()
 
-    def draw(self, figure):
+    def draw(self, figure: FigureView) -> None:
         args = () if self.blank else self.data()
         figure.set_plot(*args)
 
@@ -60,12 +63,12 @@ class SeriesPlot(FigureNode):
     series = ld.Stack(minimum=1, y=ld.In(ld.Array), label=ld.In(ld.Text, beside="y"))
     color = ld.In(ld.Color, INK)
 
-    def data_changed(self, ports):
+    def data_changed(self, ports: set[str]) -> bool:
         return any(row.has_changed(ports, "y") for row in self.series) or any(
             row.has_changed(ports, "x") for row in getattr(self, "axes", ())
         )
 
-    def read_series(self):
+    def read_series(self) -> list[Series]:
         base = QColor(self.color)
         items = []
         for row in self.series:

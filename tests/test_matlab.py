@@ -1,8 +1,12 @@
+from __future__ import annotations
+
 import csv
 import os
+import pathlib
 import sys
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import Future
 from pathlib import Path
 from types import ModuleType
@@ -12,13 +16,14 @@ import numpy as np
 import pytest
 
 from labdag.graph import Graph
+from labdag.node import Node
 from labdag.plugins.default.objects import Table
 from labdag.plugins.default.outputs import SaveTable
 from labdag.plugins.matlab import ARRAY_CLASSES, MATLABFunction, snapshot
 from labdag.signals import Signal
 
 
-def wait_for(graph, condition, timeout=5):
+def wait_for(graph: Graph, condition: Callable, timeout: int = 5):
     deadline = time.monotonic() + timeout
     while not condition():
         assert time.monotonic() < deadline, "Timed out waiting for the MATLAB worker"
@@ -26,21 +31,19 @@ def wait_for(graph, condition, timeout=5):
         time.sleep(0.002)
 
 
-def fire(node):
+def fire(node: Node):
     node.trigger = True
     node.trigger = False
     node.graph.flush()
 
 
 @pytest.fixture
-def rig(tmp_path):
+def rig(tmp_path: pathlib.Path):
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(MATLABFunction)
     file = tmp_path / "peak_sample.m"
-    file.write_text(
-        "function [peak, sample] = peak_sample(x)\n[peak, sample] = max(abs(x(:)))\nend"
-    )
+    file.write_text("function [peak, sample] = peak_sample(x)\n[peak, sample] = max(abs(x(:)))\nend")
     node.file = str(file)
     graph.play()
     graph.flush()
@@ -49,13 +52,13 @@ def rig(tmp_path):
 
 
 @pytest.fixture
-def sdk(monkeypatch):
+def sdk(monkeypatch: pytest.MonkeyPatch):
     class Array:
-        def __init__(self, values, *, size, is_complex=False):
+        def __init__(self, values: np.ndarray, *, size: tuple, is_complex: bool = False):
             assert np.iscomplexobj(values) == is_complex
             self.array = np.array(values).reshape(size, order="F")
 
-        def tomemoryview(self):
+        def tomemoryview(self) -> memoryview:
             return memoryview(self.array)
 
     matlab = ModuleType("matlab")
@@ -72,7 +75,7 @@ def sdk(monkeypatch):
     return api
 
 
-def test_peak_call_publishes_one_csv_row_and_reuses_engine(rig, sdk, tmp_path):
+def test_peak_call_publishes_one_csv_row_and_reuses_engine(rig: tuple, sdk: ModuleType, tmp_path: pathlib.Path):
     graph, node, errors = rig
     engine = sdk.start_matlab.return_value
     table = graph.add(Table)
@@ -93,11 +96,13 @@ def test_peak_call_publishes_one_csv_row_and_reuses_engine(rig, sdk, tmp_path):
     assert node.sent["busy"]
     block[:] = 0
     fire(node)
-    assert len(errors) == 1 and "busy" in errors.pop()
+    assert len(errors) == 1
+    assert "busy" in errors.pop()
     graph.move(node, "results", 1, 0)
     wait_for(graph, lambda: engine.feval.called)
     (name, arg), flags = engine.feval.call_args
-    assert name == "peak_sample" and flags == {"background": True, "nargout": 2}
+    assert name == "peak_sample"
+    assert flags == {"background": True, "nargout": 2}
     assert type(arg).__name__ == "single"
     np.testing.assert_array_equal(arg.array, [[-2], [5], [-7], [4]])
     engine.feval.return_value.set_result((7.0, 3.0))
@@ -120,7 +125,7 @@ def test_peak_call_publishes_one_csv_row_and_reuses_engine(rig, sdk, tmp_path):
 
 
 @pytest.mark.parametrize("change", ["pause", "remove"])
-def test_stopped_call_cancels_off_thread_and_cannot_publish_after_restart(rig, sdk, change):
+def test_stopped_call_cancels_off_thread_and_cannot_publish_after_restart(rig: tuple, sdk: ModuleType, change: str):
     graph, node, errors = rig
     engine = sdk.start_matlab.return_value
     pending = engine.feval.return_value
@@ -137,19 +142,23 @@ def test_stopped_call_cancels_off_thread_and_cannot_publish_after_restart(rig, s
         links = graph.remove(node)
         graph.readmit([node], links)
     graph.flush()
-    assert not node.sent["busy"] and canceled.wait(5)
+    assert not node.sent["busy"]
+    assert canceled.wait(5)
     assert not engine.quit.called
     pending.set_exception(RuntimeError("stale error"))
     wait_for(graph, lambda: engine.quit.called)
-    assert not errors and "done" not in node.sent and "results.0.out" not in node.sent
+    assert not errors
+    assert "done" not in node.sent
+    assert "results.0.out" not in node.sent
     engine.feval.return_value = Future()
     engine.feval.return_value.set_result(12)
     fire(node)
     wait_for(graph, lambda: node.sent.get("done"))
-    assert node.sent["results.0.out"] == 12 and sdk.start_matlab.call_count == 2
+    assert node.sent["results.0.out"] == 12
+    assert sdk.start_matlab.call_count == 2
 
 
-def test_failures_preserve_results_and_allow_retry(rig, sdk):
+def test_failures_preserve_results_and_allow_retry(rig: tuple, sdk: ModuleType):
     graph, node, errors = rig
     engine = sdk.start_matlab.return_value
     graph.push(node, "results")
@@ -164,29 +173,34 @@ def test_failures_preserve_results_and_allow_retry(rig, sdk):
         engine.feval.return_value.set_result((8, bad))
         fire(node)
         wait_for(graph, lambda: not node.sent["busy"])
-        assert "Result 2" in errors.pop() and node.sent["results.0.out"] == 4
+        assert "Result 2" in errors.pop()
+        assert node.sent["results.0.out"] == 4
     engine.feval.return_value = Future()
     fire(node)
     graph.pop(node, "results", 1)
     graph.push(node, "results", 1)
     engine.feval.return_value.set_result((9, True))
     wait_for(graph, lambda: not node.sent["busy"])
-    assert "result row" in errors.pop() and "results.0.out" not in pulses
+    assert "result row" in errors.pop()
+    assert "results.0.out" not in pulses
     engine.feval.return_value = Future()
     engine.feval.return_value.set_exception(sdk.RejectedExecutionError("engine terminated"))
     fire(node)
     wait_for(graph, lambda: not node.sent["busy"])
-    assert "engine terminated" in errors.pop() and "done" not in pulses
+    assert "engine terminated" in errors.pop()
+    assert "done" not in pulses
     engine.feval.return_value = Future()
     engine.feval.return_value.set_result(("ready", 1 + 2j))
     fire(node)
     wait_for(graph, lambda: not node.sent["busy"])
-    assert pulses[-2:] == ["busy", "done"] and sdk.start_matlab.call_count == 2
+    assert pulses[-2:] == ["busy", "done"]
+    assert sdk.start_matlab.call_count == 2
     np.testing.assert_array_equal(node.sent["results.1.out"], [[1 + 2j]])
-    assert node.sent["results.0.out"] == "ready" and not errors
+    assert node.sent["results.0.out"] == "ready"
+    assert not errors
 
 
-def test_file_and_argument_errors_before_startup(rig, sdk):
+def test_file_and_argument_errors_before_startup(rig: tuple, sdk: ModuleType):
     _, node, errors = rig
     for value, message in [(None, "argument 1"), (np.array([object()]), "dtype"), (2**63, "int64")]:
         node.args[0].value = value
@@ -196,17 +210,19 @@ def test_file_and_argument_errors_before_startup(rig, sdk):
     fire(node)
     assert "missing.m" in errors.pop()
     sdk.start_matlab.assert_not_called()
-    assert not node.sent["busy"] and "done" not in node.sent
+    assert not node.sent["busy"]
+    assert "done" not in node.sent
 
 
-def test_startup_lookup_and_function_failures_allow_retry(rig, sdk, tmp_path):
+def test_startup_lookup_and_function_failures_allow_retry(rig: tuple, sdk: ModuleType, tmp_path: pathlib.Path):
     graph, node, errors = rig
     engine = sdk.start_matlab.return_value
     sdk.start_matlab.side_effect = [RuntimeError("license unavailable"), engine]
     node.args[0].value = 42
     fire(node)
     wait_for(graph, lambda: errors)
-    assert "license unavailable" in errors.pop() and not node.sent["busy"]
+    assert "license unavailable" in errors.pop()
+    assert not node.sent["busy"]
     engine.which.side_effect = [str(tmp_path / "other" / "peak_sample.m"), node.file, node.file]
     fire(node)
     wait_for(graph, lambda: errors)
@@ -215,15 +231,17 @@ def test_startup_lookup_and_function_failures_allow_retry(rig, sdk, tmp_path):
     engine.feval.return_value.set_exception(RuntimeError("bad sample"))
     fire(node)
     wait_for(graph, lambda: errors)
-    assert "peak_sample.m: bad sample" in errors.pop() and "done" not in node.sent
+    assert "peak_sample.m: bad sample" in errors.pop()
+    assert "done" not in node.sent
     engine.feval.return_value = Future()
     engine.feval.return_value.set_result(42)
     fire(node)
     wait_for(graph, lambda: node.sent.get("done"))
-    assert sdk.start_matlab.call_count == 2 and node.sent["results.0.out"] == 42
+    assert sdk.start_matlab.call_count == 2
+    assert node.sent["results.0.out"] == 42
 
 
-def test_saved_graph_opens_without_matlab_and_reports_setup_on_trigger(rig, monkeypatch):
+def test_saved_graph_opens_without_matlab_and_reports_setup_on_trigger(rig: tuple, monkeypatch: pytest.MonkeyPatch):
     graph, node, errors = rig
     monkeypatch.setitem(sys.modules, "matlab", None)
     monkeypatch.delitem(sys.modules, "matlab.engine", raising=False)
@@ -238,22 +256,26 @@ def test_saved_graph_opens_without_matlab_and_reports_setup_on_trigger(rig, monk
     reopened.play()
     try:
         reopened.flush()
-        assert copy.file == node.file and reopened.dump()["links"] == saved["links"]
-        assert copy.stacks["results"] == [1, 0] and not errors
+        assert copy.file == node.file
+        assert reopened.dump()["links"] == saved["links"]
+        assert copy.stacks["results"] == [1, 0]
+        assert not errors
         copy.args[0].value = 3
         fire(copy)
         wait_for(reopened, lambda: errors)
-        assert "Cannot start MATLAB" in errors[0] and "mathworks.com" in errors[0]
-        assert not copy.sent["busy"] and "done" not in copy.sent
+        assert "Cannot start MATLAB" in errors[0]
+        assert "mathworks.com" in errors[0]
+        assert not copy.sent["busy"]
+        assert "done" not in copy.sent
     finally:
         reopened.pause()
 
 
-def test_array_results_keep_matlab_dimensions_dtype_and_storage(rig, sdk):
+def test_array_results_keep_matlab_dimensions_dtype_and_storage(rig: tuple, sdk: ModuleType):
     graph, node, errors = rig
     engine = sdk.start_matlab.return_value
 
-    def echo(name, value, **kwargs):
+    def echo(_name: str, value: object, **_kwargs: object) -> Future:
         reply = Future()
         reply.set_result(value)
         return reply
@@ -282,7 +304,7 @@ def test_signal_argument_supplies_its_samples_as_a_column():
 
 
 @pytest.mark.skipif(os.getenv("LABDAG_TEST_MATLAB") != "1", reason="requires licensed MATLAB")
-def test_licensed_engine(rig, tmp_path):
+def test_licensed_engine(rig: tuple, tmp_path: pathlib.Path):
     graph, node, errors = rig
     graph.push(node, "results")
     node.args[0].value = np.array([-2, 5, -7, 4])

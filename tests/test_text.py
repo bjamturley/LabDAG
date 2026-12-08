@@ -1,3 +1,5 @@
+import pathlib
+
 import pytest
 from PyQt6.QtCore import Qt
 
@@ -10,7 +12,8 @@ from labdag.plugins.default.system.serial_port import Serial
 from labdag.ui.window import Window
 
 
-def test_editor_finds_text_nodes_by_name(app):
+@pytest.mark.usefixtures("app")
+def test_editor_finds_text_nodes_by_name():
     nodes = [Split, Format, Match, ParseJSON]
     window = Window({"functions.text": nodes})
     for cls in nodes:
@@ -64,13 +67,15 @@ def test_format_uses_stack_order_and_reports_invalid_templates():
     node.template = "{1} = {0:.1f} {{C}}"
     node.args[0].value = 23.54
     graph.flush()
-    assert not node.sent and not errors
+    assert not node.sent
+    assert not errors
     node.args[1].value = "T"
     graph.flush()
     assert node.sent["out"] == "T = 23.5 {C}"
     node.template = "{2}"
     graph.flush()
-    assert len(errors) == 1 and errors[0].node is node
+    assert len(errors) == 1
+    assert errors[0].node is node
     graph.move(node, "args", 1, 0)
     node.template = "{}={}"
     graph.flush()
@@ -85,7 +90,8 @@ def test_match_updates_captures_and_flag_after_a_miss():
     node.text = "sample T=23.5 C"
     node.pattern = "("
     graph.flush()
-    assert len(errors) == 1 and errors[0].node is node
+    assert len(errors) == 1
+    assert errors[0].node is node
     node.pattern = r"(T)=(\d+\.\d+)"
     graph.flush()
     assert node.sent == {"out": "T=23.5", "groups": ["T", "23.5"], "matched": True}
@@ -100,10 +106,12 @@ def test_parse_json_reports_invalid_text_and_sends_native_values():
     node = graph.add(ParseJSON)
     graph.play()
     graph.flush()
-    assert not node.sent and not errors
+    assert not node.sent
+    assert not errors
     node.text = "{"
     graph.flush()
-    assert len(errors) == 1 and errors[0].node is node
+    assert len(errors) == 1
+    assert errors[0].node is node
     assert "line 1 column" in errors[0]
     for text, expected, kind in [
         ('{"readings":[23.5,null]}', {"readings": [23.5, None]}, ld.Record),
@@ -119,7 +127,7 @@ def test_parse_json_reports_invalid_text_and_sends_native_values():
         assert node.sent_types["out"] == kind
 
 
-def test_parse_json_reads_arrays_and_scalars_from_a_file(tmp_path):
+def test_parse_json_reads_arrays_and_scalars_from_a_file(tmp_path: pathlib.Path):
     path = tmp_path / "values.json"
     path.write_text("[0, false]", encoding="utf-8")
     graph = Graph(failed=pytest.fail)
@@ -127,16 +135,19 @@ def test_parse_json_reads_arrays_and_scalars_from_a_file(tmp_path):
     node.text, node.path = '"local"', str(path)
     graph.play()
     graph.flush()
-    assert node.sent["out"] == [0, False] and node.sent_types["out"] == ld.List
+    assert node.sent["out"] == [0, False]
+    assert node.sent_types["out"] == ld.List
     path.write_text("42", encoding="utf-8")
     node.reload = True
     graph.flush()
-    assert node.sent["out"] == 42 and node.sent_types["out"] == ld.Number
+    assert node.sent["out"] == 42
+    assert node.sent_types["out"] == ld.Number
     path.write_text("null", encoding="utf-8")
     node.reload = False
     node.reload = True
     graph.flush()
-    assert node.sent["out"] is None and node.sent_types["out"] == ld.Any
+    assert node.sent["out"] is None
+    assert node.sent_types["out"] == ld.Any
     node.path = ""
     graph.flush()
     assert node.sent["out"] == "local"

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import numpy as np
 import pytest
 
@@ -11,9 +13,10 @@ from labdag.plugins.default.functions.table import Column
 from labdag.plugins.default.geometry import Point as PointNode
 from labdag.signals import Signal, SignalType
 from labdag.tables import Table, TableType
+from labdag.types import DataType
 
 
-def converted(value, to):
+def converted(value: object, to: str):
     graph = Graph(failed=pytest.fail)
     node = graph.add(Convert)
     node.to, node.value = to, value
@@ -39,7 +42,7 @@ def test_convert_reads_table_rows_and_cells():
         (np.array([1.5, 2.5]), {"Column 1": [1.5, 2.5]}),
     ],
 )
-def test_convert_builds_a_table_from_records_or_array_columns(value, columns):
+def test_convert_builds_a_table_from_records_or_array_columns(value: dict | list | np.ndarray, columns: dict):
     table = converted(value, "Table")
     assert {name: cells.tolist() for name, cells in table.columns.items()} == columns
 
@@ -56,7 +59,7 @@ def test_converted_table_feeds_table_nodes():
 
 
 @pytest.mark.parametrize("value", ["3, -1.5", [3, -1.5], np.array([3, -1.5])])
-def test_convert_reads_a_point_and_feeds_geometry(value):
+def test_convert_reads_a_point_and_feeds_geometry(value: list | str | np.ndarray):
     graph = Graph(failed=pytest.fail)
     convert, point = graph.add(Convert), graph.add(PointNode)
     graph.connect(convert, "out", point, "value")
@@ -91,15 +94,19 @@ def test_convert_exchanges_geometry_and_arrays():
         ),
     ],
 )
-def test_selected_strict_target_reports_a_value_that_fails(to, value, message):
+def test_selected_strict_target_reports_a_value_that_fails(
+    to: str, value: list | str | geo.Shape | np.ndarray, message: str
+):
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(Convert)
     node.to, node.value = to, value
     graph.play()
     graph.flush()
-    assert node.to == to and not node.sent
-    assert len(errors) == 1 and message in errors[0]
+    assert node.to == to
+    assert not node.sent
+    assert len(errors) == 1
+    assert message in errors[0]
 
 
 def test_convert_lists_signal_samples_and_writes_whole_numbers_as_wires_do():
@@ -124,7 +131,7 @@ def test_convert_lists_signal_samples_and_writes_whole_numbers_as_wires_do():
         (ld.Array, [1.0, 2.0], ("Text", "Array", "List")),
     ],
 )
-def test_conversion_choices_follow_the_source(kind, value, expected):
+def test_conversion_choices_follow_the_source(kind: DataType, value: object, expected: tuple):
     assert conversion_choices(kind, value)[: len(expected)] == expected
 
 
@@ -141,7 +148,7 @@ def test_conversion_choices_follow_the_source(kind, value, expected):
         ("ceil", -1.5, -1.0),
     ],
 )
-def test_unary_operations(operation, value, expected):
+def test_unary_operations(operation: str, value: float, expected: float):
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(Operation)
@@ -164,7 +171,8 @@ def test_square_root_reports_a_negative_number():
     node.operation, node.numbers[0].value = "√", -1.0
     graph.play()
     graph.flush()
-    assert len(errors) == 1 and "out" not in node.sent
+    assert len(errors) == 1
+    assert "out" not in node.sent
 
 
 def test_operation_keeps_a_signal_through_arithmetic():
@@ -195,7 +203,8 @@ def test_operation_keeps_a_signal_through_arithmetic():
     node.operation = "median"
     node.numbers[1].value = None
     graph.flush()
-    assert node.sent["out"] == 0.0 and errors == []
+    assert node.sent["out"] == 0.0
+    assert errors == []
 
     node.numbers[1].value = Signal(np.ones((2, 2)), 16000)
     graph.flush()

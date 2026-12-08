@@ -1,11 +1,20 @@
 """Canvas items for wires and the zip ties that guide their paths."""
 
+from __future__ import annotations
+
 import time
+from collections.abc import Iterable
 from itertools import pairwise
+from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QPainterPath, QPainterPathStroker, QPen
-from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPathItem
+from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen
+from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPathItem, QStyleOptionGraphicsItem, QWidget
+
+if TYPE_CHECKING:
+    from labdag.node import Link
+    from labdag.ui.chips import Chip
+    from labdag.ui.items import Port
 
 # The lengths of a dash and of a gap on a wire that carries a value, in widths of the wire.
 DASHES = [5, 2]
@@ -23,7 +32,7 @@ REACH = 8
 class Wire(QGraphicsPathItem):
     """A curve from an output port through its ties to an input port."""
 
-    def __init__(self, source, target=None):
+    def __init__(self, source: Port, target: Port | None = None):
         super().__init__()
         self.source, self.target = source, target
         self.solid = QPen(source.brush().color(), 2)
@@ -34,7 +43,7 @@ class Wire(QGraphicsPathItem):
         self.flow_end = 0.0
         self.dash = None
 
-    def paint(self, painter, option, widget=None):
+    def paint(self, painter: QPainter, _option: QStyleOptionGraphicsItem, _widget: QWidget | None = None):
         start = time.perf_counter()
         pen = self.pen()
         width = pen.widthF() * painter.deviceTransform().m11()
@@ -57,7 +66,9 @@ class Wire(QGraphicsPathItem):
         band.setWidth(REACH)
         return band.createStroke(self.path())
 
-    def draw(self, loose_end=None, guides=(), fan=None):
+    def draw(
+        self, loose_end: QPointF | None = None, guides: Iterable[tuple[int, QPointF]] = (), fan: QPointF | None = None
+    ):
         start = self.source.scenePos()
         end = self.target.scenePos() if self.target else loose_end
         direction = self.source.direction
@@ -86,9 +97,7 @@ class Wire(QGraphicsPathItem):
                 if span > 0:
                     reach = (span - lead) / 2
             approach = direction if next_order is not None else arrival
-            curve.cubicTo(
-                start + QPointF(reach * direction, 0), bend - QPointF(reach * approach, 0), bend
-            )
+            curve.cubicTo(start + QPointF(reach * direction, 0), bend - QPointF(reach * approach, 0), bend)
             curve.lineTo(point)
             path.connectPath(curve)
             self.sections.append((order, curve))
@@ -97,7 +106,7 @@ class Wire(QGraphicsPathItem):
             start = point
         self.setPath(path)
 
-    def crossing(self, stroke):
+    def crossing(self, stroke: QLineF):
         """Finds the point where a stroke crosses a curve and the tie's place on the wire."""
         bounds = QRectF(stroke.p1(), stroke.p2()).normalized().adjusted(-1, -1, 1, 1)
         for order, curve in self.sections:
@@ -110,11 +119,11 @@ class Wire(QGraphicsPathItem):
                         return order, point
         return None
 
-    def pulse(self, now):
+    def pulse(self, now: float):
         """Runs dashes along the wire for a lap from a time, to show that it carries a value."""
         self.flow_end = now + LAP
 
-    def flow(self, now) -> bool:
+    def flow(self, now: float) -> bool:
         """Moves the dashes to their place at a time. Returns False once their lap ended."""
         running = now < self.flow_end
         self.dash = -now * SPEED % sum(DASHES) if running else None
@@ -124,7 +133,7 @@ class Wire(QGraphicsPathItem):
 class ZipTie(QGraphicsPathItem):
     """A movable strap. Each link has a lane across the strap and an order along its wire."""
 
-    def __init__(self, position, level, links):
+    def __init__(self, position: QPointF, level: Chip | None, links: dict[Link, int]):
         super().__init__()
         self.links = links
         self.level = level
@@ -144,7 +153,7 @@ class ZipTie(QGraphicsPathItem):
         strap.addRoundedRect(QRectF(-2.5, -half - 5, 5, 2 * half + 10), 1.5, 1.5)
         self.setPath(strap)
 
-    def paint(self, painter, option, widget=None):
+    def paint(self, painter: QPainter, _option: QStyleOptionGraphicsItem, _widget: QWidget | None = None):
         pen = self.pen()
         if self.isSelected():
             pen.setColor(Qt.GlobalColor.white)
@@ -157,7 +166,7 @@ class ZipTie(QGraphicsPathItem):
             offset = (lane - (len(self.links) - 1) / 2) * SPACING
             yield link, (order, self.pos() + QPointF(0, offset))
 
-    def itemChange(self, change, value):
+    def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: object):
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged and self.scene():
             self.scene().trace()
             self.scene().edited.emit()

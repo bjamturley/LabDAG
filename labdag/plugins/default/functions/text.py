@@ -18,7 +18,7 @@ class Split(ld.Node):
     separator = ld.In(ld.Text, ",")
     out = ld.Out(ld.List)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         self.out = self.text.split(self.separator or None)
 
 
@@ -34,7 +34,7 @@ class Format(ld.Node):
     args = ld.Stack(minimum=1, value=ld.In(ld.Any))
     out = ld.Out(ld.Text)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         args = [row.value for row in self.args]
         if all(value is not None for value in args):
             self.out = self.template.format(*args)
@@ -54,7 +54,7 @@ class Match(ld.Node):
     groups = ld.Out(ld.List)
     matched = ld.Out(ld.Bool)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         match = re.search(self.pattern, self.text)
         self.out = match.group() if match else ""
         self.groups = list(match.groups()) if match else []
@@ -74,7 +74,7 @@ class ParseJSON(ld.Node):
     def hidden_ports(self):
         return {"text"} if self.path else {"reload"}
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if self.path:
             if not self.sent or ports & {"path", "reload"}:
                 self.out = read_json(self.path)

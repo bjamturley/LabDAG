@@ -8,10 +8,12 @@ from string import ascii_lowercase
 import numpy as np
 
 import labdag as ld
-from labdag.geometry import BoxType, EllipseType, LineType, Point, PointType, Shape, ShapeType
+from labdag.geometry import POINT_DIMENSIONS, BoxType, EllipseType, LineType, Point, PointType, Shape, ShapeType
 from labdag.signals import Signal, SignalType
 from labdag.tables import Table, TableType
 from labdag.types import converters, number_text, registered_type
+
+VERTEX_ARRAY_DIMENSIONS = 2
 
 OPERATIONS = {
     "+": operator.add,
@@ -25,7 +27,7 @@ OPERATIONS = {
 }
 
 
-def absolute(value):
+def absolute(value: object):
     """Return an exact unsigned magnitude for signed integer samples."""
     if type(value) is int:
         return abs(value)
@@ -52,7 +54,7 @@ UNARY_OPERATIONS = {
 VALUE = ld.Number | ld.Array
 
 
-def truth(value):
+def truth(value: object):
     """Reads a truth value. Text holds the word true or the word false, in any case."""
     if not isinstance(value, str):
         return bool(value)
@@ -61,12 +63,12 @@ def truth(value):
     return value.lower() == "true"
 
 
-def text(value):
+def text(value: object):
     """Writes a value as text. A whole number has no fraction, as on a wire into a Text input."""
     return number_text(value) if isinstance(value, float) else str(value)
 
 
-def listed(value):
+def listed(value: object):
     """Lists shape vertices, frames, samples, table rows, or collection items.
 
     A table row is a record. A scalar becomes a list of one item.
@@ -80,7 +82,7 @@ def listed(value):
     return [*value] if isinstance(value, (list, Table)) else [value]
 
 
-def array(value):
+def array(value: object):
     """Reads samples, pixels, x and y of each vertex, the cells of numeric columns, or numbers."""
     if isinstance(value, Signal):
         return value.samples
@@ -95,28 +97,28 @@ def array(value):
     return np.atleast_1d(np.asarray(value, float))
 
 
-def shape(value):
+def shape(value: object):
     """Reads the vertices of a shape from a list of points or the rows of an array."""
     if isinstance(value, np.ndarray):
-        if value.ndim != 2 or value.shape[1] != 2:
+        if value.ndim != VERTEX_ARRAY_DIMENSIONS or value.shape[1] != POINT_DIMENSIONS:
             raise ValueError("Shape conversion requires an array with a row of x, y per point.")
         value = value.tolist()
     return Shape.from_list(value)
 
 
-def point(value):
+def point(value: object):
     """Reads a point from text of the form x, y, or from two numbers."""
     try:
         if isinstance(value, str):
             return Point.parse(value)
-        if np.size(value) == 2:
+        if np.size(value) == POINT_DIMENSIONS:
             return Point(*np.asarray(value, float).tolist())
     except (TypeError, ValueError):
         pass
     raise ValueError("Point conversion requires two finite numbers.")
 
 
-def to_table(value):
+def to_table(value: object):
     """Reads rows from a list of records or one record, or columns from an array."""
     if isinstance(value, np.ndarray):
         columns = np.atleast_2d(value.T)
@@ -131,16 +133,14 @@ TARGET_ORDER = ("Number", "Text", "Bool", "Array", "List", "Image", "Shape", "Po
 ld.register_converter(ld.Number, float, SCALARS)
 ld.register_converter(ld.Text, text)
 ld.register_converter(ld.Bool, truth, (*SCALARS, ld.List, ld.Record))
-ld.register_converter(
-    ld.Array, array, (*SCALARS, ld.Array, ld.List, SignalType, TableType, *GEOMETRY)
-)
+ld.register_converter(ld.Array, array, (*SCALARS, ld.Array, ld.List, SignalType, TableType, *GEOMETRY))
 ld.register_converter(ld.List, listed)
 ld.register_converter(ShapeType, shape, (ld.Array, ld.List))
 ld.register_converter(PointType, point, (ld.Array, ld.List, ld.Text))
 ld.register_converter(TableType, to_table, (ld.Array, ld.List, ld.Record))
 
 
-def conversion_choices(kind, value, selected=None):
+def conversion_choices(kind: ld.DataType, value: object, selected: str | None = None):
     """List registered targets and check value-dependent built-in conversions."""
     source = ld.value_type(value) if kind is ld.Any else kind
     choices = converters(None if source is ld.Any and value is None else source)
@@ -185,7 +185,7 @@ class Operation(ld.Node):
     numbers = ld.Stack(minimum=2, value=ld.In(ld.Number | ld.Text | ld.Array | SignalType, None))
     out = ld.Out(ld.Any)
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         signals = [row.value for row in self.numbers if isinstance(row.value, Signal)]
         if len({signal.sample_rate for signal in signals}) > 1:
             raise ValueError("Signals must have the same sample rate. Resample them first.")
@@ -196,16 +196,14 @@ class Operation(ld.Node):
             result = replace(signals[0], samples=result)
         self.out = result
 
-    def result(self, ports):
+    def result(self, ports: set[str]):
         """Computes the operation, or returns None while a row it needs is empty."""
         rows = self.numbers
         values = [row.value.samples if isinstance(row.value, Signal) else row.value for row in rows]
         if self.operation in UNARY_OPERATIONS:
             first = values[0]
             if first is None or (
-                ports
-                and not ports & {"operation", "numbers"}
-                and not rows[0].has_changed(ports, "value")
+                ports and not ports & {"operation", "numbers"} and not rows[0].has_changed(ports, "value")
             ):
                 return None
             if isinstance(first, str):
@@ -215,9 +213,7 @@ class Operation(ld.Node):
             return np.asarray(result) if isinstance(first, np.ndarray) else result
         if self.operation == "median":
             values = [
-                value
-                for row, value in zip(rows, values, strict=True)
-                if value is not None or row.is_wired("value")
+                value for row, value in zip(rows, values, strict=True) if value is not None or row.is_wired("value")
             ]
             if not values or any(value is None for value in values):
                 return None
@@ -236,7 +232,7 @@ class Operation(ld.Node):
             raise ValueError("Text only joins text, with +.") from None
 
 
-def argument_name(index):
+def argument_name(index: int):
     return ascii_lowercase[index] if index < len(ascii_lowercase) else f"arg{index + 1}"
 
 
@@ -252,9 +248,9 @@ class Python(ld.Node):
     args = ld.Stack(minimum=1, value=ld.In(ld.Any, row_label=argument_name))
     out = ld.Out(ld.Any, should_show_label=True)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         scope = {"np": np} | {argument_name(i): row.value for i, row in enumerate(self.args)}
-        exec(self.code, scope)
+        exec(self.code, scope)  # noqa: S102 - The Python node runs the user-authored code in this graph.
         self.out = scope.get("out")
 
 
@@ -266,7 +262,7 @@ class Round(ld.Node):
     digits = ld.In(ld.Number)
     out = ld.Out(ld.Any, beside="value")
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         self.out = np.round(self.value, int(self.digits))
 
 
@@ -283,7 +279,7 @@ class Counter(ld.Node):
     reset = ld.In(ld.Trigger)
     out = ld.Out(ld.Number)
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "value" in ports and "reset" not in ports:
             self.out = (self.out or 0.0) + self.interval
         elif "reset" in ports or "out" not in self.sent:
@@ -299,7 +295,7 @@ class Type(ld.Node):
     value = ld.In(ld.Any)
     out = ld.Out(ld.Text, beside="value", should_show_value=True)
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "value" in ports:
             kind = self.graph.input_type(self, "value")
             if kind == ld.Any:
@@ -329,7 +325,7 @@ class TypeCheck(ld.Node):
         if self.matches() != self.out:
             self.touch()
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         self.out = self.matches()
 
 
@@ -348,7 +344,7 @@ class Convert(ld.Node):
     to = ld.In(ld.Text, "Number")
     out = ld.Out(ld.Any)
 
-    def __init__(self, graph):
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.source = None
         self.source_type = ld.Any
@@ -363,11 +359,11 @@ class Convert(ld.Node):
         value = source[0].sent.get(source[1]) if source else None
         self.set_targets(kind, value)
 
-    def set_targets(self, kind, value):
+    def set_targets(self, kind: ld.DataType, value: object):
         choices = conversion_choices(kind, value, self.to)
         self.set_choices("to", choices, self.to if self.to in choices else choices[0])
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         source = self.graph.input_type(self, "value")
         if source is ld.Any:
             source = ld.value_type(self.value)
@@ -391,7 +387,7 @@ class Gate(ld.Node):
         super().__init__(graph)
         self.was_enabled = False
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         opened = self.enabled and not self.was_enabled
         self.was_enabled = self.enabled
         if "enabled" in ports:
@@ -409,7 +405,7 @@ class Merge(ld.Node):
     items = ld.Stack(value=ld.In(ld.Any))
     out = ld.Out(ld.Any)
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         for item in self.items:
             if item.has_changed(ports, "value"):
                 self.emit("out", item.value, item.input_type("value"))

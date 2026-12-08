@@ -1,5 +1,8 @@
 """Functions for arrays and lists."""
 
+from __future__ import annotations
+
+from collections.abc import Callable
 from itertools import chain
 
 import numpy as np
@@ -11,7 +14,7 @@ COLLECTION = ld.Array | ld.List
 SEQUENCE = COLLECTION | TableType
 
 
-def sequence(value):
+def sequence(value: object):
     """Treat a scalar array as one item and a table as a sequence of rows."""
     if isinstance(value, list | Table):
         return value
@@ -21,7 +24,15 @@ def sequence(value):
 
 
 def function(
-    kind_id, name, kind, apply, summary, *, accepts=COLLECTION, numeric=False, filled=False
+    kind_id: str,
+    name: str,
+    kind: ld.DataType,
+    apply: Callable,
+    summary: str,
+    *,
+    accepts: ld.DataType = COLLECTION,
+    numeric: bool = False,
+    filled: bool = False,
 ):
     """Builds a collection function. Numeric functions reduce all elements."""
 
@@ -30,7 +41,7 @@ def function(
         array = ld.In(accepts, is_required=True)
         out = ld.Out(kind, like="array" if kind == ld.Any else None)
 
-        def update(self, ports):
+        def update(self, _ports: set[str]) -> None:
             values = sequence(self.array)
             if numeric and isinstance(values, list):
                 values = np.asarray(values)
@@ -66,7 +77,7 @@ class Iterator(ld.Node):
 
     KIND = "labdag.iterator"
     items = ld.In(SEQUENCE | ld.Record)
-    enabled = ld.In(ld.Bool, True)
+    enabled = ld.In(ld.Bool, default=True)
     loop = ld.In(ld.Bool)
     step = ld.In(ld.Bool)
     trigger = ld.In(ld.Trigger, place="header")
@@ -87,7 +98,7 @@ class Iterator(ld.Node):
     def start(self):
         self.touch()
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "items" in ports:
             self.index = 0
         items = self.items
@@ -129,7 +140,7 @@ class Get(ld.Node):
     def hidden_ports(self):
         return {"index"} if isinstance(self.array, dict) else {"field"}
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         if isinstance(self.array, dict):
             names = tuple(name for name in self.array if isinstance(name, str))
             chosen = names[0] if names and self.field is None else self.field
@@ -153,7 +164,7 @@ class Slice(ld.Node):
     count = ld.In(ld.Number, 1.0)
     out = ld.Out(ld.Any, like="array")
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         values = sequence(self.array)
         first, _, _ = slice(int(self.first), None).indices(len(values))
         self.out = values[first : first + max(int(self.count), 0)]
@@ -167,7 +178,7 @@ class Pop(ld.Node):
     item = ld.Out(ld.Any)
     rest = ld.Out(ld.Any, like="array")
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         values = sequence(self.array)
         if len(values):
             self.item = values[-1]
@@ -181,7 +192,7 @@ class Join(ld.Node):
     arrays = ld.Stack(array=ld.In(COLLECTION))
     out = ld.Out(ld.Any)
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         blocks = [sequence(entry.array) for entry in self.arrays if entry.array is not None]
         if any(isinstance(block, list) for block in blocks):
             self.out = list(chain.from_iterable(blocks))

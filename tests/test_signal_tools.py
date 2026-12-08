@@ -1,3 +1,6 @@
+from __future__ import annotations
+
+import pathlib
 import sys
 from threading import Thread
 from types import SimpleNamespace
@@ -5,15 +8,17 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+import soundfile as sf
 from scipy import signal
 
 from labdag.graph import Graph
-from labdag.plugins.default.functions import signals
+from labdag.plugins.default.functions import Convert, signals
+from labdag.plugins.default.objects import Signal as SignalNode
 from labdag.plugins.default.system.recording import Microphone
 from labdag.signals import Signal, SignalType
 
 
-def process(kind, samples, **settings):
+def process(kind: type, samples: list | np.ndarray, **settings: object):
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(kind)
@@ -23,7 +28,8 @@ def process(kind, samples, **settings):
     graph.play()
     graph.flush()
     assert errors == []
-    assert set(node.outputs) == {"out"} and graph.resolve(node, "out") == SignalType
+    assert set(node.outputs) == {"out"}
+    assert graph.resolve(node, "out") == SignalType
     return node.sent["out"].samples
 
 
@@ -41,9 +47,7 @@ def test_mix_pads_and_weights_tracks():
     second.gain = 2
     graph.play()
     graph.flush()
-    np.testing.assert_array_equal(
-        node.sent["out"].samples, np.array([0.5, 2, 2], np.float32), strict=True
-    )
+    np.testing.assert_array_equal(node.sent["out"].samples, np.array([0.5, 2, 2], np.float32), strict=True)
     second.signal = np.array([[0.25, 0.5], [0.5, 0.25]], np.float32)
     graph.flush()
     np.testing.assert_array_equal(node.sent["out"].samples, [[0.5, 1], [2, 1.5], [2, 2]])
@@ -71,7 +75,7 @@ def test_resample_handles_nyquist_and_odd_lengths():
         ("Notch", "bandstop", (8, 16)),
     ],
 )
-def test_frequency_filter_matches_one_pass_across_block_edges(mode, kind, edges):
+def test_frequency_filter_matches_one_pass_across_block_edges(mode: str, kind: str, edges: int | tuple):
     graph = Graph()
     node = graph.add(signals.FrequencyFilter)
     node.mode, node.cutoff, node.high_cutoff = mode, 8, 16
@@ -82,7 +86,8 @@ def test_frequency_filter_matches_one_pass_across_block_edges(mode, kind, edges)
         node.signal = Signal(block, 64)
         graph.flush()
         clip = node.sent["out"]
-        assert clip.sample_rate == 64 and clip.samples.shape == block.shape
+        assert clip.sample_rate == 64
+        assert clip.samples.shape == block.shape
         blocks.append(clip.samples)
     expected = signal.sosfilt(signal.butter(4, edges, kind, fs=64, output="sos"), stereo, axis=0)
     np.testing.assert_allclose(np.concatenate(blocks), expected, atol=1e-7)
@@ -132,8 +137,7 @@ def test_frequency_filter_applies_controls_on_the_next_block_and_resets_on_resta
     assert not graph.failures()
 
 
-def test_frequency_filter_reprocesses_a_selected_file_from_rest(tmp_path):
-    import soundfile as sf
+def test_frequency_filter_reprocesses_a_selected_file_from_rest(tmp_path: pathlib.Path):
 
     path = tmp_path / "tone.wav"
     data = np.ones(10, np.float32)
@@ -157,7 +161,7 @@ def test_frequency_filter_reprocesses_a_selected_file_from_rest(tmp_path):
     ("mode", "cutoff", "high"),
     [("Low pass", 0, 1), ("High pass", 32, 1), ("Band pass", 8, 8), ("Notch", 8, 32)],
 )
-def test_frequency_filter_rejects_invalid_cutoffs(mode, cutoff, high):
+def test_frequency_filter_rejects_invalid_cutoffs(mode: str, cutoff: int, high: int):
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(signals.FrequencyFilter)
@@ -165,7 +169,8 @@ def test_frequency_filter_rejects_invalid_cutoffs(mode, cutoff, high):
     node.signal = Signal(np.ones(4), 64)
     graph.play()
     graph.flush()
-    assert len(errors) == 1 and "cutoff" in errors[0].lower()
+    assert len(errors) == 1
+    assert "cutoff" in errors[0].lower()
     assert not node.sent
 
 
@@ -176,13 +181,13 @@ def test_resample_keeps_channels_independent():
     np.testing.assert_allclose(downsampled, np.column_stack([np.ones(8), np.zeros(8)]))
 
 
-@pytest.mark.parametrize("kind", (signals.Resample, signals.FrequencyFilter))
-def test_transforms_accept_empty_arrays(kind):
+@pytest.mark.parametrize("kind", [signals.Resample, signals.FrequencyFilter])
+def test_transforms_accept_empty_arrays(kind: type):
     assert process(kind, []).size == 0
 
 
 @pytest.mark.parametrize("frames", [63, 64])
-def test_spectrum_reports_frequency_and_power_per_channel(frames):
+def test_spectrum_reports_frequency_and_power_per_channel(frames: int):
     graph = Graph()
     node = graph.add(signals.Spectrum)
     phase = 2 * np.pi * np.arange(frames) / frames
@@ -197,10 +202,12 @@ def test_spectrum_reports_frequency_and_power_per_channel(frames):
     node.signal = np.ones(5)
     graph.flush()
     np.testing.assert_array_equal(node.sent["frequencies"], [0, 20, 40])
-    assert node.sent["power"].shape == (3,) and node.sent["power"][0] > 0
+    assert node.sent["power"].shape == (3,)
+    assert node.sent["power"][0] > 0
     node.signal = np.empty((0, 2))
     graph.flush()
-    assert node.sent["frequencies"].shape == (0,) and node.sent["power"].shape == (0, 2)
+    assert node.sent["frequencies"].shape == (0,)
+    assert node.sent["power"].shape == (0, 2)
     assert not graph.failures()
 
 
@@ -248,28 +255,20 @@ def test_signal_rejects_other_shapes_and_invalid_rates():
     node.signal = np.ones((2, 2, 2))
     graph.play()
     graph.flush()
-    assert errors == [
-        "Resample: A signal requires real samples in a mono or frames-by-channels array."
-    ]
+    assert errors == ["Resample: A signal requires real samples in a mono or frames-by-channels array."]
     node.input_rate = 0
     node.signal = np.ones(2)
     graph.flush()
     assert errors[-1] == "Resample: Sample rate must be positive and finite."
 
 
-def test_signal_pipeline_keeps_channels_and_rates_until_convert(tmp_path):
-    import soundfile as sf
-
-    from labdag.plugins.default.functions import Convert
-    from labdag.plugins.default.objects import Signal as SignalNode
+def test_signal_pipeline_keeps_channels_and_rates_until_convert(tmp_path: pathlib.Path):
 
     path = tmp_path / "source.wav"
     data = np.array([[0.5, -0.5], [1, -1], [0.25, -0.25], [0, 0]], dtype=np.float32)
     sf.write(path, data, 8000, subtype="FLOAT")
     graph = Graph()
-    source, gain, resample, convert = (
-        graph.add(cls) for cls in (SignalNode, signals.Gain, signals.Resample, Convert)
-    )
+    source, gain, resample, convert = (graph.add(cls) for cls in (SignalNode, signals.Gain, signals.Resample, Convert))
     graph.set_file(source, "value", str(path))
     resample.output_rate = 16000
     graph.connect(source, "out", gain, "signal")
@@ -283,7 +282,8 @@ def test_signal_pipeline_keeps_channels_and_rates_until_convert(tmp_path):
         assert graph.resolve(node, "out") == SignalType
     assert gain.sent["out"].sample_rate == 8000
     clip = resample.sent["out"]
-    assert clip.sample_rate == 16000 and convert.sent["out"] is clip.samples
+    assert clip.sample_rate == 16000
+    assert convert.sent["out"] is clip.samples
     np.testing.assert_allclose(convert.sent["out"][::2], data, atol=1e-6)
 
 
@@ -307,10 +307,11 @@ def test_mix_accepts_arrays_with_signals_and_detects_conflicting_rates():
     np.testing.assert_array_equal(mix.sent["out"].samples, [[0.75, 1.0], [0.25, -0.5]])
     second.signal = Signal(np.ones(2), 8000)
     graph.flush()
-    assert len(errors) == 1 and "same sample rate" in errors[0]
+    assert len(errors) == 1
+    assert "same sample rate" in errors[0]
 
 
-def test_microphone_reports_overflow_without_blocking_capture(monkeypatch):
+def test_microphone_reports_overflow_without_blocking_capture(monkeypatch: pytest.MonkeyPatch):
     driver = Mock()
     driver.query_devices.return_value = []
     monkeypatch.setitem(sys.modules, "sounddevice", driver)
@@ -324,7 +325,7 @@ def test_microphone_reports_overflow_without_blocking_capture(monkeypatch):
     samples = np.ones((8, 1), np.float32)
     overflow = SimpleNamespace(input_overflow=True)
 
-    def capture_blocks():
+    def capture_blocks() -> None:
         capture(samples, 8, None, overflow)
         capture(samples, 8, None, None)
         capture(samples, 8, None, None)
@@ -340,8 +341,7 @@ def test_microphone_reports_overflow_without_blocking_capture(monkeypatch):
         assert block.sample_rate == 48000
         np.testing.assert_array_equal(block.samples, samples[:, 0])
         assert errors == [
-            "Microphone: The graph backlog dropped 16 samples. "
-            "The input device dropped audio samples during capture."
+            ("Microphone: The graph backlog dropped 16 samples. The input device dropped audio samples during capture.")
         ]
         # A full graph can contain only work from other nodes when capture stops.
         graph.queue(lambda: None)

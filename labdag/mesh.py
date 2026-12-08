@@ -19,13 +19,18 @@ from numpy.typing import ArrayLike
 import labdag as ld
 from labdag.geometry import Shape
 
+MATRIX_DIMENSIONS = 2
+SPACE_DIMENSIONS = 3
+MIN_SPHERE_RESOLUTION = 3
+MAX_SPHERE_RESOLUTION = 256
+
 MESH_SUFFIXES = (".obj", ".stl", ".ply", ".off", ".glb", ".gltf")
 
 
 def mesh_preview():
     """Builds an orbitable view of a mesh, a cube, or a sphere."""
     # That module builds its nodes on this one.
-    from labdag.mesh_preview import MeshPreview
+    from labdag.mesh_preview import MeshPreview  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
     view = MeshPreview()
     return view, lambda value: view.set_mesh(getattr(value, "mesh", value))
@@ -33,7 +38,7 @@ def mesh_preview():
 
 def read_mesh(path: str | pathlib.Path) -> Mesh:
     """Reads triangle geometry from a local file in scene coordinates."""
-    import trimesh
+    import trimesh  # noqa: PLC0415 - Load the file codec on first use.
 
     path = pathlib.Path(path)
     suffix = path.suffix.lower()
@@ -54,9 +59,7 @@ class Point3D:
     wire_type: ClassVar[ld.DataType[Point3D]]
 
     def __post_init__(self) -> None:
-        if not all(
-            isinstance(n, Real) and not isinstance(n, bool) and isfinite(n) for n in self.xyz
-        ):
+        if not all(isinstance(n, Real) and not isinstance(n, bool) and isfinite(n) for n in self.xyz):
             raise ValueError("A 3D point requires three finite numbers.")
 
     @property
@@ -125,7 +128,7 @@ SphereType: ld.DataType[Sphere] = ld.register_type(
 ld.register_cast(SphereType, MeshType, attrgetter("mesh"))
 
 
-def numeric_rows(values, label):
+def numeric_rows(values: object, label: str):
     if isinstance(values, str):
         values = json.loads(values)
     if isinstance(values, (tuple, list)):
@@ -136,7 +139,7 @@ def numeric_rows(values, label):
         raise ValueError(f"{label} requires rows of three numbers.") from error
     if rows.shape == (0,):
         rows = rows.reshape(0, 3)
-    if rows.ndim != 2 or rows.shape[1] != 3 or rows.dtype.kind not in "iuf":
+    if rows.ndim != MATRIX_DIMENSIONS or rows.shape[1] != SPACE_DIMENSIONS or rows.dtype.kind not in "iuf":
         raise ValueError(f"{label} requires rows of three numbers.")
     if not np.isfinite(rows).all():
         raise ValueError(f"{label} requires finite numbers.")
@@ -152,7 +155,7 @@ class MeshRowsInput(ld.In):
     def encode(self, value: str | np.ndarray) -> str:
         return value if isinstance(value, str) else json.dumps(value.tolist())
 
-    def receive(self, value):
+    def receive(self, value: object):
         if value is None:
             return None
         rows = numeric_rows(value, self.name.capitalize())
@@ -208,13 +211,11 @@ class Mesh:
         polygons = polygons[shapely.area(polygons) > 0]
         # Join adjacent faces on each side before overlapping the two silhouettes.
         front = shapely.is_ccw(shapely.get_exterior_ring(polygons))
-        area = shapely.union(
-            shapely.union_all(polygons[front]), shapely.union_all(polygons[~front])
-        )
+        area = shapely.union(shapely.union_all(polygons[front]), shapely.union_all(polygons[~front]))
         return Shape.from_area(area)
 
 
-def positive_length(value, name):
+def positive_length(value: object, name: str):
     if not isinstance(value, Real) or isinstance(value, bool) or not isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be a finite, positive number.")
 
@@ -275,8 +276,10 @@ class Sphere:
     def __post_init__(self) -> None:
         positive_length(self.radius, "Radius")
         n = self.resolution
-        if not isinstance(n, Real) or not 3 <= n <= 256 or int(n) != n:
-            raise ValueError("Sphere resolution must be a whole number from 3 to 256.")
+        if not isinstance(n, Real) or not MIN_SPHERE_RESOLUTION <= n <= MAX_SPHERE_RESOLUTION or int(n) != n:
+            raise ValueError(
+                f"Sphere resolution must be a whole number from {MIN_SPHERE_RESOLUTION} to {MAX_SPHERE_RESOLUTION}."
+            )
 
     def __str__(self) -> str:
         return f"Sphere at {self.origin}, radius {self.radius:g}"

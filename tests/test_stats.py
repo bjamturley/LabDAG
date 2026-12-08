@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 from PyQt6.QtCore import Qt
@@ -5,13 +9,14 @@ from scipy import stats
 
 import labdag as ld
 from labdag.graph import Graph
+from labdag.node import Node
 from labdag.plugins.default.functions import stats as nodes
 from labdag.plugins.default.objects import Array, List
 from labdag.tables import Table
 from labdag.ui.window import Window
 
 
-def run(kind, *, failed=None, **inputs):
+def run(kind: type, *, failed: Callable | None = None, **inputs: object):
     graph = Graph(failed=failed)
     node = graph.add(kind)
     for name, value in inputs.items():
@@ -21,12 +26,13 @@ def run(kind, *, failed=None, **inputs):
     return node
 
 
-def assert_test(node, result):
+def assert_test(node: Node, result: object):
     assert not node.graph.failures()
     assert node.sent == pytest.approx({"statistic": result.statistic, "p_value": result.pvalue})
 
 
-def test_stats_search_adds_nodes_from_the_functions_menu(app):
+@pytest.mark.usefixtures("app")
+def test_stats_search_adds_nodes_from_the_functions_menu():
     cases = [
         ("%ile", "Percentile", nodes.Percentile),
         ("SD", "Standard Deviation", nodes.StandardDeviation),
@@ -49,8 +55,7 @@ def test_stats_search_adds_nodes_from_the_functions_menu(app):
 def test_percentiles_and_sd_recompute_on_the_same_wire():
     graph = Graph()
     source, percentile, rank, sd = (
-        graph.add(kind)
-        for kind in (List, nodes.Percentile, nodes.PercentileRank, nodes.StandardDeviation)
+        graph.add(kind) for kind in (List, nodes.Percentile, nodes.PercentileRank, nodes.StandardDeviation)
     )
     for node in (percentile, rank, sd):
         graph.connect(source, "out", node, "array")
@@ -83,22 +88,20 @@ THIRD_SAMPLE = [4, 8, 4, 5, 7, 12]
 
 
 @pytest.mark.parametrize(
-    "method, reference",
+    ("method", "reference"),
     [
         ("Pearson", stats.pearsonr),
         ("Spearman", stats.spearmanr),
         ("Kendall", stats.kendalltau),
     ],
 )
-def test_correlation_coefficient_and_directional_p_value(method, reference):
-    node = run(
-        nodes.Correlation, x=FIRST_SAMPLE, y=SECOND_SAMPLE, method=method, alternative="greater"
-    )
+def test_correlation_coefficient_and_directional_p_value(method: str, reference: Callable):
+    node = run(nodes.Correlation, x=FIRST_SAMPLE, y=SECOND_SAMPLE, method=method, alternative="greater")
     assert_test(node, reference(FIRST_SAMPLE, SECOND_SAMPLE, alternative="greater"))
 
 
 @pytest.mark.parametrize(
-    "kind, inputs, result",
+    ("kind", "inputs", "result"),
     [
         (
             nodes.OneSampleTTest,
@@ -168,12 +171,12 @@ def test_correlation_coefficient_and_directional_p_value(method, reference):
         ),
     ],
 )
-def test_hypothesis_tests(kind, inputs, result):
+def test_hypothesis_tests(kind: type, inputs: dict, result: object):
     assert_test(run(kind, **inputs), result)
 
 
 @pytest.mark.parametrize(
-    "kind, settings, result",
+    ("kind", "settings", "result"),
     [
         (nodes.OneWayANOVA, {}, stats.f_oneway(FIRST_SAMPLE, SECOND_SAMPLE, THIRD_SAMPLE)),
         (
@@ -195,7 +198,7 @@ def test_hypothesis_tests(kind, inputs, result):
         ),
     ],
 )
-def test_all_group_rows_contribute(kind, settings, result):
+def test_all_group_rows_contribute(kind: type, settings: dict, result: object):
     node = run(kind, **settings)
     if len(node.groups) == 2:
         node.graph.push(node, "groups")
@@ -210,7 +213,7 @@ def test_all_group_rows_contribute(kind, settings, result):
 
 
 @pytest.mark.parametrize(
-    "kind, inputs, error",
+    ("kind", "inputs", "error"),
     [
         (nodes.Percentile, {"array": []}, "at least 1 observation"),
         (nodes.StandardDeviation, {"array": [1]}, "at least two"),
@@ -230,10 +233,11 @@ def test_all_group_rows_contribute(kind, settings, result):
         (nodes.BinomialTest, {"successes": 0.5, "trials": 1}, "whole numbers"),
     ],
 )
-def test_invalid_data_clears_the_result_and_reports_the_error(kind, inputs, error):
+def test_invalid_data_clears_the_result_and_reports_the_error(kind: type, inputs: dict, error: str):
     errors = []
     node = run(kind, failed=errors.append, **inputs)
-    assert errors == [node.graph.failures()[node, "update"]] and error in errors[0]
+    assert errors == [node.graph.failures()[node, "update"]]
+    assert error in errors[0]
     assert node.sent == dict.fromkeys(node.outputs)
 
 
@@ -259,7 +263,8 @@ def test_paired_results_clear_on_error_and_recover_through_wires():
     graph.flush()
     assert not graph.failures()
     assert test.sent == {"statistic": None, "p_value": None}
-    assert errors == [failure] and errors[0].node is test
+    assert errors == [failure]
+    assert errors[0].node is test
 
 
 def test_goodness_of_fit_waits_for_expected_counts_on_a_wire():

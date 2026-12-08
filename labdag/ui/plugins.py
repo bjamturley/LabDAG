@@ -41,7 +41,7 @@ class PluginDialog(QDialog):
 
     changed = pyqtSignal()
 
-    def __init__(self, parent=None, failed: dict[str, str] | None = None):
+    def __init__(self, parent: QWidget = None, failed: dict[str, str] | None = None):
         super().__init__(parent)
         self.setWindowTitle("Plugins")
         self.failed = failed if failed is not None else {}
@@ -112,9 +112,7 @@ class PluginDialog(QDialog):
             button.setAccessibleName(f"{plugin.title} {button.text().lower()}")
             button.setEnabled(self.process is None)
             if is_enabled:
-                button.clicked.connect(
-                    lambda _, plugin=plugin: self.set_plugin_enabled(plugin, False)
-                )
+                button.clicked.connect(lambda _, plugin=plugin: self.set_plugin_enabled(plugin, is_enabled=False))
             else:
                 button.clicked.connect(lambda _, plugin=plugin: self.install(plugin))
             for column, widget in enumerate((check, text, status, button)):
@@ -133,16 +131,14 @@ class PluginDialog(QDialog):
             self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
             self.process.readyReadStandardOutput.connect(self.read)
             self.process.finished.connect(lambda code, _: self.installed_libraries(plugin, code))
-            self.process.errorOccurred.connect(
-                lambda error: self.installed_libraries(plugin, -1, str(error))
-            )
+            self.process.errorOccurred.connect(lambda error: self.installed_libraries(plugin, -1, str(error)))
             if folder:
                 self.process.setWorkingDirectory(folder)
             for row in self.rows.values():
                 row[3].setEnabled(False)
             self.process.start(command[0], command[1:])
             return
-        self.set_plugin_enabled(plugin, True)
+        self.set_plugin_enabled(plugin, is_enabled=True)
 
     def read(self):
         output = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
@@ -158,14 +154,14 @@ class PluginDialog(QDialog):
         self.process = None
         if code == 0:
             importlib.invalidate_caches()
-            self.set_plugin_enabled(plugin, True)
+            self.set_plugin_enabled(plugin, is_enabled=True)
         else:
             reason = error or f"exit code {code}"
             log.error("Installing %s failed: %s", plugin.name, reason)
             self.refresh()
             self.rows[plugin.name][2].setText(f"Install failed: {reason}")
 
-    def set_plugin_enabled(self, plugin: Plugin, is_enabled: bool):
+    def set_plugin_enabled(self, plugin: Plugin, *, is_enabled: bool):
         names = enabled_plugins()
         if is_enabled:
             names.add(plugin.name)

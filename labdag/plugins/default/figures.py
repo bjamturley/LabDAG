@@ -2,7 +2,7 @@
 
 import numpy as np
 from PyQt6.QtCore import QRectF, Qt
-from PyQt6.QtGui import QColor, QLinearGradient
+from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPalette
 
 import labdag as ld
 from labdag.media.images import Image
@@ -10,8 +10,10 @@ from labdag.ui.chart import paint_chart
 
 from ._figure import FigureNode, SeriesPlot
 
+HEATMAP_DIMENSIONS = 2
 
-def plot(kind_id, name, has_bars=False, has_dots=False):
+
+def plot(kind_id: str, name: str, *, has_bars: bool = False, has_dots: bool = False):
     class Plot(SeriesPlot):
         """Plot one or more Y series on the same axes. Add a series and label it in the legend.
 
@@ -26,10 +28,10 @@ def plot(kind_id, name, has_bars=False, has_dots=False):
         share_scale = ld.In(ld.Bool)
         axes = ld.Stack(x=ld.In(ld.List), label=ld.In(ld.Text, beside="x"))
 
-        def hidden_ports(self):
-            return {"share_scale"} if len(self.stacks["axes"]) < 2 else set()
+        def hidden_ports(self) -> set[str]:
+            return {"share_scale"} if len(self.stacks["axes"]) <= 1 else set()
 
-        def data(self):
+        def data(self) -> tuple:
             items = self.read_series()
             axes = [(axis.label, axis.x if axis.x is not None else []) for axis in self.axes]
             return (axes, items, has_bars, has_dots, self.share_scale) if items else ()
@@ -54,7 +56,7 @@ class Histogram(SeriesPlot):
     paint = staticmethod(paint_chart)
     bins = ld.In(ld.Number, 20, low=1)
 
-    def data(self):
+    def data(self) -> tuple:
         groups = []
         for item in self.read_series():
             samples = item.values[np.isfinite(item.values)]
@@ -78,7 +80,7 @@ class Histogram(SeriesPlot):
 HEAT_COLORS = ("#440154", "#3b528b", "#21918c", "#5ec962", "#fde725")
 
 
-def paint_heatmap(painter, rect, palette, cells, low, high):
+def paint_heatmap(painter: QPainter, rect: QRectF, palette: QPalette, cells: np.ndarray, low: float, high: float):
     bounds = QRectF(rect)
     metrics = painter.fontMetrics()
     label_width = max(metrics.horizontalAdvance(f"{v:g}") for v in (low, high))
@@ -110,11 +112,11 @@ class Heatmap(FigureNode):
     data_inputs = ("matrix",)
     paint = staticmethod(paint_heatmap)
 
-    def data(self):
+    def data(self) -> tuple:
         if self.matrix is None:
             return ()
         data = np.asarray(self.matrix, float)
-        if data.ndim != 2:
+        if data.ndim != HEATMAP_DIMENSIONS:
             raise ValueError("Heatmap requires a two-dimensional array.")
         valid = np.isfinite(data)
         if not valid.any():

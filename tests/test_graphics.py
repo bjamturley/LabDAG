@@ -1,8 +1,13 @@
+from __future__ import annotations
+
+import pathlib
+
 import numpy as np
 import pytest
 from PyQt6.QtGui import QColor
 
 import labdag as ld
+from labdag import geometry as geo
 from labdag.geometry import Box, Ellipse, Line, Point, Shape
 from labdag.graph import Graph
 from labdag.media.images import Image, ImageType, pixels
@@ -34,7 +39,7 @@ def test_crop_clips_a_box_to_the_frame_and_clears_an_empty_crop():
     graph.pause()
 
 
-def test_difference_compares_rgb_to_a_reference_and_keeps_video_position(tmp_path):
+def test_difference_compares_rgb_to_a_reference_and_keeps_video_position(tmp_path: pathlib.Path):
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(graphics.Difference)
@@ -65,7 +70,8 @@ def test_difference_compares_rgb_to_a_reference_and_keeps_video_position(tmp_pat
     graph.pause()
 
 
-def test_dimensions_follow_the_current_frame(app):
+@pytest.mark.usefixtures("app")
+def test_dimensions_follow_the_current_frame():
     graph = Graph()
     node = graph.add(graphics.Dimensions)
     image = Image.from_array(np.zeros((3, 7), np.uint8))
@@ -85,12 +91,12 @@ def test_dimensions_follow_the_current_frame(app):
         graph.pause()
 
 
-def test_mask_and_overlay_switch_between_a_still_file_and_buffer_playback(app, tmp_path):
+@pytest.mark.usefixtures("app")
+def test_mask_and_overlay_switch_between_a_still_file_and_buffer_playback(tmp_path: pathlib.Path):
     errors = []
     graph = Graph(failed=errors.append)
     mask, overlay, invert, buffer = (
-        graph.add(cls)
-        for cls in (graphics.Mask, graphics.Overlay, graphics.Invert, media.ImageBuffer)
+        graph.add(cls) for cls in (graphics.Mask, graphics.Overlay, graphics.Invert, media.ImageBuffer)
     )
     graph.connect(mask, "out", overlay, "value")
     graph.connect(overlay, "out", invert, "value")
@@ -115,7 +121,8 @@ def test_mask_and_overlay_switch_between_a_still_file_and_buffer_playback(app, t
         assert inverted.pixelColor(16, 12).getRgb() == (195, 175, 155, 128)
         preview = invert.figure()
         invert.draw(preview)
-        assert preview.image == inverted and mask.hidden_ports() == {"loop"}
+        assert preview.image == inverted
+        assert mask.hidden_ports() == {"loop"}
 
         graph.connect(buffer, "out", mask, "value")
         assert all(graph.resolve(node, "out") == VideoType for node in (mask, overlay, invert))
@@ -123,13 +130,18 @@ def test_mask_and_overlay_switch_between_a_still_file_and_buffer_playback(app, t
         buffer.image = still
         graph.flush()
         clip = invert.sent["out"]
-        assert isinstance(clip, Video) and clip.position == 0 and clip.image == inverted
+        assert isinstance(clip, Video)
+        assert clip.position == 0
+        assert clip.image == inverted
         assert image_sink.value is clip.image
-        assert mask.hidden_ports() == set() and overlay.hidden_ports() == {"loop"}
+        assert mask.hidden_ports() == set()
+        assert overlay.hidden_ports() == {"loop"}
         graph.disconnect(buffer, "out", mask, "value")
         graph.flush()
-        assert isinstance(invert.sent["out"], Image) and invert.sent["out"] == inverted
-        assert graph.resolve(invert, "out") == ImageType and not errors
+        assert isinstance(invert.sent["out"], Image)
+        assert invert.sent["out"] == inverted
+        assert graph.resolve(invert, "out") == ImageType
+        assert not errors
     finally:
         graph.pause()
 
@@ -150,25 +162,27 @@ def test_dynamic_graphics_wire_carries_the_output_type_for_each_value():
     source.out = Video(None, image, 2.5)
     graph.flush()
     assert preview.value is image
-    assert invert.sent["out"].position == 2.5 and invert.sent_types["out"] == VideoType
+    assert invert.sent["out"].position == 2.5
+    assert invert.sent_types["out"] == VideoType
     assert sink.value is invert.sent["out"].image
     assert graph.input_type(sink, "value") == ImageType
     source.out = image
     graph.flush()
-    assert invert.sent_types["out"] == ImageType and sink.value.pixelColor(0, 0).red() == 245
+    assert invert.sent_types["out"] == ImageType
+    assert sink.value.pixelColor(0, 0).red() == 245
     source.out = None
     graph.flush()
-    assert preview.value is None and sink.value is None
+    assert preview.value is None
+    assert sink.value is None
     assert not errors
     graph.pause()
 
 
-def test_video_transforms_chain_and_reapply_to_the_source_frame(tmp_path):
+def test_video_transforms_chain_and_reapply_to_the_source_frame(tmp_path: pathlib.Path):
     errors = []
     graph = Graph(failed=errors.append)
     resize, rotate, flip, gray = (
-        graph.add(cls)
-        for cls in (graphics.Resize, graphics.Rotate, graphics.Flip, graphics.Grayscale)
+        graph.add(cls) for cls in (graphics.Resize, graphics.Rotate, graphics.Flip, graphics.Grayscale)
     )
     for source, target in ((resize, rotate), (rotate, flip), (flip, gray)):
         graph.connect(source, "out", target, "value")
@@ -219,7 +233,8 @@ def test_video_transforms_chain_and_reapply_to_the_source_frame(tmp_path):
         ),
     ],
 )
-def test_mask_invert_swaps_inside_and_outside_on_a_buffer(app, shape, inside, outside):
+@pytest.mark.usefixtures("app")
+def test_mask_invert_swaps_inside_and_outside_on_a_buffer(shape: geo.Shape, inside: tuple, outside: tuple):
     errors = []
     graph = Graph(failed=errors.append)
     mask = graph.add(graphics.Mask)
@@ -250,7 +265,8 @@ def test_mask_invert_swaps_inside_and_outside_on_a_buffer(app, shape, inside, ou
         graph.pause()
 
 
-def test_overlay_draws_shapes_and_tracks_each_rows_color_and_label(app):
+@pytest.mark.usefixtures("app")
+def test_overlay_draws_shapes_and_tracks_each_rows_color_and_label():
     errors = []
     graph = Graph(failed=errors.append)
     overlay = graph.add(graphics.Overlay)

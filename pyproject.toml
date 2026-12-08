@@ -47,7 +47,7 @@ packages = ["labdag"]
 addopts = "--capture=sys"
 
 [tool.ruff]
-line-length = 150
+line-length = 120
 fix = true
 
 [tool.ruff.lint]
@@ -81,6 +81,24 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "test_*.py" = [
+    "S101",
     "PLR2004",
     "S311",
+]
+"tests/*.py" = ["INP001"]
+"labdag/plugins/default/*.py" = ["INP001"]
+"tests/test_networking.py" = ["N815"] # BaseHTTPRequestHandler dispatches to do_METHOD.
+
+[tool.ruff.lint.flake8-boolean-trap]
+extend-allowed-calls = ["numpy.bool_", "unittest.mock.call", "PyQt6.QtGui.QKeyEvent", "PyQt6.QtGui.QWheelEvent"]
+
+[tool.ruff.lint.pep8-naming]
+# Qt overrides and pypylon methods use names from the native APIs.
+extend-ignore-names = [
+    "boundingRect", "closeEvent", "columnCount", "contextMenuEvent", "dragEnterEvent",
+    "dragLeaveEvent", "dragMoveEvent", "drawBackground", "drawForeground", "dropEvent",
+    "eventFilter", "focusOutEvent", "headerData", "helpEvent", "hideEvent", "itemChange",
+    "keyPressEvent", "leaveEvent", "mouseDoubleClickEvent", "mouseMoveEvent",
+    "mousePressEvent", "mouseReleaseEvent", "paintEvent", "resizeEvent", "rowCount",
+    "showEvent", "sizeHint", "wheelEvent", "GetChunkNode", "GrabSucceeded",
 ]

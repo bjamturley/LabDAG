@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import re
 import typing
 from collections.abc import Callable, Generator, Iterable
@@ -14,6 +15,8 @@ from pathlib import PurePath
 from typing import Generic, TypeVar, overload
 
 import numpy as np
+
+RGB_HEX_DIGITS = 6
 
 Value = TypeVar("Value")
 Other = TypeVar("Other")
@@ -52,9 +55,7 @@ class DataType(Generic[Value]):
     def union(self, *others: DataType, takes: tuple[DataType, ...] | None = None) -> DataType:
         """Combine member formats. Supply takes to restrict additional accepted wire types."""
         operands = (self, *others)
-        members = tuple(
-            dict.fromkeys(member for kind in operands for member in kind.members or (kind,))
-        )
+        members = tuple(dict.fromkeys(member for kind in operands for member in kind.members or (kind,)))
         if takes is None:
             takes = tuple(source for kind in operands for source in kind.takes)
         accepted = tuple(dict.fromkeys((*members, *takes)))
@@ -79,9 +80,7 @@ class DataType(Generic[Value]):
         def encode(value: object) -> object:
             kind = value_type(value)
             if (kind in accepted or Any in accepted) and (
-                kind.encode
-                or kind.decode
-                or (isinstance(value, str) and type(value) is not str and kind.parse)
+                kind.encode or kind.decode or (isinstance(value, str) and type(value) is not str and kind.parse)
             ):
                 return {"type": kind.name, "value": kind.encode(value) if kind.encode else value}
             if isinstance(value, dict) and value.keys() == {"type", "value"}:
@@ -101,10 +100,7 @@ class DataType(Generic[Value]):
             return data
 
         filters = dict.fromkeys(
-            part
-            for file_filter, _ in loaders
-            for part in file_filter.split(";;")
-            if part and part != "All files (*)"
+            part for file_filter, _ in loaders for part in file_filter.split(";;") if part and part != "All files (*)"
         )
         return DataType(
             " or ".join(kind.name for kind in members),
@@ -138,7 +134,7 @@ _converters: dict[tuple[DataType, DataType], Conversion] = {}
 _python_types: dict[type, DataType] = {}
 
 
-class TypeNameConflict(ValueError):
+class TypeNameConflictError(ValueError):
     def __init__(self, name: str) -> None:
         super().__init__(f"Another type named {name} already exists.")
         self.name = name
@@ -147,13 +143,11 @@ class TypeNameConflict(ValueError):
 def register_type(dtype: DataType[Value]) -> DataType[Value]:
     """Register a unique wire type and return it for use in port declarations."""
     if _types.setdefault(dtype.name, dtype) is not dtype:
-        raise TypeNameConflict(dtype.name)
+        raise TypeNameConflictError(dtype.name)
     return dtype
 
 
-def register_cast(
-    source: DataType[Value], target: DataType[Other], func: Callable[[Value], Other]
-) -> None:
+def register_cast(source: DataType[Value], target: DataType[Other], func: Callable[[Value], Other]) -> None:
     """Use func for implicit wire casts and explicit Convert operations."""
     register_type(source)
     register_type(target)
@@ -221,27 +215,27 @@ def number_text(value: object) -> str:
 def color_text(text: str) -> str:
     """Reads a color as #rrggbb in lower case."""
     digits = text.strip().removeprefix("#").lower()
-    if len(digits) != 6 or set(digits) - set("0123456789abcdef"):
+    if len(digits) != RGB_HEX_DIGITS or set(digits) - set("0123456789abcdef"):
         raise ValueError(f"{text!r} is no color of the form #rrggbb.")
     return "#" + digits
 
 
 def read_json(path: str | os.PathLike[str]) -> object:
-    with open(path, "rb") as file:
+    with pathlib.Path(path).open("rb") as file:
         return json.load(file)
 
 
 def read_record(path: str) -> dict:
     value = read_json(path)
     if not isinstance(value, dict):
-        raise ValueError("A record requires a JSON object with named fields.")
+        raise ValueError("A record requires a JSON object with named fields.")  # noqa: TRY004 - A valid JSON document can hold a non-record value.
     return value
 
 
 Any: DataType[typing.Any] = register_type(DataType("Any"))
 Text: DataType[str] = register_type(DataType("Text", "", "#e8a23c", parse=str))
 Number: DataType[float] = register_type(DataType("Number", 0.0, "#4c9be8", parse=float))
-Bool: DataType[bool] = register_type(DataType("Bool", False, "#5fb760"))
+Bool: DataType[bool] = register_type(DataType("Bool", default=False, color="#5fb760"))
 Path: DataType[str] = register_type(DataType("Path", "", "#a1887f", parse=str))
 Array: DataType[np.ndarray] = register_type(DataType("Array", color="#b07ce8"))
 List: DataType[list] = register_type(DataType("List", color="#c9b037"))

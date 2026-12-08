@@ -1,13 +1,17 @@
 """Buffered images, video playback, and frame processing."""
 
+from __future__ import annotations
+
 import math
 import pathlib
 import threading
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import chain
 from operator import attrgetter
 from queue import Full, Queue
+from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import (
     QCoreApplication,
@@ -22,8 +26,12 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import QImage, QImageReader
 
 import labdag as ld
-from labdag.media.images import IMAGE_PATTERNS, Image, ImagePreview, ImageType, image_preview
+from labdag.media.images import IMAGE_PATTERNS, Image, ImagePreview, ImageType, ImageView, image_preview
 
+if TYPE_CHECKING:
+    from PyQt6.QtMultimedia import QVideoFrame
+
+MILLISECONDS_PER_SECOND = 1000
 # The producer waits for the encoder once this many additional frames fill the queue.
 MP4_QUEUE_FRAMES = 4
 # A full queue wakes the producer at this interval to check whether the encoder exited.
@@ -41,21 +49,19 @@ class ImageBuffer:
         return f"{len(self.frames)} frames at {self.fps:g} fps"
 
 
-ImageBufferType = ImageBuffer.wire_type = ld.register_type(
-    ld.DataType("ImageBuffer", color="#ad7497")
-)
+ImageBufferType = ImageBuffer.wire_type = ld.register_type(ld.DataType("ImageBuffer", color="#ad7497"))
 ld.register_converter(ld.List, lambda buffer: list(buffer.frames), sources=(ImageBufferType,))
 
 
-def check_frame_rate(fps):
-    if not 0 < fps <= 1000 or 1000 / fps > 2**31 - 1:
+def check_frame_rate(fps: float):
+    if not 0 < fps <= MILLISECONDS_PER_SECOND or MILLISECONDS_PER_SECOND / fps > 2**31 - 1:
         raise ValueError("Frame rate must give a playback interval of 1 ms to 24.85 days.")
 
 
 class Mp4Recording:
     """Encodes a stream of images to MP4 on a worker thread."""
 
-    def __init__(self, path, codec, fps, frames, failed):
+    def __init__(self, path: str, codec: str, fps: float, frames: Iterable[QImage], failed: Callable[[str], None]):
         if not 0 < fps < math.inf:
             raise ValueError("Frame rate must be positive and finite.")
         self.path = path
@@ -63,36 +69,34 @@ class Mp4Recording:
         self.fps = fps
         self.size = frames[0].size()
         if self.size.isEmpty() or any(image.size() != self.size for image in frames):
-            raise ValueError(
-                "All frames in a video must have the same dimensions and contain pixels."
-            )
+            raise ValueError("All frames in a video must have the same dimensions and contain pixels.")
         self.incoming = Queue(maxsize=MP4_QUEUE_FRAMES)
         images = chain(iter(frames), iter(self.incoming.get, None))
         self.thread = threading.Thread(target=self.run, args=(images, failed))
         self.thread.start()
 
-    def send(self, image):
+    def send(self, image: QImage | None):
         if image is not None and image.size() != self.size:
             raise ValueError("All frames in a video must have the same dimensions.")
         while self.thread.is_alive():
             try:
                 self.incoming.put(image, timeout=MP4_QUEUE_WAIT_SECONDS)
-                return
             except Full:
                 continue
+            return
 
     def close(self):
         self.send(None)
         self.thread.join()
 
-    def run(self, images, failed):
+    def run(self, images: Iterator[QImage | None], failed: Callable[[str], None]):
         try:
             self.encode(images)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - Report encoder failures to the graph thread.
             failed(str(error))
 
-    def encode(self, images):
-        from PyQt6.QtMultimedia import (
+    def encode(self, images: Iterator[QImage | None]):
+        from PyQt6.QtMultimedia import (  # noqa: PLC0415 - Load the multimedia backend on device access.
             QMediaCaptureSession,
             QMediaFormat,
             QMediaRecorder,
@@ -107,12 +111,12 @@ class Mp4Recording:
         recorder = QMediaRecorder(session)
         session.setVideoFrameInput(source)
         session.setRecorder(recorder)
-        format = QMediaFormat(QMediaFormat.FileFormat.MPEG4)
+        media_format = QMediaFormat(QMediaFormat.FileFormat.MPEG4)
         codecs = {"H.264": QMediaFormat.VideoCodec.H264, "MPEG-4": QMediaFormat.VideoCodec.MPEG4}
-        format.setVideoCodec(codecs[self.codec])
-        if not format.isSupported(QMediaFormat.ConversionMode.Encode):
+        media_format.setVideoCodec(codecs[self.codec])
+        if not media_format.isSupported(QMediaFormat.ConversionMode.Encode):
             raise ValueError(f"Qt Multimedia has no {self.codec} encoder.")
-        recorder.setMediaFormat(format)
+        recorder.setMediaFormat(media_format)
         recorder.setAutoStop(True)
 
         file = QSaveFile(self.path)
@@ -123,7 +127,7 @@ class Mp4Recording:
         pending = None
         ended = False
 
-        def send_frame():
+        def send_frame() -> None:
             nonlocal index, pending, ended
             if ended:
                 return
@@ -148,8 +152,7 @@ class Mp4Recording:
         if recorder.error() != QMediaRecorder.Error.NoError:
             size = f"{self.size.width()}x{self.size.height()}"
             raise OSError(
-                f"{self.codec} encoding of {size} frames at {self.fps:g} fps failed: "
-                f"{recorder.errorString()}"
+                f"{self.codec} encoding of {size} frames at {self.fps:g} fps failed: {recorder.errorString()}"
             )
         if not ended:
             raise OSError("The encoder stopped before the end of the video.")
@@ -164,7 +167,7 @@ class Video:
     position: float = 0.0
 
     @classmethod
-    def read(cls, path):
+    def read(cls, path: str) -> Video:
         source = pathlib.Path(path).resolve(strict=True)
         with source.open("rb") as file:
             if not file.read(1):
@@ -176,7 +179,7 @@ class Video:
         return f"{name} at {self.position:g} s"
 
 
-def still(clip):
+def still(clip: Video | ImageBuffer | QImage | None):
     """Gives the current frame of a video, the newest frame of an image buffer, or the image."""
     if isinstance(clip, ImageBuffer):
         return clip.frames[-1] if clip.frames else None
@@ -212,16 +215,16 @@ def current_image(clip: Video) -> Image:
 ld.register_converter(ImageType, current_image, sources=(VideoType,))
 
 
-def animated_image(reader):
+def animated_image(reader: QImageReader):
     return reader.supportsAnimation() and reader.imageCount() != 1
 
 
-def animated_file(path) -> bool:
+def animated_file(path: pathlib.Path) -> bool:
     """Tells whether a file holds an image of several frames."""
     return animated_image(QImageReader(str(path)))
 
 
-def read_graphics(path):
+def read_graphics(path: str):
     """Loads a still image or opens a video, including animated image files."""
     reader = QImageReader(path)
     if animated_image(reader):
@@ -238,12 +241,12 @@ GraphicsType = replace(
 
 
 class GraphicsInput(ld.In):
-    def read_file(self, node, path):
+    def read_file(self, _node: ld.Node, path: str):
         return read_graphics(path)
 
 
 class GraphicsOutput(ld.Out):
-    def carried_type(self, source, value):
+    def carried_type(self, source: ld.DataType, value: object):
         if isinstance(value, QImage) or source == ImageType:
             return ImageType
         if isinstance(value, (Video, ImageBuffer)) or source in (VideoType, ImageBufferType):
@@ -285,7 +288,7 @@ class GraphicsNode(ImagePreview, ld.Node):
     def start(self):
         self.touch()
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         previous = self.current_frame
         self.update_playback(ports)
         clip = self.current_frame
@@ -302,7 +305,7 @@ class GraphicsNode(ImagePreview, ld.Node):
             else:
                 self.out = self.transform(clip)
 
-    def update_playback(self, ports):
+    def update_playback(self, ports: set[str]):
         clip = self.value
         if isinstance(clip, ImageBuffer):
             if clip.frames:
@@ -319,7 +322,7 @@ class GraphicsNode(ImagePreview, ld.Node):
             return
         if not isinstance(clip, Video):
             self.stop()
-            raise ValueError(f"Expected {self.inputs['value'].type.name} or an image buffer.")
+            raise ValueError(f"Expected {self.inputs['value'].type.name} or an image buffer.")  # noqa: TRY004 - Port conversion reports invalid input with ValueError.
         if self.player is not None and self.source is clip:
             if "loop" in ports:
                 self.player.setLoops(-1 if self.loop else 1)
@@ -332,20 +335,20 @@ class GraphicsNode(ImagePreview, ld.Node):
         self.stop()
         self.current_frame = None
 
-        from PyQt6.QtMultimedia import QMediaPlayer, QVideoFrame, QVideoSink
+        from PyQt6.QtMultimedia import QMediaPlayer, QVideoFrame, QVideoSink  # noqa: PLC0415 - Load the multimedia backend on device access.
 
         self.source = clip
         self.player = player = QMediaPlayer()
         sink = QVideoSink(player)
         player.setVideoSink(sink)
 
-        def current():
+        def current() -> bool:
             return self.player is player and self.value is clip
 
-        def capture(frame):
+        def capture(frame: QVideoFrame) -> None:
             if current() and frame.isValid():
                 timestamp = frame.startTime()
-                position = timestamp / 1e6 if timestamp >= 0 else player.position() / 1000
+                position = timestamp / 1e6 if timestamp >= 0 else player.position() / MILLISECONDS_PER_SECOND
                 # A frame that arrives before the node updated replaces the one that waits, so
                 # the update reads the pixels of the newest frame alone. The copy keeps those
                 # pixels after the slot returns.
@@ -359,7 +362,7 @@ class GraphicsNode(ImagePreview, ld.Node):
         player.setSource(QUrl.fromLocalFile(str(clip.path)))
         player.play()
 
-    def play_buffer(self, clip, ports):
+    def play_buffer(self, clip: ImageBuffer, ports: set[str]):
         if self.timer is None:
             self.stop()
             self.timer = QTimer(timerType=Qt.TimerType.PreciseTimer)
@@ -368,29 +371,25 @@ class GraphicsNode(ImagePreview, ld.Node):
         elif self.source is not clip:
             # Overlapping snapshots share frame objects. Continue from the frame on screen.
             shown = self.source.frames[self.index]
-            self.index = next(
-                (i for i in reversed(range(len(clip.frames))) if clip.frames[i] is shown), -1
-            )
+            self.index = next((i for i in reversed(range(len(clip.frames))) if clip.frames[i] is shown), -1)
         elif "value" in ports:
             self.index = -1
         self.source = clip
         last = len(clip.frames) - 1
-        advance = (
-            self.index < 0 or "tick" in ports or (not self.timer.isActive() and self.index < last)
-        )
+        advance = self.index < 0 or "tick" in ports or (not self.timer.isActive() and self.index < last)
         if advance:
             self.index = (self.index + 1) % len(clip.frames)
         position = self.index / clip.fps
         if advance or self.current_frame.position != position:
             self.current_frame = Video(None, clip.frames[self.index], position)
         if self.index < last or self.loop:
-            interval = round(1000 / clip.fps)
+            interval = round(MILLISECONDS_PER_SECOND / clip.fps)
             if not self.timer.isActive() or self.timer.interval() != interval:
                 self.timer.start(interval)
         else:
             self.timer.stop()
 
-    def media_error(self, error, message):
+    def media_error(self, _error: object, message: str):
         self.report(message)
 
     def stop(self):
@@ -404,5 +403,5 @@ class GraphicsNode(ImagePreview, ld.Node):
             player.stop()
             self.source = self.capture = self.arrived = None
 
-    def draw(self, figure):
+    def draw(self, figure: ImageView):
         figure.set_image(still(self.out))

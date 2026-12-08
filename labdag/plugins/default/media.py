@@ -21,7 +21,7 @@ class Image(ImagePreview, ld.Node):
     value = ld.In(ImageType, drop_files=("image",))
     out = ld.Out(ImageType, like="value")
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         if self.value is not None or self.sent:
             self.out = self.value
 
@@ -40,7 +40,7 @@ class ImageBuffer(ld.Node):
     clear = ld.In(ld.Trigger)
     out = ld.Out(ImageBufferType)
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if not float(self.capacity).is_integer() or self.capacity < 1:
             raise ValueError("Capacity must be a positive whole number.")
         check_frame_rate(self.fps)

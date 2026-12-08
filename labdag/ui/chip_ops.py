@@ -1,6 +1,7 @@
 """Group nodes into chips and manage the chip library."""
 
 import logging
+from collections.abc import Iterable
 
 from PyQt6.QtCore import (
     QPointF,
@@ -16,10 +17,10 @@ log = logging.getLogger(__name__)
 
 
 class ChipOperations:
-    def chip_title(self, name):
+    def chip_title(self, name: str):
         return self.chip_styles.get(name, {}).get("title", name)
 
-    def title(self, element) -> str:
+    def title(self, element: ld.Node | Chip) -> str:
         """Gives the title of a node or a chip: the one the user chose, or the name it has."""
         if isinstance(element, Chip):
             named = element.name or "Chip"
@@ -27,7 +28,7 @@ class ChipOperations:
             named = getattr(element, "TITLE", None) or title(type(element))
         return self.appearance(element).get("title", named)
 
-    def rename(self, element, text):
+    def rename(self, element: ld.Node | Chip, text: str):
         with self.edit():
             if text:
                 self.styles[element]["title"] = text
@@ -38,14 +39,14 @@ class ChipOperations:
         else:
             self.rebuild_later(element)
 
-    def path(self, element) -> list[Chip]:
+    def path(self, element: ld.Node | Chip) -> list[Chip]:
         """Lists the chips around a node or a chip, from the one that holds it outward."""
         chips = []
         while element := self.chips.get(element):
             chips.append(element)
         return chips
 
-    def within(self, elements) -> list:
+    def within(self, elements: Iterable[ld.Node | Chip]) -> list:
         """Lists the given nodes and chips, and everything inside those chips."""
         elements = set(elements)
         return [
@@ -54,14 +55,14 @@ class ChipOperations:
             if element in elements or any(chip in elements for chip in self.path(element))
         ]
 
-    def members(self, chip) -> list[ld.Node]:
+    def members(self, chip: Chip) -> list[ld.Node]:
         """Lists the nodes inside a chip, at any depth, in the order of their places.
 
         Read nodes from left to right and break ties from top to bottom.
         The nodes inside a nested chip come at the place of that chip.
         """
 
-        def place(element):
+        def place(element: ld.Node | Chip) -> tuple[float, float]:
             position = self.position(element)
             return position.x(), position.y()
 
@@ -72,7 +73,7 @@ class ChipOperations:
             for node in (self.members(element) if isinstance(element, Chip) else [element])
         ]
 
-    def exposed(self, chip) -> list[tuple[ld.Node, str]]:
+    def exposed(self, chip: Chip) -> list[tuple[ld.Node, str]]:
         """Lists the ports that a chip shows, in the order of the nodes inside it.
 
         A chip shows each port that has a handle on its node, and that has no link or has a
@@ -87,21 +88,17 @@ class ChipOperations:
                 if port.beside or name in hidden:
                     continue
                 sources = self.graph.sources(node, name)
-                if (not sources and name not in node.locked) or any(
-                    source not in members for source, _ in sources
-                ):
+                if (not sources and name not in node.locked) or any(source not in members for source, _ in sources):
                     exposed.append((node, name))
             for name in node.outputs:
                 if name in hidden:
                     continue
                 links = self.graph.outgoing_links(node, name)
-                if (not links and name not in node.locked) or any(
-                    target not in members for _, _, target, _ in links
-                ):
+                if (not links and name not in node.locked) or any(target not in members for _, _, target, _ in links):
                     exposed.append((node, name))
         return exposed
 
-    def handle(self, node, port) -> Port | None:
+    def handle(self, node: ld.Node, port: str) -> Port | None:
         """Finds the handle of a port at the level that the canvas shows.
 
         The handle sits on the item of the node, or on the item of the chip that holds the node
@@ -123,14 +120,9 @@ class ChipOperations:
     def joined(self) -> bool:
         """Return whether the selection contains at least two items in one connected group."""
         picked = self.selected_nodes()
-        if len(picked) < 2:
+        if len(picked) <= 1:
             return False
-        home = {
-            node: element
-            for node in self.graph.nodes
-            for element in [node, *self.path(node)]
-            if element in picked
-        }
+        home = {node: element for node in self.graph.nodes for element in [node, *self.path(node)] if element in picked}
         groups = {element: {element} for element in picked}
         for source, _, target, _ in self.graph.links:
             if source in home and target in home:
@@ -154,16 +146,14 @@ class ChipOperations:
             size = self.node_items[chip].boundingRect().size()
             self.node_items[chip].setPos(frame.center() - QPointF(size.width(), size.height()) / 2)
 
-    def create_chip(self, elements, name, notes=()) -> Chip:
+    def create_chip(self, elements: Iterable[ld.Node | Chip], name: str, notes: Iterable[Note] = ()) -> Chip:
         """Group the canvas nodes, chips, and notes into a named chip and select it."""
         chip = Chip(name)
         with self.edit():
             self.hold(chip)
             contents = set(self.within(elements))
             for tie in self.ties:
-                if tie.level is self.level and all(
-                    s in contents and t in contents for s, _, t, _ in tie.links
-                ):
+                if tie.level is self.level and all(s in contents and t in contents for s, _, t, _ in tie.links):
                     tie.level = chip
             for note in notes:
                 note.level = chip
@@ -177,7 +167,7 @@ class ChipOperations:
         self.edited.emit()
         return chip
 
-    def enter(self, chip):
+    def enter(self, chip: Chip):
         """Shows the inside of a chip on the canvas. Without a chip, shows the top level."""
         self.clear_file_previews()
         try:
@@ -196,7 +186,7 @@ class ChipOperations:
         self.rewire()
         self.entered.emit()
 
-    def save_chip(self, chip, name, display_name=None):
+    def save_chip(self, chip: Chip, name: str, display_name: str | None = None):
         """Save this chip's contents to the library under the given name."""
         self.graph.flush(should_limit_to_pending=True)
         held = [element for element, holder in self.chips.items() if holder is chip]
@@ -226,7 +216,7 @@ class ChipOperations:
             self.edited.emit()
             self.rebuild(chip)
 
-    def style_chip(self, name, **changes):
+    def style_chip(self, name: str, **changes: object):
         """Updates a saved chip's appearance and refreshes its copies on the canvas."""
         try:
             path = chip_file(name)
@@ -244,7 +234,7 @@ class ChipOperations:
                 self.place(chip, item.pos())
         self.rewire()
 
-    def delete_chip(self, name):
+    def delete_chip(self, name: str):
         """Delete a library chip and preserve the titles of its copies on the canvas."""
         try:
             chip_file(name).unlink()
@@ -260,7 +250,7 @@ class ChipOperations:
                 self.edited.emit()
         self.chip_styles.pop(name, None)
 
-    def insert_chip(self, name, position):
+    def insert_chip(self, name: str, position: QPointF):
         """Insert a copy of a library chip at the given position and select it."""
         try:
             path = chip_file(name)

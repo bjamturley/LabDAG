@@ -1,5 +1,7 @@
 """Nodes that accept geometry or construct it from points and numbers."""
 
+from __future__ import annotations
+
 import labdag as ld
 from labdag import geometry as geo
 from labdag import mesh as spatial
@@ -22,15 +24,15 @@ class Shape(GeometryNode):
     out = ld.Out(geo.ShapeType, like="value")
     points = ld.Out(ld.List)
 
-    def construct(self):
+    def construct(self) -> geo.Shape | None:
         points = tuple(row.point for row in self.vertices if row.point is not None)
         return self.geometry_class(points)
 
-    def send_components(self, value):
+    def send_components(self, value: geo.Shape | None):
         self.points = value.to_list() if value is not None else None
 
 
-def bounded(kind_id, shape):
+def bounded(kind_id: str, shape: type[geo.Shape]):
     """Constructs a shape from opposite corners of its bounding box."""
 
     class Bounded(GeometryNode):
@@ -43,14 +45,12 @@ def bounded(kind_id, shape):
         top_corner_out = ld.Out(geo.PointType, beside="top_corner")
         bottom_corner_out = ld.Out(geo.PointType, beside="bottom_corner")
 
-        def construct(self):
+        def construct(self) -> geo.Shape | None:
             corners = (self.top_corner, self.bottom_corner)
             return shape(corners) if None not in corners else None
 
-        def send_components(self, value):
-            self.top_corner_out, self.bottom_corner_out = (
-                value.points if value is not None else (None, None)
-            )
+        def send_components(self, value: geo.Shape | None) -> None:
+            self.top_corner_out, self.bottom_corner_out = value.points if value is not None else (None, None)
 
     Bounded.__name__ = shape.__name__
     Bounded.__doc__ = f"Accepts {shape.__name__} values or constructs one from opposite corners."
@@ -84,10 +84,10 @@ class Point(GeometryNode):
     x_out = ld.Out(ld.Number, beside="x")
     y_out = ld.Out(ld.Number, beside="y")
 
-    def construct(self):
+    def construct(self) -> geo.Point | None:
         return geo.Point(self.x, self.y) if None not in (self.x, self.y) else None
 
-    def send_components(self, value):
+    def send_components(self, value: geo.Point | None):
         self.x_out = value.x if value is not None else None
         self.y_out = value.y if value is not None else None
 
@@ -105,11 +105,11 @@ class Point3D(geo.GeometryObject):
     y_out = ld.Out(ld.Number, beside="y")
     z_out = ld.Out(ld.Number, beside="z")
 
-    def construct(self):
+    def construct(self) -> spatial.Point3D | None:
         axes = (self.x, self.y, self.z)
         return spatial.Point3D(*axes) if None not in axes else None
 
-    def send_components(self, value):
+    def send_components(self, value: spatial.Point3D | None):
         self.x_out, self.y_out, self.z_out = value.xyz if value is not None else (None, None, None)
 
 
@@ -124,11 +124,11 @@ class Cube(MeshObject):
     center_out = ld.Out(spatial.Point3DType, beside="center")
     side_out = ld.Out(ld.Number, beside="side")
 
-    def construct(self):
+    def construct(self) -> spatial.Cube | None:
         inputs = self.center, self.side
         return spatial.Cube(*inputs) if None not in inputs else None
 
-    def send_components(self, value):
+    def send_components(self, value: spatial.Cube | None):
         self.center_out = value.center() if value is not None else None
         self.side_out = value.side if value is not None else None
 
@@ -146,11 +146,11 @@ class Sphere(MeshObject):
     radius_out = ld.Out(ld.Number, beside="radius")
     resolution_out = ld.Out(ld.Number, beside="resolution")
 
-    def construct(self):
+    def construct(self) -> spatial.Sphere | None:
         inputs = (self.center, self.radius, self.resolution)
         return spatial.Sphere(*inputs) if None not in inputs else None
 
-    def send_components(self, value):
+    def send_components(self, value: spatial.Sphere | None):
         self.center_out = value.center() if value is not None else None
         self.radius_out = value.radius if value is not None else None
         self.resolution_out = value.resolution if value is not None else None
@@ -172,11 +172,11 @@ class Mesh(MeshObject):
     vertices_out = ld.Out(ld.Array, beside="vertices")
     faces_out = ld.Out(ld.Array, beside="faces")
 
-    def construct(self):
+    def construct(self) -> spatial.Mesh | None:
         if self.vertices is None or self.faces is None:
             return None
         return spatial.Mesh(self.vertices, self.faces)
 
-    def send_components(self, value):
+    def send_components(self, value: spatial.Mesh | None):
         self.vertices_out = value.vertices if value is not None else None
         self.faces_out = value.faces if value is not None else None

@@ -6,7 +6,7 @@ import copy
 import json
 import os
 import pathlib
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -24,9 +24,9 @@ def to_relative_path(path: str, folder: str | os.PathLike[str]) -> str:
     """Store paths inside the graph folder with forward slashes relative to that folder."""
     if not path:
         return path
-    absolute = pathlib.PurePath(os.path.abspath(path))
+    absolute = pathlib.Path(os.path.normpath(pathlib.Path(path).absolute()))
     try:
-        return absolute.relative_to(os.path.abspath(folder)).as_posix()
+        return absolute.relative_to(os.path.normpath(pathlib.Path(folder).absolute())).as_posix()
     except ValueError:
         return str(absolute)
 
@@ -35,21 +35,19 @@ def from_relative_path(path: str, folder: str | os.PathLike[str]) -> str:
     """Resolve a relative file path against the saved graph's folder."""
     if not path or pathlib.PurePath(path).is_absolute():
         return path
-    return os.path.abspath(os.path.join(folder, path))
+    return os.path.normpath(pathlib.Path(folder, path).absolute())
 
 
-def dump(
-    graph: Graph, nodes: list[Node] | None = None, folder: str | os.PathLike[str] | None = None
-) -> dict:
+def dump(graph: Graph, nodes: list[Node] | None = None, folder: str | os.PathLike[str] | None = None) -> dict:
     """Serialize selected nodes, internal links, local inputs, and relative file paths."""
     nodes = graph.nodes if nodes is None else nodes
     node_kinds(dict.fromkeys(type(node) for node in nodes if not isinstance(node, Missing)))
     index = {node: number for number, node in enumerate(nodes)}
 
-    def place(path):
+    def place(path: str) -> str:
         return path if folder is None else to_relative_path(path, folder)
 
-    def encoded(node):
+    def encoded(node: Node) -> Iterator[tuple[str, object]]:
         for name, port in node.inputs.items():
             if not port.should_persist or node.values[name] is None or name in node.files:
                 continue
@@ -64,7 +62,7 @@ def dump(
                 value = place(value)
             yield name, value
 
-    def described(node):
+    def described(node: Node) -> dict:
         if isinstance(node, Missing):
             saved = copy.deepcopy(node.saved)
             files = saved.pop("files", {})
@@ -112,7 +110,7 @@ def load(
         ends.setdefault((target, In), []).append(port)
         ends.setdefault((source, Out), []).append(out)
 
-    def place(path):
+    def place(path: str) -> str:
         return path if folder is None else from_relative_path(path, folder)
 
     nodes = []
@@ -134,7 +132,8 @@ def load(
             if node.inputs[port].type.load_file is None or not isinstance(path, str) or not path:
                 raise ValueError(f"Invalid file selection for {kind}.{port}.")
             node.files[port] = place(path)
-        for port, value in saved["values"].items():
+        for port, stored in saved["values"].items():
+            value = stored
             if node.inputs[port].type == types.Path and isinstance(value, str):
                 value = place(value)
             node.values[port] = node.inputs[port].restore(value)

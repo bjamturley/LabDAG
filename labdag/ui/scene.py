@@ -1,14 +1,18 @@
 """The canvas: the items of a graph, the edits of the user, and undo."""
 
+from __future__ import annotations
+
 import json
 import logging
 import threading
 import time
 from collections import defaultdict
+from collections.abc import Collection, Iterable
 from functools import partial
 from graphlib import TopologicalSorter
 from itertools import chain
 from math import isfinite
+from typing import Self
 
 from PyQt6.QtCore import (
     QCoreApplication,
@@ -16,12 +20,14 @@ from PyQt6.QtCore import (
     QLineF,
     QObject,
     QPointF,
+    QRectF,
     Qt,
     QTimer,
     pyqtSignal,
 )
 from PyQt6.QtGui import (
     QColor,
+    QKeyEvent,
     QKeySequence,
     QPainter,
     QPen,
@@ -30,7 +36,12 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication,
+    QGraphicsItem,
     QGraphicsScene,
+    QGraphicsSceneContextMenuEvent,
+    QGraphicsSceneHelpEvent,
+    QGraphicsSceneMouseEvent,
+    QGraphicsView,
     QLineEdit,
     QMenu,
     QStackedWidget,
@@ -39,7 +50,7 @@ from PyQt6.QtWidgets import (
 
 import labdag as ld
 from labdag.loader import ORDER
-from labdag.node import Failure
+from labdag.node import Failure, Link
 from labdag.preview import form
 from labdag.types import read_json
 from labdag.ui.canvas_style import GRID, LOOK
@@ -104,7 +115,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
     # Carries the port and the place of a new wire that the user let go on the background.
     released = pyqtSignal(object, QPointF)
 
-    def __init__(self, plugins):
+    def __init__(self, plugins: dict[str, list[type[ld.Node]]]):
         super().__init__(-10000, -10000, 20000, 20000)
         self.file_previews = []
         self.set_plugins(plugins)
@@ -190,7 +201,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         self.waking.clear()
         self.graph.flush(SLICE)
 
-    def notice(self, changes, change):
+    def notice(self, changes: set, change: object):
         """Keeps a change that the graph reports for the refresh that shows it."""
         changes.add(change)
         self.refresh_soon()
@@ -201,7 +212,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
             since = (time.perf_counter() - self.refreshed) * 1000
             self.refresher.start(max(0, round(REFRESH - since)))
 
-    def report(self, message):
+    def report(self, message: str | Failure):
         """Shows a failure. The message of a node's failure starts with the title of the node."""
         text = str(message)
         if isinstance(message, Failure):
@@ -209,60 +220,54 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
             self.refresh_soon()
         self.failed.emit(text)
 
-    def latest(self, node, port):
+    def latest(self, node: ld.Node, port: str):
         """Gives the value that the tooltip and inspector may show for a port."""
         return node.values.get(port, node.sent.get(port))
 
-    def carried(self, node, port):
+    def carried(self, node: ld.Node, port: str):
         """Names the type of the latest value of a port, or the type that the port carries."""
         kind = self.graph.resolve(node, port)
         if kind == ld.Any or kind.is_union:
-            carried = (
-                node.sent_types.get(port)
-                if port in node.outputs
-                else self.graph.input_type(node, port)
-            )
+            carried = node.sent_types.get(port) if port in node.outputs else self.graph.input_type(node, port)
             if carried is not None and carried is not ld.Any and not carried.is_union:
                 return carried
             return ld.value_type(self.latest(node, port), kind)
         return kind
 
-    def inspect(self, node, port, position):
+    def inspect(self, node: ld.Node, port: str, position: QPointF):
         """Opens the popup that shows the latest value of a port, at a place on the screen."""
         if self.inspector is None:
             self.inspector = Inspector(self.views()[0])
             self.destroyed.connect(self.inspector.deleteLater)
         self.inspector.open(self, node, port, position)
 
-    def offered(self, port):
+    def offered(self, port: Port):
         """Names the type that a handle sends, or the type that it takes."""
         if port.is_output:
             return self.graph.resolve(port.node, port.name)
         return port.node.inputs[port.name].type
 
-    def can_connect_ports(self, first_port, second_port) -> bool:
+    def can_connect_ports(self, first_port: Port, second_port: Port) -> bool:
         """Return whether a wire can connect the two port handles."""
         if first_port.is_output == second_port.is_output or first_port.node is second_port.node:
             return False
-        source, target = (
-            (first_port, second_port) if first_port.is_output else (second_port, first_port)
-        )
+        source, target = (first_port, second_port) if first_port.is_output else (second_port, first_port)
         return self.offered(target).can_accept(self.offered(source))
 
-    def highlight(self, origin):
+    def highlight(self, origin: Port):
         """Dims the handles that take no link with a handle. Without one, shows them all."""
         for item in self.node_items.values():
             for port in item.ports.values():
                 clear = origin is None or port is origin or self.can_connect_ports(origin, port)
                 port.setOpacity(1 if clear else DIM)
 
-    def port_at(self, position):
+    def port_at(self, position: QPointF):
         """Returns the port under the pointer or the source of the wire there."""
         item = self.itemAt(position, QTransform())
         port = item.source if isinstance(item, Wire) else item
         return port if isinstance(port, Port) else None
 
-    def helpEvent(self, event):
+    def helpEvent(self, event: QGraphicsSceneHelpEvent):
         """Names the type and the latest value of the port or the wire under the pointer."""
         port = self.port_at(event.scenePos())
         if port is None:
@@ -276,13 +281,13 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
             f"{kind}\n{hint}" if value is None else f"{kind}: {form(value)}\n{hint}",
         )
 
-    def grid(self, point):
+    def grid(self, point: QPointF):
         """Moves a point to the grid while the scene snaps."""
         if not self.snap:
             return point
         return QPointF(round(point.x() / GRID) * GRID, round(point.y() / GRID) * GRID)
 
-    def add(self, cls, position, *, centered=False, wire=None):
+    def add(self, cls: type[ld.Node], position: QPointF, *, centered: bool = False, wire: Wire | None = None):
         node = self.graph.create(cls)
         links = []
         if wire is not None:
@@ -307,12 +312,12 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         self.edited.emit()
         return node
 
-    def hold(self, element):
+    def hold(self, element: ld.Node | Chip):
         """Puts a node or a chip at the level that the canvas shows."""
         if self.level:
             self.chips[element] = self.level
 
-    def place(self, node, position):
+    def place(self, node: ld.Node, position: QPointF):
         """Puts a new item for a node in front on the canvas, in place of any item it has.
 
         The new item keeps the selection of the item it replaces.
@@ -329,32 +334,32 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         item.setSelected(selected)
         self.front(item)
 
-    def arrange(self, level):
+    def arrange(self, level: Chip | None):
         """Builds the items at this level that the canvas has yet to show."""
         for element, position in self.unplaced.copy().items():
             if self.chips.get(element) is level:
                 self.place(element, position)
                 del self.unplaced[element]
 
-    def position(self, element):
+    def position(self, element: ld.Node | Chip):
         if element in self.unplaced:
             return self.unplaced[element]
         return self.node_items[element].pos()
 
-    def front(self, item):
+    def front(self, item: QGraphicsItem):
         """Puts a node item in front of the others."""
         if self.front_item is not None:
             self.front_item.setZValue(0)
         item.setZValue(1)
         self.front_item = item
 
-    def appearance(self, element):
+    def appearance(self, element: ld.Node | Chip):
         """Combines a saved chip's defaults with the look of the item on the canvas."""
         if isinstance(element, Chip):
             return self.chip_styles.get(element.name, {}) | self.styles[element]
         return self.styles.get(element, {})
 
-    def send(self, node, port, value):
+    def send(self, node: ld.Node, port: str, value: object):
         """Gives an input the value that the user chose.
 
         A value that follows another of the same input within a moment joins its edit.
@@ -381,7 +386,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         self.sent_at = now
         self.edited.emit()
 
-    def select_file(self, node, port, path):
+    def select_file(self, node: ld.Node, port: str, path: str):
         """Loads the selected file and reports a read error in the editor."""
         try:
             with self.edit():
@@ -394,7 +399,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
                 self.rewire()
             self.edited.emit()
 
-    def discard(self, elements):
+    def discard(self, elements: Iterable[ld.Node | Chip]):
         """Takes nodes and chips off the canvas, with the links of the nodes.
 
         The notes inside the chips leave with them.
@@ -431,28 +436,28 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         self.rewire()
         self.edited.emit()
 
-    def push(self, node, stack):
+    def push(self, node: ld.Node, stack: str):
         with self.edit():
             self.graph.push(node, stack)
         self.rebuild_later(node)
 
-    def pop(self, node, stack, key):
+    def pop(self, node: ld.Node, stack: str, key: int):
         """Removes a stack entry with its links."""
         with self.edit():
             self.graph.pop(node, stack, key)
         self.rebuild_later(node)
 
-    def move(self, node, stack, key, place):
+    def move(self, node: ld.Node, stack: str, key: int, place: int):
         with self.edit():
             self.graph.move(node, stack, key, place)
         self.rebuild_later(node)
 
-    def rebuild_later(self, node):
+    def rebuild_later(self, node: ld.Node):
         """Record the edit before the widget that made it yields to the canvas."""
         self.edited.emit()
         QTimer.singleShot(0, partial(self.rebuild, node))
 
-    def rebuild(self, node):
+    def rebuild(self, node: ld.Node):
         """Renews the item of a node whose stacks or look changed.
 
         A widget of the item calls it once its own click or edit ends.
@@ -461,7 +466,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
             self.place(node, self.node_items[node].pos())
         self.rewire()
 
-    def fill(self, menu, default):
+    def fill(self, menu: QMenu, *, default: bool):
         """Populate the menu with built-in categories or optional plugins, grouped by package."""
         submenus = {}
         for plugin, classes in self.plugins.items():
@@ -481,21 +486,15 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
             for action in sorted(submenu.actions(), key=lambda action: action.text().casefold()):
                 submenu.addAction(action)
 
-    def link(self, first_port: Port, second_port: Port | None, *, replace=None):
+    def link(self, first_port: Port, second_port: Port | None, *, replace: Link | None = None):
         """Connect a pair of ports or release a wire on the background."""
         try:
             with self.edit():
                 if second_port is None and replace:
                     self.graph.disconnect(*replace)
                 elif second_port is not None and first_port.is_output != second_port.is_output:
-                    source, target = (
-                        (first_port, second_port)
-                        if first_port.is_output
-                        else (second_port, first_port)
-                    )
-                    self.graph.connect(
-                        source.node, source.name, target.node, target.name, replace=replace
-                    )
+                    source, target = (first_port, second_port) if first_port.is_output else (second_port, first_port)
+                    self.graph.connect(source.node, source.name, target.node, target.name, replace=replace)
                 else:
                     return
         except ValueError as error:
@@ -503,7 +502,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         else:
             self.edited.emit()
 
-    def update_ports(self, item):
+    def update_ports(self, item: NodeItem):
         for (node, name), port in item.ports.items():
             carries = self.graph.resolve(node, name)
             port.setBrush(QColor(carries.color))
@@ -532,9 +531,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         """
         here = [item for item in self.node_items.values() if item.isVisible()]
         for item in here:
-            if item.visibility_changed() or (
-                isinstance(item.node, Chip) and item.shows != self.exposed(item.node)
-            ):
+            if item.visibility_changed() or (isinstance(item.node, Chip) and item.shows != self.exposed(item.node)):
                 self.place(item.node, item.pos())
         for item in [item for item in self.node_items.values() if item.isVisible()]:
             self.update_ports(item)
@@ -565,17 +562,17 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         for tie in self.ties.copy():
             if not live.issuperset(tie.links):
                 tie.links = {link: order for link, order in tie.links.items() if link in live}
-                if len(tie.links) < 2:
+                if len(tie.links) <= 1:
                     self.remove_tie(tie)
                 else:
                     tie.resize()
 
-    def remove_tie(self, tie):
+    def remove_tie(self, tie: ZipTie):
         self.ties.remove(tie)
         self.removeItem(tie)
 
-    def tie_wires(self, hits):
-        if len(hits) < 2:
+    def tie_wires(self, hits: dict):
+        if len(hits) <= 1:
             return
         lanes = sorted(hits, key=lambda link: (hits[link][1].y(), hits[link][1].x()))
         position = (hits[lanes[0]][1] + hits[lanes[-1]][1]) / 2
@@ -594,11 +591,11 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         self.trace()
         self.edited.emit()
 
-    def trace(self, moved=None):
+    def trace(self, moved: QGraphicsItem | None = None):
         """Draws wires that touch the moved item, or all wires when their routes change."""
         self.covers.clear()
 
-        def touches(wire):
+        def touches(wire: Wire) -> bool:
             return (
                 moved is None
                 or wire.source.parentItem() is moved
@@ -637,14 +634,14 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
                 continue
             wire.draw(wire.source.scenePos() + QPointF(LEAD * wire.source.direction, 0))
 
-    def note(self, position):
+    def note(self, position: QPointF):
         """Adds a note at a place, and opens it for its text."""
         self.clearSelection()
         note = Note(self.grid(position), self.level, dict(NOTE))
         self.addItem(note)
         note.edit()
 
-    def finish_note(self, _, left, reason):
+    def finish_note(self, _: QGraphicsItem | None, left: QGraphicsItem | None, reason: Qt.FocusReason):
         """Ends the edit of the note that lost the focus, and keeps its text.
 
         A note joins the canvas with its first text, and leaves the canvas without text.
@@ -664,7 +661,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
                 self.notes.append(left)
         self.edited.emit()
 
-    def remove_note(self, note):
+    def remove_note(self, note: Note):
         self.notes.remove(note)
         self.removeItem(note)
 
@@ -698,9 +695,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
             if item.figure:
                 self.graph.call(node.draw, item.figure)
                 shown.add(item)
-        failed_items = {
-            element for node, _ in self.graph.failures() for element in (node, *self.path(node))
-        }
+        failed_items = {element for node, _ in self.graph.failures() for element in (node, *self.path(node))}
         for element in failed_items ^ self.failed_items:
             if item := self.node_items.get(element):
                 item.update()
@@ -764,7 +759,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         self.front_item = None
         super().clear()
 
-    def cover(self, view, to_view):
+    def cover(self, view: QGraphicsView, to_view: QTransform):
         """Finds the part of a viewport that the nodes and their handles cover.
 
         Qt paints an item when the area to paint comes within two pixels of it, so the part
@@ -781,7 +776,9 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
             self.covers[view] = to_view, region
         return region
 
-    def dump(self, elements=None, level=None, folder=None) -> dict:
+    def dump(
+        self, elements: Iterable[ld.Node | Chip] | None = None, level: Chip | None = None, folder: str | None = None
+    ) -> dict:
         """Describes the graph, the chips, and the position and the look of each node and of
         each chip, as JSON data.
 
@@ -796,9 +793,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         chip_index = {chip: index for index, chip in enumerate(chips)}
         data = self.graph.dump(nodes, folder)
         data["chips"] = [{"name": chip.name} for chip in chips]
-        links = {
-            (nodes[s], out, nodes[t], port): i for i, (s, out, t, port) in enumerate(data["links"])
-        }
+        links = {(nodes[s], out, nodes[t], port): i for i, (s, out, t, port) in enumerate(data["links"])}
         for tie in self.ties:
             if elements is not None and tie.level not in chip_index and tie.level is not level:
                 continue
@@ -824,7 +819,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
                 saved["chip"] = chip_index[self.chips[element]]
         return data
 
-    def insert(self, data: dict, shift: QPointF, *, chip_name=None, folder=None) -> list:
+    def insert(self, data: dict, shift: QPointF, *, chip_name: str | None = None, folder: str | None = None) -> list:
         """Adds the nodes, the chips, the links, and the notes that data describes.
 
         Each node, chip, and note that the data puts in no chip lands at the level that the
@@ -835,7 +830,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         chips = [Chip(saved["name"]) for saved in data["chips"]]
         offset = QPointF() if chip_name is not None else shift
 
-        def layout(saved):
+        def layout(saved: dict) -> tuple[Chip | None, QPointF]:
             x, y = saved["position"]
             if not all(isinstance(n, int | float) and isfinite(n) for n in (x, y)):
                 raise ValueError("Canvas positions require two finite coordinates.")
@@ -862,7 +857,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
                 if type(order) is not int or order < 0:
                     raise ValueError("Invalid zip tie order.")
                 lanes[i] = order
-            if len(lanes) < 2:
+            if len(lanes) <= 1:
                 raise ValueError("A zip tie requires at least two wires.")
             ties.append((level, pos, lanes))
         notes = []
@@ -930,7 +925,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         return roots
 
     @classmethod
-    def from_data(cls, plugins, data: dict, folder=None):
+    def from_data(cls, plugins: dict[str, list[type[ld.Node]]], data: dict, folder: str | None = None) -> Self:
         """Builds a complete scene before the window adopts it. The scene has no edit to undo."""
         scene = cls(plugins)
         try:
@@ -962,7 +957,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         for item in [*self.node_items.values(), *self.notes]:
             item.setSelected(item.isVisible())
 
-    def paste(self, text=None):
+    def paste(self, text: str | None = None):
         """Adds the nodes and the notes that the clipboard describes, two grid steps down and
         right, and selects them. Given a description, adds what it describes.
         """
@@ -985,8 +980,8 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         for note in self.notes[first_note:]:
             note.setSelected(True)
 
-    def drawBackground(self, painter, rect):
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+    def drawBackground(self, painter: QPainter, rect: QRectF):
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, on=False)
         painter.fillRect(rect, QColor("#e9e9e9"))
         painter.setPen(QPen(QColor("#d9d9d9"), 0))
         left, top = int(rect.left()) // GRID * GRID, int(rect.top()) // GRID * GRID
@@ -997,7 +992,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
             + [QLineF(rect.left(), y, rect.right(), y) for y in down]
         )
 
-    def mousePressEvent(self, event):
+    def mousePressEvent(self, event: QGraphicsSceneMouseEvent):
         """Puts the node under the press in front of the other nodes.
 
         What the user drags until the release moves or resizes as one edit.
@@ -1012,20 +1007,20 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
             self.dragging = self.begin()
         super().mousePressEvent(event)
 
-    def mouseReleaseEvent(self, event):
+    def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent):
         super().mouseReleaseEvent(event)
         if self.dragging and event.button() == Qt.MouseButton.LeftButton:
             self.dragging = False
             self.commit()
 
-    def mouseDoubleClickEvent(self, event):
+    def mouseDoubleClickEvent(self, event: QGraphicsSceneMouseEvent):
         if event.button() == Qt.MouseButton.LeftButton and (port := self.port_at(event.scenePos())):
             event.accept()
             self.inspect(port.node, port.name, event.screenPos())
         else:
             super().mouseDoubleClickEvent(event)
 
-    def contextMenuEvent(self, event):
+    def contextMenuEvent(self, event: QGraphicsSceneContextMenuEvent):
         """Shows the menu of the node whose header is under the pointer.
 
         On the background, shows the menu that adds a node.
@@ -1048,13 +1043,13 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
             super().contextMenuEvent(event)
         else:
             menu = QMenu()
-            self.fill(menu, True)
+            self.fill(menu, default=True)
             menu.addSeparator()
-            self.fill(menu, False)
+            self.fill(menu, default=False)
             if action := menu.exec(event.screenPos()):
                 self.add(action.data(), position)
 
-    def keyPressEvent(self, event):
+    def keyPressEvent(self, event: QKeyEvent):
         super().keyPressEvent(event)
         if event.isAccepted():
             return
@@ -1080,7 +1075,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
                     break
 
 
-def partner(candidate, port, kind, hidden=()):
+def partner(candidate: ld.Node | type[ld.Node], port: Port, kind: ld.DataType, hidden: Collection[str] = ()):
     """Names the first available port of a node or class that agrees with a wire.
 
     `kind` is the type that the port sends, or the type that it takes.
@@ -1091,27 +1086,16 @@ def partner(candidate, port, kind, hidden=()):
         ports = {}
         for name, declared in candidate.ports.items():
             if isinstance(declared, ld.Stack):
-                ports.update(
-                    (ld.Graph.stack_port(name, 0, inner), p) for inner, p in declared.ports.items()
-                )
+                ports.update((ld.Graph.stack_port(name, 0, inner), p) for inner, p in declared.ports.items())
             else:
                 ports[name] = declared
     for name, other in ports.items():
         if name in hidden:
             continue
-        if (
-            port.is_output
-            and isinstance(other, ld.In)
-            and not other.beside
-            and other.type.can_accept(kind)
-        ):
+        if port.is_output and isinstance(other, ld.In) and not other.beside and other.type.can_accept(kind):
             return name
         if not port.is_output and isinstance(other, ld.Out):
-            carries = (
-                candidate.graph.resolve(candidate, name)
-                if isinstance(candidate, ld.Node)
-                else other.type
-            )
+            carries = candidate.graph.resolve(candidate, name) if isinstance(candidate, ld.Node) else other.type
             if kind.can_accept(carries):
                 return name
     return None

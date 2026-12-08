@@ -1,7 +1,10 @@
 """Device pickers for audio and video nodes."""
 
+from __future__ import annotations
+
 import logging
 from collections import Counter
+from collections.abc import Iterable
 
 import labdag as ld
 
@@ -11,9 +14,9 @@ SYSTEM_DEFAULT = "System default"
 class Device(ld.In):
     """Keep the saved device name when the device is offline."""
 
-    def restore(self, value):
+    def restore(self, value: object) -> str:
         if not isinstance(value, str):
-            raise ValueError("Expected a device name.")
+            raise ValueError("Expected a device name.")  # noqa: TRY004 - Port conversion reports invalid input with ValueError.
         return value
 
 
@@ -22,19 +25,19 @@ class CaptureSource(ld.Node):
 
     device = Device(ld.Text, SYSTEM_DEFAULT, choices=(SYSTEM_DEFAULT,), should_sort_choices=False)
 
-    def __init__(self, graph):
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.refresh_devices()
 
-    def available_devices(self):
+    def available_devices(self) -> Iterable[tuple[str, object]]:
         """Yield a display name and a capture device for each available input."""
         raise NotImplementedError
 
-    def device_key(self, label, device):
+    def device_key(self, label: str, _device: object) -> str:
         """Return the value to save for this choice."""
         return label
 
-    def refresh_devices(self):
+    def refresh_devices(self) -> dict[str, object]:
         try:
             devices = list(self.available_devices())
         except (ImportError, OSError) as error:
@@ -62,7 +65,7 @@ class CaptureSource(ld.Node):
         self.set_choices("device", labels)
         return by_key
 
-    def selected_device(self):
+    def selected_device(self) -> object:
         devices = self.refresh_devices()
         if self.device not in devices:
             raise ValueError(f"Device {self.device!r} is unavailable.")

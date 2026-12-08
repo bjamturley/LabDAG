@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import sys
 import threading
 
@@ -10,11 +12,11 @@ from labdag.ui.scene import Scene
 
 
 @pytest.fixture
-def rig(monkeypatch):
+def rig(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setitem(SHELLS, "Bash", ((sys.executable,), "-I", "-"))
     ready = threading.Event()
     changes, errors = [], []
-    graph = Graph(changed=lambda node, port: changes.append(port), failed=errors.append)
+    graph = Graph(changed=lambda _node, port: changes.append(port), failed=errors.append)
     graph.wake = lambda: ready.set() if threading.get_ident() != graph.owner else None
     node = graph.add(Console)
     node.shell = "Bash"
@@ -23,7 +25,7 @@ def rig(monkeypatch):
     graph.pause()
 
 
-def test_command_runs_on_trigger_and_publishes_results_before_done(rig):
+def test_command_runs_on_trigger_and_publishes_results_before_done(rig: tuple):
     graph, node, ready, changes, errors = rig
     node.command = (
         "import sys\r\n"
@@ -32,7 +34,8 @@ def test_command_runs_on_trigger_and_publishes_results_before_done(rig):
         "sys.exit(7)"
     )
     graph.flush()
-    assert node.process is None and not node.sent
+    assert node.process is None
+    assert not node.sent
     node.trigger = True
     graph.flush(should_limit_to_pending=True)
     assert ready.wait(5)
@@ -42,7 +45,7 @@ def test_command_runs_on_trigger_and_publishes_results_before_done(rig):
     assert not errors
 
 
-def test_pause_stops_command_and_drops_its_result_after_replay(rig):
+def test_pause_stops_command_and_drops_its_result_after_replay(rig: tuple):
     graph, node, ready, _, errors = rig
     node.command = "import time\ntime.sleep(60)"
     node.trigger = True
@@ -52,7 +55,8 @@ def test_pause_stops_command_and_drops_its_result_after_replay(rig):
     node.trigger = False
     node.trigger = True
     graph.flush()
-    assert node.process is process and errors.pop() == "Console: A command is already active."
+    assert node.process is process
+    assert errors.pop() == "Console: A command is already active."
     graph.pause()
     assert process.wait(timeout=5) != 0
     assert ready.wait(5)
@@ -69,10 +73,12 @@ def test_pause_stops_command_and_drops_its_result_after_replay(rig):
     assert ready.wait(5)
     graph.flush()
     assert node.sent["stdout"].splitlines() == ["next run"]
-    assert node.sent["exit_code"] == 0 and not errors
+    assert node.sent["exit_code"] == 0
+    assert not errors
 
 
-def test_shell_dropdown_controls_next_trigger_and_survives_reopen(app, monkeypatch):
+@pytest.mark.usefixtures("app")
+def test_shell_dropdown_controls_next_trigger_and_survives_reopen(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("PATH", "")
     plugins = {"system": [Console]}
     scene = Scene(plugins)
@@ -88,12 +94,14 @@ def test_shell_dropdown_controls_next_trigger_and_survives_reopen(app, monkeypat
     for shell, executable in programs.items():
         box.textActivated.emit(shell)
         graph.flush()
-        assert node.shell == shell and not errors
+        assert node.shell == shell
+        assert not errors
         node.trigger = True
         node.trigger = False
         graph.flush()
         assert errors.pop() == f"Console: Cannot find {executable} on PATH."
-        assert node.process is None and not node.sent
+        assert node.process is None
+        assert not node.sent
     graph.pause()
     restored = Scene.from_data(plugins, scene.dump())
     (saved,) = restored.graph.nodes

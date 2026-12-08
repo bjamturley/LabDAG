@@ -70,7 +70,7 @@ class Stream:
     A thread of its own keeps the connection open and hands each line to the nodes.
     """
 
-    def __init__(self, address):
+    def __init__(self, address: tuple[str, int]):
         self.address = address
         # Each event stays set for one subscription.
         self.nodes = {}
@@ -86,16 +86,16 @@ class Stream:
                     link.settimeout(POLL)
                     problem = None
                     log.info("Ponemah at %s:%s connected", *self.address)
-                    self.tell(True)
+                    self.tell(connected=True)
                     self.read(link)
             except (OSError, ValueError) as error:
                 if str(error) != problem:
                     problem = str(error)
                     log.warning("Ponemah at %s:%s: %s", *self.address, error)
-            self.tell(False)
+            self.tell(connected=False)
             self.closed.wait(RETRY)
 
-    def tell(self, connected):
+    def tell(self, *, connected: bool):
         """Records whether the connection is open and has each node show it."""
         with STREAM_LOCK:
             self.connected = connected
@@ -103,7 +103,7 @@ class Stream:
         for node, active in nodes.items():
             node.post(node.emit, "connected", connected, active=active.is_set)
 
-    def messages(self, link):
+    def messages(self, link: socket.socket):
         """Yields each message that arrives on a connection, until the stream closes."""
         data = b""
         while not self.closed.is_set():
@@ -118,7 +118,7 @@ class Stream:
                 yield data[2 : 2 + size].decode("latin-1")
                 data = data[2 + size :]
 
-    def read(self, link):
+    def read(self, link: socket.socket):
         """Has each node receive each line that arrives, on the thread of its graph."""
         # The subject, the label, and the parameters of each channel, by its number.
         channels = {}
@@ -127,9 +127,7 @@ class Stream:
             if kind == "1":
                 channel, _, subject, _, label, _, parameters = rest.split(";")
                 channels[channel] = subject, label, parameters.split(",")
-                log.info(
-                    "Ponemah at %s:%s sends %s of %s: %s", *self.address, label, subject, parameters
-                )
+                log.info("Ponemah at %s:%s sends %s of %s: %s", *self.address, label, subject, parameters)
             elif kind == "2":
                 _, channel, values = rest.split(";", 2)
                 if channel not in channels:
@@ -186,7 +184,7 @@ class Ponemah(ld.Node):
             if len(stream.nodes) == 1:
                 threading.Thread(target=stream.run, daemon=True).start()
 
-    def update(self, ports):
+    def update(self, _ports: set[str]):
         if self.address != (self.host, self.port):
             self.graph.call(self.start)
 
@@ -202,7 +200,7 @@ class Ponemah(ld.Node):
                     del STREAMS[stream.address]
                 self.stream = None
 
-    def receive(self, subject, label, names, values):
+    def receive(self, subject: str, label: str, names: list[str], values: list[str]):
         """Sends the values of a line, if the line comes from the channel that the node reads.
 
         `names` holds the parameters of the channel, in the order of the values.

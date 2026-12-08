@@ -14,8 +14,10 @@ SHELLS = {
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        "[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n"
-        ". ([ScriptBlock]::Create([Console]::In.ReadToEnd()))",
+        (
+            "[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)\n"
+            ". ([ScriptBlock]::Create([Console]::In.ReadToEnd()))"
+        ),
     ),
     "Bash": (("bash",), "-s"),
     "WSL": (("wsl.exe",), "--exec", "/bin/sh", "-s"),
@@ -39,7 +41,7 @@ class Console(ld.Node):
         super().__init__(graph)
         self.process = None
 
-    def update(self, ports):
+    def update(self, ports: set[str]):
         if "trigger" not in ports:
             return
         if self.process is not None:
@@ -49,7 +51,7 @@ class Console(ld.Node):
         if program is None:
             raise FileNotFoundError(f"Cannot find {' or '.join(programs)} on PATH.")
         script = self.command.replace("\r\n", "\n").encode("utf-8")
-        process = self.process = subprocess.Popen(
+        process = self.process = subprocess.Popen(  # noqa: S603 - Launch the shell selected from SHELLS.
             [program, *args],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -60,14 +62,14 @@ class Console(ld.Node):
         self.background(partial(self.collect, process, script), partial(self.finish, process))
 
     @staticmethod
-    def collect(process, script):
+    def collect(process: subprocess.Popen[bytes], script: bytes) -> tuple[bytes, bytes] | OSError:
         try:
             with process:
                 return process.communicate(script)
         except OSError as error:
             return error
 
-    def finish(self, process, result):
+    def finish(self, process: subprocess.Popen[bytes], result: tuple[bytes, bytes] | OSError):
         self.process = None
         if isinstance(result, OSError):
             raise result
