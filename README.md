@@ -111,7 +111,7 @@ LabDAG will automatically find your new plugin in `labdag/plugins`.
 
 ### Define a node
 
-```toml
+```
 LabDAG/
 └── labdag/
     └── plugins/
@@ -146,7 +146,7 @@ class Calibrate(ld.Node):
 
 If you want to register your plugin so that it can be installed separately, simply declare a `labdag.plugins` entry point in your package's `pyproject.toml`:
 
-```toml
+```
 lab-sensors/
 ├── pyproject.toml
 └── src/
