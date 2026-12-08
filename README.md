@@ -75,11 +75,15 @@ The `Python` and `Console` nodes run code from the canvas. Read a `.dag` file fr
 
 | Menu | Nodes |
 | :--- | :--- |
-| Values, Objects, Geometry | Hold numbers, text, colors, lists, arrays, records, tables, images, video, signals, shapes, and meshes. `Table` opens CSV, TSV, and SQLite files, and `Record` opens JSON files. |
-| Generators, Events | Timers, stopwatches, waveforms, random values, buttons, delays, clocks, and schedulers |
+| Values | Numbers, text, Booleans, colors, and file paths |
+| Objects | Lists, arrays, records, tables, images, video, and signals. `Table` opens CSV, TSV, and SQLite files, and `Record` opens JSON files. |
+| Geometry | Points, lines, shapes, and 3D meshes |
+| Generators | Timers, stopwatches, waveforms, and random values |
+| Events | Buttons, listeners, delays, clocks, and schedulers |
 | Functions | Arithmetic, type conversion, routing, statistical tests, and operations on arrays, text, tables, geometry, signals, and images. `Python` runs code that you type. |
 | Logic | `IF` and the Boolean gates |
-| System, Networking | Camera, microphone, serial port, console, dates and times, TCP, UDP, HTTP, and webhooks |
+| System | Camera, microphone, serial port, console, dates and times |
+| Networking | TCP, UDP, HTTP, and webhooks |
 | Figures | Line, bar, and scatter plots, histograms, and heatmaps |
 | Outputs | Speakers, notifications, email, and savers for tables, audio, images, video, and raw values. `Save Table` appends new rows to a CSV, SQLite, or XLSX file. `Save Video` streams incoming images, or the new frames of an image buffer, until a pause, disconnect, or path change. |
 
