@@ -16,7 +16,7 @@ from labdag.graph import Graph
 from labdag.loader import load
 from labdag.media.images import pixels
 from labdag.node import Node
-from labdag.plugins.basler._settings import Features, Limits
+from labdag.plugins.basler._settings import Features, FrameRate, Limits
 from labdag.ui.scene import Scene
 from labdag.ui.widgets import editor
 
@@ -145,6 +145,7 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
         ("GainAll", "Framecounter"),
         Limits(80, 1000000, None),
         Limits(136, 542, 1),
+        Limits(0.1, 80, None, 80),
     )
     second = Features(("Mono12",), ("Software",), (), Limits(10, 2500, 5), None)
     read = Mock(side_effect=[first, second])
@@ -172,6 +173,27 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
         choose("111")
         assert node.serial == "111"
         assert node.inputs["line"].choices == ("Line1", "Line3")
+        fps_widget = scene.node_items[node].fields[node, "frame_rate"][0]
+        fps_slider = fps_widget.findChild(QSlider)
+        fps_edit = fps_widget.findChild(QLineEdit)
+        assert fps_slider.value() == fps_slider.maximum()
+        assert node.frame_rate == -1
+        fps_slider.setValue(fps_slider.maximum() // 2)
+        settle()
+        assert node.frame_rate == pytest.approx(40.05)
+        fps_edit.setText("29.97")
+        fps_edit.returnPressed.emit()
+        settle()
+        assert node.frame_rate == pytest.approx(29.97)
+        assert fps_slider.value() == round((29.97 - 0.1) / 79.9 * fps_slider.maximum())
+        for outside in (0, 81):
+            with pytest.raises(ValueError, match="frame_rate"):
+                node.inputs["frame_rate"].receive(outside)
+        fps_edit.setText("-1")
+        fps_edit.returnPressed.emit()
+        settle()
+        assert node.frame_rate == -1
+        assert fps_slider.value() == fps_slider.maximum()
         assert tuple(node.inputs["pixel_format"].choices) == ("", "Mono8", "Mono10")
         assert node.inputs["metadata.0.field"].choices == ("Block ID", "Timestamp (ticks)", "Frame ID", "Gain")
         assert "136 to 542" in scene.node_items[node].fields[node, "gain"][0].findChild(QLabel).text()
@@ -201,6 +223,7 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
         assert node.inputs["mode"].choices == ("Continuous", "Software")
         assert tuple(node.inputs["pixel_format"].choices) == ("", "Mono12")
         assert "gain" in node.hidden_ports()
+        assert "frame_rate" in node.hidden_ports()
         scene.graph.push(node, "metadata")
         assert node.inputs["metadata.1.field"].choices == ("Block ID", "Timestamp (ticks)")
         assert node.inputs["exposure_us"].receive(15) == 15
@@ -272,6 +295,49 @@ def test_direct_gige_lookup_does_not_fall_back_to_another_camera():
     with pytest.raises(ValueError, match="No Basler GigE camera found"):
         node.find_device(factory)
     factory.EnumerateDevices.assert_not_called()
+
+
+def test_continuous_frame_rate_changes_live_and_resets(emulated: tuple):
+    graph, node, errors = emulated
+    graph.play()
+    graph.flush()
+    camera = node.camera
+    original = camera.AcquisitionFrameRate.Value
+    enabled = camera.AcquisitionFrameRateEnable.Value
+    node.frame_rate = 29.97
+    graph.flush()
+    assert node.camera is camera
+    assert camera.AcquisitionFrameRateEnable.Value
+    assert camera.AcquisitionFrameRate.Value == pytest.approx(29.97)
+    node.frame_rate = -1
+    graph.flush()
+    assert camera.AcquisitionFrameRate.Value == original
+    assert camera.AcquisitionFrameRateEnable.Value == enabled
+    for mode in ("Software", "Hardware"):
+        node.mode = mode
+        graph.flush()
+        assert "frame_rate" in node.hidden_ports()
+    assert not errors
+
+
+def test_legacy_frame_rate_tracks_sensor_ceiling_and_restores_camera(monkeypatch: pytest.MonkeyPatch):
+    control = SimpleNamespace(Value=50, Min=0.001, Max=1000000, HasInc=lambda: False)
+    enable = SimpleNamespace(Value=False)
+    result = SimpleNamespace(Value=81.41)
+    nodes = {"AcquisitionFrameRateAbs": control, "AcquisitionFrameRateEnable": enable, "ResultingFrameRateAbs": result}
+    camera = Mock()
+    camera.GetNodeMap.return_value.GetNode.side_effect = nodes.get
+    monkeypatch.setitem(sys.modules, "pypylon", SimpleNamespace(genicam=SimpleNamespace(IsReadable=bool)))
+    rate = FrameRate(camera)
+    assert rate.limits().high == pytest.approx(81.41)
+    rate.set_rate(30)
+    assert enable.Value
+    assert control.Value == 30
+    rate.restore()
+    assert not enable.Value
+    assert control.Value == 50
+    result.Value = 19.97
+    assert rate.limits().high == pytest.approx(19.97)
 
 
 def test_software_capture_publishes_one_complete_frame_per_trigger(emulated: tuple):

@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 import labdag as ld
 from labdag.media.images import Image, ImagePreview, ImageType
-from labdag.plugins.basler._settings import CameraChoice, CameraNumber, DeviceInput, Features
+from labdag.plugins.basler._settings import CameraChoice, CameraNumber, DeviceInput, Features, FrameRate, Limits
 
 if TYPE_CHECKING:
     from pypylon import pylon
@@ -89,6 +89,8 @@ class BaslerCamera(ImagePreview, ld.Node):
     A blank pixel format keeps the camera format. Set exposure_us or gain to -1 to keep the
     camera's current setting. A manual value turns off the corresponding automatic control.
     Cameras with GainRaw instead of Gain use integer gain values in camera units.
+    In Continuous mode, frame_rate limits frames per second. Use -1 to restore the
+    camera's original rate setting. Longer exposures can lower the maximum rate.
 
     out shows an 8-bit preview. raw carries the original pixel values as a NumPy array.
     Block ID identifies the transport block. Timestamp uses camera ticks (0 if unavailable).
@@ -104,6 +106,7 @@ class BaslerCamera(ImagePreview, ld.Node):
     capture = ld.In(ld.Trigger)
     exposure_us = CameraNumber(ld.Number, -1.0)
     gain = CameraNumber(ld.Number, -1.0)
+    frame_rate = CameraNumber(ld.Number, -1.0)
     pixel_format = CameraChoice(ld.Text, choices=CURRENT, should_sort_choices=False)
     metadata = ld.Stack(
         field=ld.In(ld.Text, "Block ID", choices=FIELDS),
@@ -117,6 +120,7 @@ class BaslerCamera(ImagePreview, ld.Node):
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
         self.camera = None
+        self.rate = None
         self.settings = None
         self.thread = None
         self.chunk_names = {}
@@ -139,14 +143,11 @@ class BaslerCamera(ImagePreview, ld.Node):
         formats = features.formats if features else ()
         self.set_choices("pixel_format", CURRENT | {name: name for name in formats})
         self.unsupported = set()
-        for name, limits in (("exposure_us", features and features.exposure), ("gain", features and features.gain)):
-            port = self.inputs[name]
-            port.limits = limits
-            port.is_bounded = limits is not None
-            port.low, port.high = (limits.low, limits.high) if limits else (-float("inf"), float("inf"))
-            if features and limits is None:
-                self.unsupported.add(name)
-            self.graph.changed(self, name)
+        self.set_limits("exposure_us", features and features.exposure)
+        self.set_limits("gain", features and features.gain)
+        self.set_limits("frame_rate", features and features.frame_rate)
+        if features is None:
+            self.unsupported.clear()
         fields = (
             FIELDS
             if not features
@@ -160,6 +161,17 @@ class BaslerCamera(ImagePreview, ld.Node):
         self.stack_choices["metadata", "field"] = fields, "Block ID"
         for entry in self.metadata:
             self.set_choices(entry.port("field"), fields)
+
+    def set_limits(self, name: str, limits: Limits | None):
+        port = self.inputs[name]
+        port.limits = limits
+        port.is_bounded = limits is not None
+        port.low, port.high = (limits.low, limits.high) if limits else (-float("inf"), float("inf"))
+        if limits is None:
+            self.unsupported.add(name)
+        else:
+            self.unsupported.discard(name)
+        self.graph.changed(self, name)
 
     def refresh_devices(self, *, force: bool = False):
         selection = self.serial, self.ip_address
@@ -227,9 +239,9 @@ class BaslerCamera(ImagePreview, ld.Node):
         # Keep previously configured controls accessible until the user clears them.
         hidden = {name for name in self.unsupported if self.values[name] == -1}
         if self.mode == "Hardware":
-            return {"capture"} | hidden
+            return {"capture", "frame_rate"} | hidden
         if self.mode == "Software":
-            return {"line"} | hidden
+            return {"line", "frame_rate"} | hidden
         return {"line", "capture"} | hidden
 
     def configuration(self):
@@ -253,7 +265,7 @@ class BaslerCamera(ImagePreview, ld.Node):
     def update(self, ports: set[str]):
         if self.camera is None or self.configuration() != self.settings:
             self.graph.call(self.start)
-        elif ports & {"exposure_us", "gain"}:
+        elif ports & {"exposure_us", "gain", "frame_rate"}:
             self.set_controls(self.camera, ports)
 
         if "capture" in ports and self.mode == "Software" and self.camera is not None:
@@ -319,7 +331,9 @@ class BaslerCamera(ImagePreview, ld.Node):
                 camera.TriggerSelector.Value = "FrameStart"
                 camera.TriggerMode.Value = "On"
                 camera.TriggerSource.Value = "Software" if self.mode == "Software" else self.line
-            self.set_controls(camera, {"exposure_us", "gain"})
+            if self.mode == "Continuous":
+                self.rate = FrameRate(camera)
+            self.set_controls(camera, {"exposure_us", "gain", "frame_rate"})
             self.chunk_names = {}
             if "Timestamp" in chunks:
                 # Some GigE cameras omit the transport timestamp in chunk mode.
@@ -350,7 +364,7 @@ class BaslerCamera(ImagePreview, ld.Node):
             self.thread.start()
         except Exception:
             self.camera = None
-            camera.Close()
+            self.close_camera(camera)
             raise
 
     def set_controls(self, camera: pylon.InstantCamera, ports: set[str]):
@@ -377,6 +391,17 @@ class BaslerCamera(ImagePreview, ld.Node):
                             raise ValueError("This camera requires an integer raw gain.")
                         value = int(value)
                 control.Value = value
+
+        if self.rate is not None and ports & {"exposure_us", "frame_rate"}:
+            if "exposure_us" in ports:
+                # Measure the new sensor ceiling without our previous limit in effect.
+                self.rate.restore()
+                limits = self.rate.limits(measure=True)
+                self.set_limits("frame_rate", limits)
+                if limits and self.frame_rate > limits.high and not self.is_wired("frame_rate"):
+                    self.set_local("frame_rate", limits.high)
+            self.inputs["frame_rate"].check(self.frame_rate)
+            self.rate.set_rate(self.frame_rate)
 
     def grab(self, camera: pylon.InstantCamera, converter: pylon.ImageFormatConverter):
         """Queues each SDK buffer for one graph turn. The SDK bounds the number of buffers."""
@@ -427,8 +452,16 @@ class BaslerCamera(ImagePreview, ld.Node):
         self.connected = False
         raise error
 
+    def close_camera(self, camera: pylon.InstantCamera):
+        rate, self.rate = self.rate, None
+        try:
+            if rate is not None:
+                rate.restore()
+        finally:
+            camera.Close()
+
     def stop(self):
         if self.camera is not None:
             camera, self.camera = self.camera, None
             self.thread.join()
-            camera.Close()
+            self.close_camera(camera)

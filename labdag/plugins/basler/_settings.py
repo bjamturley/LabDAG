@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import isclose, log
+from math import ceil, floor, isclose, log
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import QSignalBlocker, Qt
@@ -122,10 +122,13 @@ class CameraNumber(ld.In):
                 value = limits.low + position * limits.step
             else:
                 value = limits.low + fraction * (limits.high - limits.low)
-            if position == slider.maximum():
+            if position == 0:
+                value = limits.low
+            elif position == slider.maximum():
                 value = limits.high
             elif not limits.step:
-                value = max(limits.low, min(limits.high, float(f"{value:.6g}")))
+                value = round(value, 2) if self.name == "frame_rate" else float(f"{value:.6g}")
+                value = max(limits.low, min(limits.high, value))
             send(value)
 
         slider.valueChanged.connect(move)
@@ -144,11 +147,14 @@ class CameraNumber(ld.In):
             span = limits.high - limits.low
             # Wide exposure ranges need finer control near the short end.
             logarithmic = self.name == "exposure_us" and 0 < limits.low <= limits.high / 100
-            label.setText(limits.label() + (" · log scale" if logarithmic else ""))
+            if self.name == "frame_rate":
+                label.setText(f"{limits.low:.5g} to {limits.high:.6g} fps")
+            else:
+                label.setText(limits.label() + (" · log scale" if logarithmic else ""))
             with QSignalBlocker(slider):
                 slider.setRange(0, round(span / limits.step) if limits.step and not logarithmic else 10000)
                 if value in (-1, None):
-                    if not changed:
+                    if not changed and self.name != "frame_rate":
                         return
                     value = limits.current if limits.current is not None else limits.low
                 if span > 0 and not slider.isSliderDown():
@@ -160,8 +166,81 @@ class CameraNumber(ld.In):
                     )
                     slider.setValue(round(fraction * slider.maximum()))
 
-        field.setToolTip("Enter -1 to keep the current camera setting")
+        field.setToolTip(
+            "Enter -1 to restore the original frame rate setting"
+            if self.name == "frame_rate"
+            else "Enter -1 to keep the current camera setting"
+        )
         return field, show
+
+
+class FrameRate:
+    """An acquisition rate limit for the duration of a continuous capture."""
+
+    def __init__(self, camera: pylon.InstantCamera) -> None:
+        from pypylon import genicam  # noqa: PLC0415 - Optional SDK.
+
+        nodes = camera.GetNodeMap()
+
+        def readable(*names: str) -> object | None:
+            for name in names:
+                node = nodes.GetNode(name)
+                if genicam.IsReadable(node):
+                    return node
+            return None
+
+        self.control = readable("AcquisitionFrameRate", "AcquisitionFrameRateAbs")
+        self.enable = readable("AcquisitionFrameRateEnable")
+        self.result = readable("BslResultingAcquisitionFrameRate", "ResultingFrameRate", "ResultingFrameRateAbs")
+        self.original = self.control.Value if self.control is not None else None
+        self.enabled = self.enable.Value if self.enable is not None else None
+        self.changed = False
+
+    def limits(self, *, measure: bool = False) -> Limits | None:
+        control = self.control
+        if control is None:
+            return None
+        low, high = control.Min, control.Max
+        step = control.GetInc() if control.HasInc() else None
+        current = control.Value
+        # On older ace models Max is a register limit, far above the sensor rate.
+        if self.result is not None and self.enable is not None:
+            capped = self.enable.Value
+            # Keep editor discovery read-only. During capture setup, measure without
+            # a pre-existing rate limit and immediately put that limit back.
+            uncapped = capped and measure and self.enable.TrySetValue(False)  # noqa: FBT003
+            try:
+                if not capped or uncapped:
+                    actual = self.result.Value
+                    if low <= actual < high:
+                        high = low + floor((actual - low) / step) * step if step else actual
+                    if not capped:
+                        current = high
+            finally:
+                if uncapped:
+                    self.enable.Value = True
+        if not step and high - low > 0.001:  # noqa: PLR2004 - Display usable endpoints within the SDK bounds.
+            low = ceil(low * 1e6) / 1e6
+            high = floor(high * 1e4) / 1e4
+        return Limits(low, high, step, current)
+
+    def set_rate(self, rate: float) -> None:
+        if rate == -1:
+            self.restore()
+            return
+        if self.control is None:
+            raise ValueError("This camera does not support frame rate control. Set frame_rate to -1.")
+        self.changed = True
+        if self.enable is not None and not self.enable.Value:
+            self.enable.Value = True
+        self.control.Value = rate
+
+    def restore(self) -> None:
+        if self.changed:
+            self.control.Value = self.original
+            if self.enable is not None:
+                self.enable.Value = self.enabled
+            self.changed = False
 
 
 @dataclass(frozen=True)
@@ -171,6 +250,7 @@ class Features:
     chunks: tuple[str, ...]
     exposure: Limits | None
     gain: Limits | None
+    frame_rate: Limits | None = None
 
     @classmethod
     def read(cls, camera: pylon.InstantCamera) -> Features:
@@ -202,4 +282,5 @@ class Features:
             options("ChunkSelector"),
             limits("ExposureTime", "ExposureTimeAbs"),
             limits("Gain", "GainRaw"),
+            FrameRate(camera).limits(),
         )
