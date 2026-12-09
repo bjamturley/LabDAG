@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from ipaddress import IPv4Address
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -86,11 +87,12 @@ class BaslerCamera(ImagePreview, ld.Node):
     Close the camera in pylon Viewer before playing the graph.
     Choose Continuous for a live stream,
     Software to take one frame per capture trigger, or Hardware to trigger on the chosen line.
-    A blank pixel format keeps the camera format. Set exposure_us or gain to -1 to keep the
-    camera's current setting. A manual value turns off the corresponding automatic control.
+    A blank pixel format keeps the camera format. Exposure, gain and frame rate show the
+    camera's settings until you drag a slider or type an override. Use camera clears an
+    override. A manual exposure or gain turns off the corresponding automatic control.
     Cameras with GainRaw instead of Gain use integer gain values in camera units.
-    In Continuous mode, frame_rate limits frames per second. Use -1 to restore the
-    camera's original rate setting. Longer exposures can lower the maximum rate.
+    In Continuous mode, frame_rate limits frames per second. Use camera restores the
+    original rate setting. Longer exposures can lower the maximum rate.
 
     out shows an 8-bit preview. raw carries the original pixel values as a NumPy array.
     Block ID identifies the transport block. Timestamp uses camera ticks (0 if unavailable).
@@ -375,33 +377,41 @@ class BaslerCamera(ImagePreview, ld.Node):
             ("gain", "Gain", "GainRaw", "GainAuto"),
         ):
             value = self.values[port]
-            if port in ports and value != -1:
+            if port not in ports:
+                continue
+            nodes = camera.GetNodeMap()
+            control = nodes.GetNode(feature)
+            use_legacy = not genicam.IsAvailable(control)
+            if use_legacy:
+                control = nodes.GetNode(legacy)
+            if value != -1:
                 if port in self.unsupported:
-                    raise ValueError(f"This camera does not support {port}. Set it to -1 to continue.")
+                    raise ValueError(f"This camera does not support {port}. Select Use camera to continue.")
                 self.inputs[port].check(value)
-                nodes = camera.GetNodeMap()
                 automatic = nodes.GetNode(auto)
                 if genicam.IsReadable(automatic) and automatic.Value != "Off":
                     automatic.Value = "Off"
-                control = nodes.GetNode(feature)
-                if not genicam.IsAvailable(control):
-                    control = nodes.GetNode(legacy)
-                    if legacy == "GainRaw":
-                        if not float(value).is_integer():
-                            raise ValueError("This camera requires an integer raw gain.")
-                        value = int(value)
+                if use_legacy and legacy == "GainRaw":
+                    if not float(value).is_integer():
+                        raise ValueError("This camera requires an integer raw gain.")
+                    value = int(value)
                 control.Value = value
+            limits = self.inputs[port].limits
+            if limits is not None and genicam.IsReadable(control):
+                self.set_limits(port, replace(limits, current=control.Value))
 
         if self.rate is not None and ports & {"exposure_us", "frame_rate"}:
             if "exposure_us" in ports:
                 # Measure the new sensor ceiling without our previous limit in effect.
                 self.rate.restore()
-                limits = self.rate.limits(measure=True)
+                limits = self.rate.limits(measure=self.frame_rate != -1)
                 self.set_limits("frame_rate", limits)
                 if limits and self.frame_rate > limits.high and not self.is_wired("frame_rate"):
                     self.set_local("frame_rate", limits.high)
             self.inputs["frame_rate"].check(self.frame_rate)
             self.rate.set_rate(self.frame_rate)
+            if self.frame_rate == -1 and "exposure_us" not in ports:
+                self.set_limits("frame_rate", self.rate.limits())
 
     def grab(self, camera: pylon.InstantCamera, converter: pylon.ImageFormatConverter):
         """Queues each SDK buffer for one graph turn. The SDK bounds the number of buffers."""

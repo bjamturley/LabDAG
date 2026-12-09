@@ -82,7 +82,7 @@ class CameraNumber(ld.In):
             return
         limits = self.limits
         if not limits.low <= value <= limits.high:
-            raise ValueError(f"{self.name} expects {limits.label()} or -1 to keep the current value.")
+            raise ValueError(f"{self.name} expects {limits.label()}.")
         if limits.step:
             steps = (value - limits.low) / limits.step
             if not isclose(steps, round(steps), abs_tol=1e-8):
@@ -101,12 +101,16 @@ class CameraNumber(ld.In):
         slider.setMinimumWidth(120)
         slider.setAccessibleName(self.name.replace("_", " "))
         label = QLabel()
+        reset = QPushButton("Use camera")
+        reset.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        reset.setToolTip("Clear this graph's override and use the camera setting")
+        reset.clicked.connect(lambda: send(-1.0))
         field = QWidget()
         layout = QVBoxLayout(field)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(beside(slider, edit))
-        layout.addWidget(label)
+        layout.addWidget(beside(label, reset))
         limits = None
         logarithmic = False
 
@@ -135,11 +139,18 @@ class CameraNumber(ld.In):
 
         def show(value: object) -> None:
             nonlocal limits, logarithmic
+            limits = self.limits
+            # Keep the saved sentinel separate from the value shown in both editors.
+            using_camera = value == -1
+            reset.setEnabled(not using_camera)
+            if using_camera:
+                value = limits.current if limits else None
+                if value is not None and self.name == "frame_rate":
+                    value = min(limits.high, max(limits.low, round(value, 4)))
+            edit.setPlaceholderText("Camera" if using_camera else "")
             if isinstance(value, float):
                 value = int(value) if value.is_integer() else value
             display(str(value) if value is not None else None)
-            changed = limits != self.limits
-            limits = self.limits
             slider.setEnabled(bool(limits and limits.high > limits.low))
             label.setVisible(limits is not None)
             if limits is None:
@@ -153,10 +164,8 @@ class CameraNumber(ld.In):
                 label.setText(limits.label() + (" · log scale" if logarithmic else ""))
             with QSignalBlocker(slider):
                 slider.setRange(0, round(span / limits.step) if limits.step and not logarithmic else 10000)
-                if value in (-1, None):
-                    if not changed and self.name != "frame_rate":
-                        return
-                    value = limits.current if limits.current is not None else limits.low
+                if value is None:
+                    value = limits.low
                 if span > 0 and not slider.isSliderDown():
                     value = min(limits.high, max(limits.low, value))
                     fraction = (
@@ -166,11 +175,7 @@ class CameraNumber(ld.In):
                     )
                     slider.setValue(round(fraction * slider.maximum()))
 
-        field.setToolTip(
-            "Enter -1 to restore the original frame rate setting"
-            if self.name == "frame_rate"
-            else "Enter -1 to keep the current camera setting"
-        )
+        field.setToolTip("Drag or type to override the camera setting")
         return field, show
 
 
@@ -202,7 +207,7 @@ class FrameRate:
             return None
         low, high = control.Min, control.Max
         step = control.GetInc() if control.HasInc() else None
-        current = control.Value
+        current = self.result.Value if self.result is not None and self.result.Value > 0 else control.Value
         # On older ace models Max is a register limit, far above the sensor rate.
         if self.result is not None and self.enable is not None:
             capped = self.enable.Value
@@ -229,7 +234,7 @@ class FrameRate:
             self.restore()
             return
         if self.control is None:
-            raise ValueError("This camera does not support frame rate control. Set frame_rate to -1.")
+            raise ValueError("This camera does not support frame rate control. Select Use camera to continue.")
         self.changed = True
         if self.enable is not None and not self.enable.Value:
             self.enable.Value = True

@@ -93,11 +93,13 @@ def test_camera_sliders_track_manual_values_and_updated_limits():
     edit = widget.findChild(QLineEdit)
     show(-1)
     assert not slider.isEnabled()
+    assert not edit.text()
     port.limits = Limits(80, 1000000, None, 5000)
     show(-1)
     assert slider.isEnabled()
     assert slider.minimum() < slider.value() < slider.maximum()
-    assert edit.text() == "-1"
+    assert edit.text() == "5000"
+    assert not widget.findChild(QPushButton).isEnabled()
     assert not sent
     slider.setValue(slider.minimum())
     slider.setValue(slider.maximum())
@@ -143,8 +145,8 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
         ("Mono8", "Mono10"),
         ("Line1", "Software", "Line3"),
         ("GainAll", "Framecounter"),
-        Limits(80, 1000000, None),
-        Limits(136, 542, 1),
+        Limits(80, 1000000, None, 5000),
+        Limits(136, 542, 1, 136),
         Limits(0.1, 80, None, 80),
     )
     second = Features(("Mono12",), ("Software",), (), Limits(10, 2500, 5), None)
@@ -177,6 +179,10 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
         fps_slider = fps_widget.findChild(QSlider)
         fps_edit = fps_widget.findChild(QLineEdit)
         assert fps_slider.value() == fps_slider.maximum()
+        assert fps_edit.text() == "80"
+        assert scene.node_items[node].fields[node, "exposure_us"][0].findChild(QLineEdit).text() == "5000"
+        saved = scene.graph.dump()["nodes"][0]["values"]
+        assert all(saved[name] == -1 for name in ("frame_rate", "gain", "exposure_us"))
         assert node.frame_rate == -1
         fps_slider.setValue(fps_slider.maximum() // 2)
         settle()
@@ -189,10 +195,10 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
         for outside in (0, 81):
             with pytest.raises(ValueError, match="frame_rate"):
                 node.inputs["frame_rate"].receive(outside)
-        fps_edit.setText("-1")
-        fps_edit.returnPressed.emit()
+        fps_widget.findChild(QPushButton).click()
         settle()
         assert node.frame_rate == -1
+        assert fps_edit.text() == "80"
         assert fps_slider.value() == fps_slider.maximum()
         assert tuple(node.inputs["pixel_format"].choices) == ("", "Mono8", "Mono10")
         assert node.inputs["metadata.0.field"].choices == ("Block ID", "Timestamp (ticks)", "Frame ID", "Gain")
@@ -200,6 +206,7 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
         widget = scene.node_items[node].fields[node, "gain"][0]
         slider = widget.findChild(QSlider)
         edit = widget.findChild(QLineEdit)
+        assert edit.text() == "136"
         slider.setValue(slider.maximum())
         settle()
         assert node.gain == 542
@@ -209,10 +216,11 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
         settle()
         assert slider.value() == 14
         assert node.gain == 150
-        edit.setText("-1")
-        edit.returnPressed.emit()
+        widget.findChild(QPushButton).click()
         settle()
         assert node.gain == -1
+        assert edit.text() == "136"
+        assert slider.value() == 0
         gain = node.inputs["gain"]
         for value in (-1, 136, 542):
             assert gain.receive(value) == value
@@ -295,6 +303,32 @@ def test_direct_gige_lookup_does_not_fall_back_to_another_camera():
     with pytest.raises(ValueError, match="No Basler GigE camera found"):
         node.find_device(factory)
     factory.EnumerateDevices.assert_not_called()
+
+
+def test_camera_defaults_read_controls_without_writing(monkeypatch: pytest.MonkeyPatch):
+    node = Graph().add(BaslerCamera)
+    genicam = SimpleNamespace(IsReadable=bool, IsAvailable=bool)
+    monkeypatch.setitem(sys.modules, "pypylon", SimpleNamespace(genicam=genicam))
+    camera = Mock()
+    nodes = {
+        "ExposureTimeAbs": SimpleNamespace(Value=2750),
+        "GainRaw": SimpleNamespace(Value=141),
+        "ExposureAuto": SimpleNamespace(Value="Continuous"),
+        "GainAuto": SimpleNamespace(Value="Continuous"),
+        "AcquisitionFrameRateEnable": SimpleNamespace(Value=True),
+        "AcquisitionFrameRateAbs": SimpleNamespace(Value=50, Min=0.1, Max=120, HasInc=lambda: False),
+        "ResultingFrameRateAbs": SimpleNamespace(Value=49.98),
+    }
+    camera.GetNodeMap.return_value.GetNode.side_effect = nodes.get
+    before = {name: parameter.Value for name, parameter in nodes.items()}
+    node.set_limits("exposure_us", Limits(80, 1000000, 1))
+    node.set_limits("gain", Limits(136, 542, 1))
+    node.rate = FrameRate(camera)
+    node.set_controls(camera, {"exposure_us", "gain", "frame_rate"})
+    assert node.inputs["exposure_us"].limits.current == 2750
+    assert node.inputs["gain"].limits.current == 141
+    assert node.inputs["frame_rate"].limits.current == 49.98
+    assert {name: parameter.Value for name, parameter in nodes.items()} == before
 
 
 def test_continuous_frame_rate_changes_live_and_resets(emulated: tuple):
