@@ -8,12 +8,17 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from PyQt6.QtCore import QPointF
+from PyQt6.QtWidgets import QComboBox, QLabel, QLineEdit, QPushButton, QSlider
 
 import labdag as ld
 from labdag.graph import Graph
 from labdag.loader import load
 from labdag.media.images import pixels
 from labdag.node import Node
+from labdag.plugins.basler._settings import Features, Limits
+from labdag.ui.scene import Scene
+from labdag.ui.widgets import editor
 
 (BaslerCamera,) = load()["basler"]
 
@@ -57,6 +62,212 @@ def test_basler_reports_optional_sdk_only_on_play(monkeypatch: pytest.MonkeyPatc
     assert errors == ["BaslerCamera: Install the Basler SDK with 'uv sync --extra basler'."]
     assert node.sent == {"connected": False}
     graph.pause()
+
+
+def test_automatic_discovery_selects_only_camera_or_matching_serial(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(sys.modules[BaslerCamera.__module__], "windows_basler_addresses", list)
+    node = Graph().add(BaslerCamera)
+    factory = Mock()
+    first, second = Mock(), Mock()
+    first.GetSerialNumber.return_value = "123"
+    second.GetSerialNumber.return_value = "456"
+    factory.EnumerateDevices.return_value = [first]
+    assert node.find_device(factory) is first
+
+    factory.EnumerateDevices.return_value = [first, second]
+    with pytest.raises(ValueError, match="Available: 123, 456"):
+        node.find_device(factory)
+    node.serial = "456"
+    node.graph.flush()
+    assert node.find_device(factory) is second
+    factory.CreateTl.assert_not_called()
+
+
+@pytest.mark.usefixtures("app")
+def test_camera_sliders_track_manual_values_and_updated_limits():
+    node = Graph().add(BaslerCamera)
+    port = node.inputs["exposure_us"]
+    sent = []
+    widget, show = editor(port, sent.append)
+    slider = widget.findChild(QSlider)
+    edit = widget.findChild(QLineEdit)
+    show(-1)
+    assert not slider.isEnabled()
+    port.limits = Limits(80, 1000000, None, 5000)
+    show(-1)
+    assert slider.isEnabled()
+    assert slider.minimum() < slider.value() < slider.maximum()
+    assert edit.text() == "-1"
+    assert not sent
+    slider.setValue(slider.minimum())
+    slider.setValue(slider.maximum())
+    assert sent == [80, 1000000]
+    show(sent[-1])
+    assert edit.text() == "1000000"
+    edit.setText("1234.56789")
+    edit.returnPressed.emit()
+    show(sent[-1])
+    assert edit.text() == "1234.56789"
+    assert sent == [80, 1000000, 1234.56789]
+    assert 0 < slider.value() < slider.maximum() // 2
+    port.limits = Limits(10, 2500, 5, 100)
+    show(-1)
+    assert slider.value() == 18
+    slider.setValue(19)
+    assert sent[-1] == 105
+    show(105)
+    edit.setText("106")
+    edit.returnPressed.emit()
+    assert edit.text() == "105"
+    assert len(sent) == 4
+    port.limits = Limits(10, 10, 1, 10)
+    show(-1)
+    assert not slider.isEnabled()
+    assert len(sent) == 4
+
+
+@pytest.mark.usefixtures("app")
+def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytest.MonkeyPatch):
+    module = sys.modules[BaslerCamera.__module__]
+    devices = {"111": Mock(), "222": Mock()}
+    for serial, device in devices.items():
+        device.GetModelName.return_value = f"Model {serial}"
+    monkeypatch.setattr(module, "discover", lambda _factory: devices.copy())
+    sdk = Mock()
+    monkeypatch.setitem(sys.modules, "pypylon", SimpleNamespace(pylon=sdk))
+    first = Features(
+        ("Mono8", "Mono10"),
+        ("Line1", "Software", "Line3"),
+        ("GainAll", "Framecounter"),
+        Limits(80, 1000000, None),
+        Limits(136, 542, 1),
+    )
+    second = Features(("Mono12",), ("Software",), (), Limits(10, 2500, 5), None)
+    read = Mock(side_effect=[first, second])
+    monkeypatch.setattr(module.Features, "read", read)
+    scene = Scene({"basler": [BaslerCamera]})
+    node = scene.add(BaslerCamera, QPointF())
+
+    def settle() -> None:
+        scene.graph.flush()
+        scene.refresh()
+        wait_for(scene.graph, lambda: node.inputs["serial"].status != "Searching…")
+        scene.refresh()
+
+    def choose(serial: str) -> None:
+        picker = scene.node_items[node].fields[node, "serial"][0].findChild(QComboBox)
+        picker.setCurrentIndex(picker.findData(serial))
+        picker.textActivated.emit(picker.currentText())
+        settle()
+
+    try:
+        settle()
+        assert not scene.graph.is_playing
+        assert tuple(node.inputs["serial"].choices) == ("", "111", "222")
+        read.assert_not_called()
+        choose("111")
+        assert node.serial == "111"
+        assert node.inputs["line"].choices == ("Line1", "Line3")
+        assert tuple(node.inputs["pixel_format"].choices) == ("", "Mono8", "Mono10")
+        assert node.inputs["metadata.0.field"].choices == ("Block ID", "Timestamp (ticks)", "Frame ID", "Gain")
+        assert "136 to 542" in scene.node_items[node].fields[node, "gain"][0].findChild(QLabel).text()
+        widget = scene.node_items[node].fields[node, "gain"][0]
+        slider = widget.findChild(QSlider)
+        edit = widget.findChild(QLineEdit)
+        slider.setValue(slider.maximum())
+        settle()
+        assert node.gain == 542
+        assert edit.text() == "542"
+        edit.setText("150")
+        edit.returnPressed.emit()
+        settle()
+        assert slider.value() == 14
+        assert node.gain == 150
+        edit.setText("-1")
+        edit.returnPressed.emit()
+        settle()
+        assert node.gain == -1
+        gain = node.inputs["gain"]
+        for value in (-1, 136, 542):
+            assert gain.receive(value) == value
+        for value in (0, 136.5, 543):
+            with pytest.raises(ValueError, match="gain"):
+                gain.receive(value)
+        choose("222")
+        assert node.inputs["mode"].choices == ("Continuous", "Software")
+        assert tuple(node.inputs["pixel_format"].choices) == ("", "Mono12")
+        assert "gain" in node.hidden_ports()
+        scene.graph.push(node, "metadata")
+        assert node.inputs["metadata.1.field"].choices == ("Block ID", "Timestamp (ticks)")
+        assert node.inputs["exposure_us"].receive(15) == 15
+        with pytest.raises(ValueError, match="step 5"):
+            node.inputs["exposure_us"].receive(16)
+        assert sdk.InstantCamera.return_value.Close.call_count == 2
+        devices.clear()
+        scene.node_items[node].fields[node, "serial"][0].findChild(QPushButton).click()
+        settle()
+        assert node.serial == "222"
+        assert tuple(node.inputs["serial"].choices) == ("",)
+        assert node.inputs["exposure_us"].limits is None
+        saved = scene.graph.dump()
+        (restored,) = Graph().load(saved, [BaslerCamera])
+        assert restored.serial == "222"
+    finally:
+        scene.graph.close()
+
+
+def test_cached_gige_discovery_ignores_stale_entries_and_verifies_serials(monkeypatch: pytest.MonkeyPatch):
+    module = sys.modules[BaslerCamera.__module__]
+    monkeypatch.setattr(module, "windows_basler_addresses", lambda: ["192.0.2.1", "192.0.2.2", "192.0.2.3"])
+    node = Graph().add(BaslerCamera)
+    factory = Mock()
+    factory.EnumerateDevices.return_value = []
+    transport = factory.CreateTl.return_value
+    first, second = Mock(), Mock()
+    first.GetSerialNumber.return_value = "123"
+    second.GetSerialNumber.return_value = "456"
+    replies = [(False, None), (True, first), (True, second)]
+    transport.AnnounceRemoteDevice.side_effect = replies * 2
+    with pytest.raises(ValueError, match="Available: 123, 456"):
+        node.find_device(factory)
+    node.serial = "456"
+    node.graph.flush()
+    assert node.find_device(factory) is second
+    assert transport.RenounceRemoteDevice.call_count == 4
+
+
+def test_direct_gige_lookup_retries_and_checks_serial():
+    node = Graph().add(BaslerCamera)
+    node.ip_address = "192.0.2.1"
+    node.serial = "123"
+    node.graph.flush()
+    factory = Mock()
+    transport = factory.CreateTl.return_value
+    device = Mock()
+    device.GetSerialNumber.return_value = "123"
+    transport.AnnounceRemoteDevice.side_effect = [(False, None), (True, device), (True, device)]
+    assert node.find_device(factory) is device
+    factory.CreateTl.assert_called_once_with("BaslerGigE")
+    transport.AnnounceRemoteDevice.assert_called_with(node.ip_address)
+    transport.RenounceRemoteDevice.assert_called_once_with(node.ip_address)
+    factory.EnumerateDevices.assert_not_called()
+
+    node.serial = "456"
+    node.graph.flush()
+    with pytest.raises(ValueError, match="has serial 123, expected 456"):
+        node.find_device(factory)
+    assert transport.RenounceRemoteDevice.call_count == 2
+
+
+def test_direct_gige_lookup_does_not_fall_back_to_another_camera():
+    node = Graph().add(BaslerCamera)
+    node.ip_address = "192.0.2.2"
+    node.graph.flush()
+    factory = Mock()
+    factory.CreateTl.return_value.AnnounceRemoteDevice.return_value = False, None
+    with pytest.raises(ValueError, match="No Basler GigE camera found"):
+        node.find_device(factory)
+    factory.EnumerateDevices.assert_not_called()
 
 
 def test_software_capture_publishes_one_complete_frame_per_trigger(emulated: tuple):
@@ -217,3 +428,24 @@ def test_chunk_values_come_from_the_grab_result(monkeypatch: pytest.MonkeyPatch)
     graph.flush()
     assert [node.sent[f"metadata.{i}.out"] for i in range(4)] == list(chunks.values())
     assert node.sent["frame_ready"]
+
+
+def test_legacy_gige_frame_counter_gain_and_timestamp(monkeypatch: pytest.MonkeyPatch):
+    graph = Graph()
+    node = graph.add(BaslerCamera, {"metadata": [0, 1, 2]})
+    monkeypatch.setattr(node, "open_camera", lambda _chunks: None)
+    for entry, field in zip(node.metadata, ("Frame ID", "Gain", "Timestamp (ticks)"), strict=True):
+        entry.field = field
+    graph.play()
+    node.chunk_names = {"FrameID": "Framecounter", "Gain": "GainAll", "Timestamp": "Timestamp"}
+    result = Mock()
+    result.__enter__ = Mock(return_value=result)
+    result.__exit__ = Mock(return_value=False)
+    result.GrabSucceeded.return_value = True
+    result.GetTimeStamp.return_value = 0
+    chunks = {"ChunkFramecounter": 42, "ChunkGainAll": 150, "ChunkTimestamp": 12345}
+    result.GetChunkNode.side_effect = lambda key: SimpleNamespace(Value=chunks[key])
+    result.Array = np.zeros((2, 2), dtype=np.uint8)
+    graph.queue(lambda: node.publish(result, SimpleNamespace(Convert=lambda r: r)), node)
+    graph.flush()
+    assert [node.sent[f"metadata.{i}.out"] for i in range(3)] == [42, 150, 12345]

@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import threading
+from ipaddress import IPv4Address
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import labdag as ld
 from labdag.media.images import Image, ImagePreview, ImageType
+from labdag.plugins.basler._settings import CameraChoice, CameraNumber, DeviceInput, Features
 
 if TYPE_CHECKING:
     from pypylon import pylon
@@ -18,15 +24,71 @@ CHUNKS = {
     "Gain": "Gain",
     "Line status": "LineStatusAll",
 }
+LEGACY_CHUNKS = {"FrameID": "Framecounter", "Gain": "GainAll"}
+AUTO = {"": "Auto (one camera)"}
+CURRENT = {"": "Keep current pixel format"}
+MODES = ("Continuous", "Software", "Hardware")
+FIELDS = ("Block ID", "Timestamp (ticks)", *CHUNKS)
+
+
+def windows_basler_addresses() -> list[str]:
+    """Return cached Basler Ethernet neighbors when discovery replies are filtered."""
+    if sys.platform != "win32":
+        return []
+    arp = Path(os.environ["SYSTEMROOT"]) / "System32" / "arp.exe"
+    try:
+        result = subprocess.run(  # noqa: S603 - Fixed Windows utility and arguments.
+            [str(arp), "-a"], capture_output=True, check=True, timeout=2, creationflags=subprocess.CREATE_NO_WINDOW
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    addresses = {}
+    for row in result.stdout.splitlines():
+        match row.lower().split():
+            case [address, mac, *_] if mac.startswith(b"00-30-53-"):
+                addresses[address.decode("ascii")] = None
+    return list(addresses)
+
+
+def gige_device(transport: pylon.GigETransportLayer, address: str):
+    found, device = transport.AnnounceRemoteDevice(address)
+    if not found:
+        return None
+    transport.RenounceRemoteDevice(address)
+    return device
+
+
+def discover(factory: pylon.TlFactory, serial: str = ""):
+    devices = {device.GetSerialNumber(): device for device in factory.EnumerateDevices()}
+    if not serial or serial not in devices:
+        known = {d.GetIpAddress() for d in devices.values() if d.GetDeviceClass() == "BaslerGigE"}
+        for address in windows_basler_addresses():
+            if address in known:
+                continue
+            device = gige_device(factory.CreateTl("BaslerGigE"), address)
+            if device is not None:
+                devices[device.GetSerialNumber()] = device
+                if serial in devices:
+                    break
+    return devices
+
+
+def device_labels(devices: dict):
+    return AUTO | {serial: f"{serial} · {device.GetModelName()}" for serial, device in sorted(devices.items())}
 
 
 class BaslerCamera(ImagePreview, ld.Node):
     """Captures 2D images from a Basler camera. Install with `uv sync --extra basler`.
 
-    Leave serial blank to use the only connected camera. Choose Continuous for a live stream,
+    Leave ip_address blank for automatic discovery. Choose Auto for a single camera
+    or select a serial. Refresh scans again and reads the camera's settings. For a direct GigE
+    connection, enter an IPv4 address. A supplied serial must match that camera.
+    Close the camera in pylon Viewer before playing the graph.
+    Choose Continuous for a live stream,
     Software to take one frame per capture trigger, or Hardware to trigger on the chosen line.
     A blank pixel format keeps the camera format. Set exposure_us or gain to -1 to keep the
     camera's current setting. A manual value turns off the corresponding automatic control.
+    Cameras with GainRaw instead of Gain use integer gain values in camera units.
 
     out shows an 8-bit preview. raw carries the original pixel values as a NumPy array.
     Block ID identifies the transport block. Timestamp uses camera ticks (0 if unavailable).
@@ -35,15 +97,16 @@ class BaslerCamera(ImagePreview, ld.Node):
     """
 
     KIND = "labdag.basler.camera"
-    serial = ld.In(ld.Text)
-    mode = ld.In(ld.Text, "Continuous", choices=("Continuous", "Software", "Hardware"))
-    line = ld.In(ld.Text, "Line1")
+    serial = DeviceInput(ld.Text, choices=AUTO, should_sort_choices=False)
+    ip_address = DeviceInput(ld.Text)
+    mode = ld.In(ld.Text, "Continuous", choices=MODES, should_sort_choices=False)
+    line = CameraChoice(ld.Text, "Line1", choices=("",))
     capture = ld.In(ld.Trigger)
-    exposure_us = ld.In(ld.Number, -1.0)
-    gain = ld.In(ld.Number, -1.0)
-    pixel_format = ld.In(ld.Text)
+    exposure_us = CameraNumber(ld.Number, -1.0)
+    gain = CameraNumber(ld.Number, -1.0)
+    pixel_format = CameraChoice(ld.Text, choices=CURRENT, should_sort_choices=False)
     metadata = ld.Stack(
-        field=ld.In(ld.Text, "Block ID", choices=("Block ID", "Timestamp (ticks)", *CHUNKS)),
+        field=ld.In(ld.Text, "Block ID", choices=FIELDS),
         out=ld.Out(ld.Number),
     )
     connected = ld.Out(ld.Bool)
@@ -56,24 +119,135 @@ class BaslerCamera(ImagePreview, ld.Node):
         self.camera = None
         self.settings = None
         self.thread = None
+        self.chunk_names = {}
+        self.selection = None
+        self.scan = 0
+        self.probe_lock = threading.Lock()
+        self.inputs["serial"].refresh = self.inputs["ip_address"].refresh = self.refresh_devices
+        self.unsupported = set()
+
+    def apply_features(self, features: Features | None):
+        """Update instance editors without replacing saved values when a camera is offline."""
+        lines = tuple(source for source in features.sources if source.startswith("Line")) if features else ()
+        modes = ["Continuous"]
+        if not features or "Software" in features.sources:
+            modes.append("Software")
+        if not features or lines:
+            modes.append("Hardware")
+        self.set_choices("mode", tuple(modes))
+        self.set_choices("line", lines or ("",))
+        formats = features.formats if features else ()
+        self.set_choices("pixel_format", CURRENT | {name: name for name in formats})
+        self.unsupported = set()
+        for name, limits in (("exposure_us", features and features.exposure), ("gain", features and features.gain)):
+            port = self.inputs[name]
+            port.limits = limits
+            port.is_bounded = limits is not None
+            port.low, port.high = (limits.low, limits.high) if limits else (-float("inf"), float("inf"))
+            if features and limits is None:
+                self.unsupported.add(name)
+            self.graph.changed(self, name)
+        fields = (
+            FIELDS
+            if not features
+            else FIELDS[:2]
+            + tuple(
+                field
+                for field, name in CHUNKS.items()
+                if name in features.chunks or LEGACY_CHUNKS.get(name) in features.chunks
+            )
+        )
+        self.stack_choices["metadata", "field"] = fields, "Block ID"
+        for entry in self.metadata:
+            self.set_choices(entry.port("field"), fields)
+
+    def refresh_devices(self, *, force: bool = False):
+        selection = self.serial, self.ip_address
+        if not force and self.selection == selection:
+            return
+        self.selection = selection
+        if self.graph.is_playing and not force:
+            return
+        self.scan += 1
+        request = self.scan
+        self.inputs["serial"].status = "Searching…"
+        self.graph.changed(self, "serial")
+        if self.camera is None:
+            self.apply_features(None)
+
+        def probe() -> None:
+            labels, features, status = AUTO, None, ""
+            try:
+                from pypylon import pylon  # noqa: PLC0415 - Optional SDK.
+
+                factory = pylon.TlFactory.GetInstance()
+                serial, address = selection
+                devices = discover(factory)
+                if address:
+                    direct = gige_device(factory.CreateTl("BaslerGigE"), str(IPv4Address(address.strip())))
+                    if direct is not None:
+                        devices[direct.GetSerialNumber()] = direct
+                    device = direct if direct and (not serial or direct.GetSerialNumber() == serial) else None
+                else:
+                    device = devices.get(serial) if serial or len(devices) != 1 else next(iter(devices.values()))
+                labels = device_labels(devices)
+                if device is None:
+                    status = "Select a camera" if devices else "No cameras found"
+                elif request == self.scan and self.camera is None:
+                    with self.probe_lock:
+                        if request != self.scan:
+                            return
+                        camera = pylon.InstantCamera(factory.CreateDevice(device))
+                        # Suppress pylon's default configuration writes during inspection.
+                        camera.RegisterConfiguration(
+                            pylon.ConfigurationEventHandler(), pylon.RegistrationMode_ReplaceAll, pylon.Cleanup_Delete
+                        )
+                        try:
+                            camera.Open()
+                            features = Features.read(camera)
+                        finally:
+                            camera.Close()
+            except Exception as error:  # noqa: BLE001 - Discovery must not prevent offline editing.
+                status = str(error)
+
+            def finish() -> None:
+                if request != self.scan or selection != (self.serial, self.ip_address):
+                    return
+                self.inputs["serial"].status = status
+                self.set_choices("serial", labels)
+                self.graph.changed(self, "serial")
+                if self.camera is None:
+                    self.apply_features(features)
+
+            self.graph.queue(finish, self, active=lambda: self in self.graph.rank)
+
+        threading.Thread(target=probe, daemon=True).start()
 
     def hidden_ports(self):
+        # Keep previously configured controls accessible until the user clears them.
+        hidden = {name for name in self.unsupported if self.values[name] == -1}
         if self.mode == "Hardware":
-            return {"capture"}
+            return {"capture"} | hidden
         if self.mode == "Software":
-            return {"line"}
-        return {"line", "capture"}
+            return {"line"} | hidden
+        return {"line", "capture"} | hidden
 
     def configuration(self):
         chunks = frozenset(CHUNKS[m.field] for m in self.metadata if m.field in CHUNKS)
+        if any(m.field == "Timestamp (ticks)" for m in self.metadata):
+            chunks |= {"Timestamp"}
         line = self.line if self.mode == "Hardware" else ""
-        return self.serial, self.mode, line, self.pixel_format, chunks
+        return self.serial, self.ip_address, self.mode, line, self.pixel_format, chunks
 
     def start(self):
         self.stop()
+        self.scan += 1
+        self.inputs["serial"].status = ""
+        self.graph.changed(self, "serial")
         self.settings = self.configuration()
         self.connected = False
-        self.open_camera(self.settings[-1])
+        with self.probe_lock:
+            self.open_camera(self.settings[-1])
         self.connected = True
 
     def update(self, ports: set[str]):
@@ -92,6 +266,30 @@ class BaslerCamera(ImagePreview, ld.Node):
                 raise RuntimeError("Camera was busy when capture fired.")
             camera.ExecuteSoftwareTrigger()
 
+    def find_device(self, factory: pylon.TlFactory):
+        if self.ip_address:
+            address = str(IPv4Address(self.ip_address.strip()))
+            transport = factory.CreateTl("BaslerGigE")
+            device = gige_device(transport, address)
+            if device is None:
+                # A discovery datagram may be lost just after a stream closes.
+                device = gige_device(transport, address)
+            if device is None:
+                raise ValueError(f"No Basler GigE camera found at {address}.")
+            if self.serial and device.GetSerialNumber() != self.serial:
+                raise ValueError(f"Camera at {address} has serial {device.GetSerialNumber()}, expected {self.serial}.")
+            return device
+
+        devices = discover(factory, self.serial)
+        self.set_choices("serial", device_labels(devices))
+        if not devices:
+            raise ValueError("No Basler camera found. For GigE, try entering the camera's ip_address.")
+        if self.serial in devices:
+            return devices[self.serial]
+        if not self.serial and len(devices) == 1:
+            return next(iter(devices.values()))
+        raise ValueError(f"Select a camera by serial number. Available: {', '.join(devices)}.")
+
     def open_camera(self, chunks: frozenset[str]):
         try:
             from pypylon import pylon  # noqa: PLC0415 - Load the optional camera SDK on device access.
@@ -101,19 +299,20 @@ class BaslerCamera(ImagePreview, ld.Node):
             raise RuntimeError("Install the Basler SDK with 'uv sync --extra basler'.") from error
 
         factory = pylon.TlFactory.GetInstance()
-        devices = {device.GetSerialNumber(): device for device in factory.EnumerateDevices()}
-        if not devices:
-            raise ValueError("No Basler camera found.")
-        if self.serial in devices:
-            device = devices[self.serial]
-        elif not self.serial and len(devices) == 1:
-            device = next(iter(devices.values()))
-        else:
-            raise ValueError(f"Select a camera by serial number. Available: {', '.join(devices)}.")
-
+        device = self.find_device(factory)
         camera = pylon.InstantCamera(factory.CreateDevice(device))
         try:
             camera.Open()
+            self.apply_features(Features.read(camera))
+            if self.ip_address:
+                self.set_choices(
+                    "serial", self.inputs["serial"].choices | device_labels({device.GetSerialNumber(): device})
+                )
+            if device.GetDeviceClass() == "BaslerGigE":
+                # Keep the UDP stream reachable through stateful firewalls.
+                keepalive = camera.GetStreamGrabberNodeMap().GetNode("FirewallTraversalInterval")
+                if keepalive is not None:
+                    keepalive.TrySetValue(1000)
             if self.pixel_format:
                 camera.PixelFormat.Value = self.pixel_format
             if self.mode != "Continuous":
@@ -121,13 +320,28 @@ class BaslerCamera(ImagePreview, ld.Node):
                 camera.TriggerMode.Value = "On"
                 camera.TriggerSource.Value = "Software" if self.mode == "Software" else self.line
             self.set_controls(camera, {"exposure_us", "gain"})
+            self.chunk_names = {}
+            if "Timestamp" in chunks:
+                # Some GigE cameras omit the transport timestamp in chunk mode.
+                chunks = chunks - {"Timestamp"}
+                if (
+                    device.GetDeviceClass() == "BaslerGigE"
+                    and camera.ChunkModeActive.TrySetValue(True)  # noqa: FBT003
+                    and camera.ChunkSelector.TrySetValue("Timestamp")
+                    and camera.ChunkEnable.TrySetValue(True)  # noqa: FBT003
+                ):
+                    self.chunk_names["Timestamp"] = "Timestamp"
             if chunks:
                 if not camera.ChunkModeActive.TrySetValue(True):  # noqa: FBT003 - The SDK takes the feature value by position.
                     raise ValueError("Camera does not support frame metadata chunks.")  # noqa: TRY301 - Close the camera if configuration fails.
                 for chunk in sorted(chunks):
-                    if not camera.ChunkSelector.TrySetValue(chunk):
-                        raise ValueError(f"Camera lacks metadata: {chunk}.")  # noqa: TRY301 - Close the camera if configuration fails.
+                    name = chunk
+                    if not camera.ChunkSelector.TrySetValue(name):
+                        name = LEGACY_CHUNKS.get(chunk)
+                        if not name or not camera.ChunkSelector.TrySetValue(name):
+                            raise ValueError(f"Camera lacks metadata: {chunk}.")  # noqa: TRY301
                     camera.ChunkEnable.Value = True
+                    self.chunk_names[chunk] = name
             converter = pylon.ImageFormatConverter()
             converter.OutputPixelFormat = pylon.PixelType_RGB8packed
             camera.StartGrabbing(pylon.GrabStrategy_OneByOne)
@@ -142,17 +356,27 @@ class BaslerCamera(ImagePreview, ld.Node):
     def set_controls(self, camera: pylon.InstantCamera, ports: set[str]):
         from pypylon import genicam  # noqa: PLC0415 - Load the optional camera SDK on device access.
 
-        for port, feature, auto in (
-            ("exposure_us", "ExposureTime", "ExposureAuto"),
-            ("gain", "Gain", "GainAuto"),
+        for port, feature, legacy, auto in (
+            ("exposure_us", "ExposureTime", "ExposureTimeAbs", "ExposureAuto"),
+            ("gain", "Gain", "GainRaw", "GainAuto"),
         ):
             value = self.values[port]
             if port in ports and value != -1:
+                if port in self.unsupported:
+                    raise ValueError(f"This camera does not support {port}. Set it to -1 to continue.")
+                self.inputs[port].check(value)
                 nodes = camera.GetNodeMap()
                 automatic = nodes.GetNode(auto)
                 if genicam.IsReadable(automatic) and automatic.Value != "Off":
                     automatic.Value = "Off"
-                nodes.GetNode(feature).Value = value
+                control = nodes.GetNode(feature)
+                if not genicam.IsAvailable(control):
+                    control = nodes.GetNode(legacy)
+                    if legacy == "GainRaw":
+                        if not float(value).is_integer():
+                            raise ValueError("This camera requires an integer raw gain.")
+                        value = int(value)
+                control.Value = value
 
     def grab(self, camera: pylon.InstantCamera, converter: pylon.ImageFormatConverter):
         """Queues each SDK buffer for one graph turn. The SDK bounds the number of buffers."""
@@ -184,8 +408,11 @@ class BaslerCamera(ImagePreview, ld.Node):
                     value = result.GetBlockID()
                 elif entry.field == "Timestamp (ticks)":
                     value = result.GetTimeStamp()
+                    if not value and "Timestamp" in self.chunk_names:
+                        value = result.GetChunkNode("ChunkTimestamp").Value
                 else:
-                    value = result.GetChunkNode("Chunk" + CHUNKS[entry.field]).Value
+                    chunk = CHUNKS[entry.field]
+                    value = result.GetChunkNode("Chunk" + self.chunk_names.get(chunk, chunk)).Value
                 values.append((entry, value))
             raw = result.Array
             image = Image.from_array(converter.Convert(result).Array)

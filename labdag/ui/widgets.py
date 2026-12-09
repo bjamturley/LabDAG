@@ -316,6 +316,8 @@ def color_editor(send: Callable):
 
 def editor(port: ld.In | ld.Out, send: Callable):
     """Builds the editor that shows the values of a port."""
+    if make_editor := getattr(port, "make_editor", None):
+        return make_editor(send)
     if isinstance(port, ld.FileInput):
         return path_editor(
             send,
