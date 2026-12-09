@@ -114,10 +114,12 @@ class CameraNumber(ld.In):
             if not limits or not slider.maximum():
                 return
             fraction = position / slider.maximum()
-            if limits.step:
-                value = limits.low + position * limits.step
-            elif logarithmic:
+            if logarithmic:
                 value = limits.low * (limits.high / limits.low) ** fraction
+                if limits.step:
+                    value = limits.low + round((value - limits.low) / limits.step) * limits.step
+            elif limits.step:
+                value = limits.low + position * limits.step
             else:
                 value = limits.low + fraction * (limits.high - limits.low)
             if position == slider.maximum():
@@ -141,10 +143,10 @@ class CameraNumber(ld.In):
                 return
             span = limits.high - limits.low
             # Wide exposure ranges need finer control near the short end.
-            logarithmic = self.name == "exposure_us" and not limits.step and 0 < limits.low <= limits.high / 100
+            logarithmic = self.name == "exposure_us" and 0 < limits.low <= limits.high / 100
             label.setText(limits.label() + (" · log scale" if logarithmic else ""))
             with QSignalBlocker(slider):
-                slider.setRange(0, round(span / limits.step) if limits.step else 10000)
+                slider.setRange(0, round(span / limits.step) if limits.step and not logarithmic else 10000)
                 if value in (-1, None):
                     if not changed:
                         return
@@ -185,6 +187,11 @@ class Features:
                 node = nodes.GetNode(name)
                 if genicam.IsReadable(node):
                     step = node.GetInc() if not hasattr(node, "HasInc") or node.HasInc() else None
+                    if name == "ExposureTimeAbs" and not step:
+                        # Older ace cameras expose the increment only on the raw control.
+                        raw = nodes.GetNode("ExposureTimeRaw")
+                        if genicam.IsReadable(raw) and (raw.Min, raw.Max) == (node.Min, node.Max):
+                            step = raw.GetInc()
                     return Limits(node.Min, node.Max, step, node.Value)
             return None
 

@@ -110,7 +110,7 @@ def test_camera_sliders_track_manual_values_and_updated_limits():
     assert edit.text() == "1234.56789"
     assert sent == [80, 1000000, 1234.56789]
     assert 0 < slider.value() < slider.maximum() // 2
-    port.limits = Limits(10, 2500, 5, 100)
+    port.limits = Limits(10, 500, 5, 100)
     show(-1)
     assert slider.value() == 18
     slider.setValue(19)
@@ -124,6 +124,10 @@ def test_camera_sliders_track_manual_values_and_updated_limits():
     show(-1)
     assert not slider.isEnabled()
     assert len(sent) == 4
+    port.limits = Limits(80, 1000000, 1, 5000)
+    show(-1)
+    slider.setValue(4000)
+    assert sent[-1] == 3482
 
 
 @pytest.mark.usefixtures("app")
