@@ -53,6 +53,7 @@ def no_devices(monkeypatch: pytest.MonkeyPatch):
     sdk = Mock()
     sdk.pylon.TlFactory.GetInstance.return_value.EnumerateDevices.return_value = []
     monkeypatch.setitem(sys.modules, "pypylon", sdk)
+    monkeypatch.setattr("labdag.plugins.basler.windows_basler_addresses", list)
     devices = Mock()
     devices.videoInputs.return_value = []
     devices.defaultVideoInput.return_value.isNull.return_value = True
@@ -96,7 +97,9 @@ def test_node_describes_itself_loads_again_and_stops_its_threads(cls: type[ld.No
     assert not set(threading.enumerate()) - before
     hardware_errors = {
         "labdag.camera": ["Camera: No camera available."],
-        "labdag.basler.camera": ["BaslerCamera: No Basler camera found."],
+        "labdag.basler.camera": [
+            "BaslerCamera: No Basler camera found. For GigE, try entering the camera's ip_address."
+        ],
         "labdag.speakers": ["Speakers: No available audio output for ''."],
     }
     assert failures == hardware_errors.get(cls.KIND, [])
