@@ -250,6 +250,8 @@ while True:
     graph.flush()
 ```
 
+`Save Table`, `Save Image`, and the MNE `Save` write their files on worker threads, so a file lands on disk after `flush()` returns. `pause()` returns once every save node finishes its files. Call it before a script reads them.
+
 ## Node reference
 
 ### Ports and types

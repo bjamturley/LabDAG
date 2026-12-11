@@ -18,13 +18,14 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from PyQt6.QtCore import QIODevice, QSaveFile
-from PyQt6.QtGui import QImageWriter
+from PyQt6.QtGui import QImage, QImageWriter
 from PyQt6.QtWidgets import QApplication, QStyle, QSystemTrayIcon
 
 import labdag as ld
 from labdag.files import replacement
 from labdag.media.images import ImageType
 from labdag.media.video import ImageBuffer, ImageBufferType, Mp4Recording
+from labdag.node import SaveQueue
 from labdag.signals import SAMPLE_RATE, Signal, SignalType
 from labdag.table_export import TableExport
 from labdag.tables import TableType
@@ -256,15 +257,13 @@ class SaveTable(ld.Node):
     KIND = "labdag.save_table"
     table = ld.In(TableType)
     path = ld.In(ld.Path)
-    format = ld.In(ld.Text, "CSV", choices=("CSV", "SQLite", "XLSX"))
+    format = ld.In(ld.Text, "CSV", choices=("CSV", "SQLite", "XLSX"), is_required=True)
     overwrite = ld.In(ld.Bool, default=False)
 
     def __init__(self, graph: ld.Graph):
         super().__init__(graph)
-        self.saves = deque()
+        self.saves = SaveQueue(self)
         self.export = TableExport()
-        # One thread at a time uses the export.
-        self.lock = threading.Lock()
 
     def update(self, ports: set[str]):
         replace = self.overwrite and "overwrite" in ports
@@ -272,43 +271,16 @@ class SaveTable(ld.Node):
             return
         if not self.path:
             raise ValueError("Missing file path.")
-        save = self.table, self.path, self.format, self.overwrite
-        last = self.saves[-1] if len(self.saves) > 1 else None
+        overwrite = bool(self.overwrite)
         # A later snapshot of a batch holds the rows of an earlier one, and takes its place.
-        if last and last[1:] == save[1:] and last[0].log_position == self.table.log_position:
-            self.saves[-1] = save
-        else:
-            self.saves.append(save)
-            if len(self.saves) == 1:
-                self.write()
-
-    def write(self):
-        self.background(partial(self.save, self.saves), lambda _: self.wrote(), on_error=self.wrote)
-
-    def save(self, saves: deque):
-        """Runs the oldest of the saves on the worker thread."""
-        with self.lock:
-            if saves:
-                table, path, file_format, overwrite = saves[0]
-                self.export.save(table, path, file_format, overwrite=overwrite)
-
-    def wrote(self):
-        """Starts the next save once the oldest one succeeds or fails."""
-        self.saves.popleft()
-        if self.saves:
-            self.write()
+        batch = self.path, self.format, overwrite, self.table.log_position
+        self.saves.add(batch, partial(self.export.save, self.table, self.path, self.format, overwrite=overwrite))
 
     def stop(self):
-        with self.lock:
-            try:
-                for save in self.saves:
-                    table, path, file_format, overwrite = save
-                    self.export.save(table, path, file_format, overwrite=overwrite)
-            finally:
-                # A save that starts late on the worker thread finds no work.
-                self.saves.clear()
-                self.saves = deque()
-                self.export.close()
+        try:
+            self.saves.finish()
+        finally:
+            self.export.close()
 
 
 class SaveAudio(ld.Node):
@@ -397,22 +369,38 @@ class SaveAudio(ld.Node):
 
 
 class SaveImage(ld.Node):
-    """Saves each incoming image to the chosen path, replacing the previous image."""
+    """Saves each incoming image to the chosen path, replacing the previous image.
+
+    A worker thread writes the images. A pause waits until each file holds the latest image
+    that its path received.
+    """
 
     KIND = "labdag.save_image"
     image = ld.In(ImageType)
     path = ld.In(ld.Path)
     format = ld.In(ld.Text, "PNG", choices=("PNG", "JPEG", "BMP"), is_required=True)
 
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.saves = SaveQueue(self)
+
     def update(self, ports: set[str]):
         if "image" not in ports or self.image is None:
             return
         if not self.path:
             raise ValueError("Missing file path.")
-        with replacement(self.path) as file:
-            writer = QImageWriter(file, self.format.encode("ascii"))
-            if not writer.write(self.image):
+        # The worker thread takes its own copy of the image. The copy shares the pixels.
+        self.saves.add(self.path, partial(self.write, QImage(self.image), self.path, self.format))
+
+    @staticmethod
+    def write(image: QImage, path: str, file_format: str):
+        with replacement(path) as file:
+            writer = QImageWriter(file, file_format.encode("ascii"))
+            if not writer.write(image):
                 raise OSError(writer.errorString())
+
+    def stop(self):
+        self.saves.finish()
 
 
 class SaveVideo(ld.Node):

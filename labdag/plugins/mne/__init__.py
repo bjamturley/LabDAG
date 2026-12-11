@@ -17,6 +17,7 @@ from matplotlib.figure import Figure
 import labdag as ld
 import mne
 from labdag.media.images import ImagePreview, ImageType, ImageView
+from labdag.node import SaveQueue
 from labdag.plugins.mne._plots import Plot, picture
 from labdag.plugins.mne._steps import Step
 from labdag.tables import Name, Table, TablePreview, TableType
@@ -498,16 +499,27 @@ class Measure(ld.Node):
 
 
 class Save(ld.Node):
-    """Writes a recording, epochs, or a response to a FIF file each time save fires."""
+    """Writes a recording, epochs, or a response to a FIF file each time save fires.
+
+    A worker thread writes the file. A pause waits until each file holds the data of its
+    latest save.
+    """
 
     KIND = "labdag.mne.save"
     data = ld.In(SIGNAL)
     path = ld.In(ld.Path)
     save = ld.In(ld.Trigger)
 
+    def __init__(self, graph: ld.Graph) -> None:
+        super().__init__(graph)
+        self.saves = SaveQueue(self)
+
     def update(self, ports: set[str]):
         if "save" not in ports or self.data is None:
             return
         if not self.path:
             raise ValueError("Missing file path.")
-        self.data.save(self.path, overwrite=True)
+        self.saves.add(self.path, partial(self.data.save, self.path, overwrite=True))
+
+    def stop(self):
+        self.saves.finish()

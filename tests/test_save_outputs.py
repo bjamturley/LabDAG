@@ -6,6 +6,7 @@ import pickle
 import smtplib
 import ssl
 import sys
+import threading
 import time
 from queue import Queue
 from unittest.mock import MagicMock, Mock
@@ -25,6 +26,16 @@ from labdag.plugins.default.outputs import Email, SaveAudio, SaveImage, SaveRaw,
 from labdag.plugins.default.system import Day, Hour, Moment
 from labdag.signals import Signal
 from labdag.ui.chart import FigureView
+
+
+def settle(graph: Graph):
+    """Runs the graph until the worker threads handed over their results."""
+    deadline = time.monotonic() + 30
+    graph.flush()
+    while any(node.background_jobs for node in graph.nodes):
+        assert time.monotonic() < deadline, "Timed out waiting for a worker thread"
+        time.sleep(0.002)
+        graph.flush()
 
 
 @pytest.mark.parametrize("port", [587, 465])
@@ -255,17 +266,56 @@ def test_save_image_writes_the_latest_frame_in_the_chosen_format(
         image.fill(QColor(color))
         save.image = image
         graph.flush()
+    graph.pause()
     assert not errors
     assert path.read_bytes().startswith(signature)
     restored = QImage(str(path))
     assert restored.size() == image.size()
     assert restored.pixelColor(0, 0).blue() > 245
     previous = path.read_bytes()
+    graph.play()
     save.image = Image()
     graph.flush()
+    graph.pause()
     assert errors
     assert path.read_bytes() == previous
+
+
+def test_save_image_writes_on_its_worker_and_a_pause_writes_the_rest(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+):
+    errors = []
+    graph = Graph(failed=errors.append)
+    save = graph.add(SaveImage)
+    started, release = threading.Event(), threading.Event()
+    writes = []
+    write = SaveImage.write
+
+    def hold(image: QImage, path: str, file_format: str) -> None:
+        writes.append((image.pixelColor(0, 0).name(), pathlib.Path(path).name, threading.current_thread().name))
+        started.set()
+        release.wait(5)
+        write(image, path, file_format)
+
+    monkeypatch.setattr(SaveImage, "write", staticmethod(hold))
+    graph.play()
+    for color, name in (("red", "a.png"), ("lime", "a.png"), ("blue", "a.png"), ("white", "b.png")):
+        image = Image(4, 2, QImage.Format.Format_RGB32)
+        image.fill(QColor(color))
+        save.path, save.image = str(tmp_path / name), image
+        graph.flush()
+        assert started.wait(5)
+    # The first write holds the worker thread. Blue takes the place of lime, which waits for a.png.
+    worker = writes[0][2]
+    assert worker != threading.current_thread().name
+    assert writes == [("#ff0000", "a.png", worker)]
+    release.set()
     graph.pause()
+    main = threading.current_thread().name
+    assert writes[1:] == [("#0000ff", "a.png", main), ("#ffffff", "b.png", main)]
+    assert QImage(str(tmp_path / "a.png")).pixelColor(0, 0).name() == "#0000ff"
+    assert QImage(str(tmp_path / "b.png")).pixelColor(0, 0).name() == "#ffffff"
+    assert not errors
 
 
 @pytest.fixture
@@ -419,7 +469,7 @@ def test_plot_exports_aligned_x_axes_before_any_preview_opens(
     save.path = str(path)
     graph.connect(plot, "image", save, "image")
     graph.play()
-    graph.flush()
+    settle(graph)
 
     image = plot.sent["image"]
     assert isinstance(image, Image)
@@ -440,11 +490,11 @@ def test_plot_exports_aligned_x_axes_before_any_preview_opens(
     assert preview_image(preview) == image
     preview.resize(500, 280)
     enlarged = preview_image(preview)
-    graph.flush()
+    settle(graph)
     assert save.image == enlarged == QImage(str(path))
 
     graph.move(plot, "axes", 1, 0)
-    graph.flush()
+    settle(graph)
     assert marks["ID"].y() < marks["s"].y()
     assert image != save.image == QImage(str(path))
     graph.pop(plot, "axes", 1)

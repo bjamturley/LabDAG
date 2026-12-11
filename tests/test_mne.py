@@ -619,7 +619,7 @@ def test_save_writes_on_the_trigger_and_inputs_open_the_file(graph: Graph, files
     settle(graph)
     assert not path.exists()
     save.save = True
-    graph.flush()
+    settle(graph)
     graph.set_file(average, "epochs", str(path))
     graph.flush()
     evoked = average.sent["out"]

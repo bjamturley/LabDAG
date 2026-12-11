@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import TypeVar
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import numpy as np
 import pytest
@@ -17,7 +18,7 @@ from labdag.graph import Graph
 from labdag.loader import load
 from labdag.media.images import pixels
 from labdag.node import Node
-from labdag.plugins.basler import BaslerCamera
+from labdag.plugins.basler import BaslerCamera, convert_frame
 from labdag.plugins.basler._settings import CameraNumber, DeviceInput, Features, FrameRate, Limits
 from labdag.ui.scene import Scene
 from labdag.ui.widgets import editor
@@ -533,6 +534,51 @@ def test_capture_retries_after_camera_becomes_available(monkeypatch: pytest.Monk
         graph.pause()
 
 
+def test_conversion_error_fails_only_its_frame(monkeypatch: pytest.MonkeyPatch):
+    errors = []
+    graph = Graph(failed=errors.append)
+    node = graph.add(BaslerCamera)
+    monkeypatch.setitem(sys.modules, "pypylon", SimpleNamespace(pylon=SimpleNamespace(TimeoutHandling_Return=0)))
+    camera = Mock()
+    camera.IsCameraDeviceRemoved.return_value = False
+    camera.IsGrabbing.return_value = True
+    frames = []
+    for block in range(3):
+        result = MagicMock()
+        result.GrabSucceeded.return_value = True
+        result.GetBlockID.return_value = block
+        result.Array = np.full((2, 2), block, dtype=np.uint8)
+        frames.append(result)
+    camera.RetrieveResult.side_effect = lambda *_args: frames.pop(0) if frames else None
+    converted = SimpleNamespace(Array=np.zeros((2, 2), dtype=np.uint8))
+    converter = Mock()
+    converter.Convert.side_effect = [converted, RuntimeError("Unsupported pixel format"), converted]
+
+    def open_camera(_chunks: frozenset) -> None:
+        node.camera = camera
+        node.thread = threading.Thread(target=node.grab, args=(camera, converter))
+        node.thread.start()
+
+    monkeypatch.setattr(node, "open_camera", open_camera)
+    blocks = []
+
+    def changed(owner: Node, port: str) -> None:
+        if owner is node and port == "frame_ready":
+            blocks.append(node.sent["metadata.0.out"])
+
+    graph.changed = changed
+    graph.play()
+    try:
+        wait_for(graph, lambda: len(blocks) == 2)
+        assert blocks == [0, 2]
+        assert errors == ["BaslerCamera: Unsupported pixel format"]
+        assert not graph.failures()
+        assert node.camera is camera
+        assert node.connected
+    finally:
+        graph.pause()
+
+
 def test_chunk_values_come_from_the_grab_result(monkeypatch: pytest.MonkeyPatch):
     graph = Graph()
     node = graph.add(BaslerCamera, {"metadata": [0, 1, 2, 3]})
@@ -553,7 +599,7 @@ def test_chunk_values_come_from_the_grab_result(monkeypatch: pytest.MonkeyPatch)
     result.GrabSucceeded.return_value = True
     result.GetChunkNode.side_effect = lambda key: SimpleNamespace(Value=chunks[key])
     result.Array = np.zeros((2, 2), dtype=np.uint8)
-    graph.queue(lambda: node.publish(result, Mock(Convert=lambda r: r)), node)
+    graph.queue(lambda: node.publish(result, convert_frame(result, Mock(Convert=lambda r: r))), node)
     graph.flush()
     assert [node.sent[f"metadata.{i}.out"] for i in range(4)] == list(chunks.values())
     assert node.sent["frame_ready"]
@@ -575,6 +621,6 @@ def test_legacy_gige_frame_counter_gain_and_timestamp(monkeypatch: pytest.Monkey
     chunks = {"ChunkFramecounter": 42, "ChunkGainAll": 150, "ChunkTimestamp": 12345}
     result.GetChunkNode.side_effect = lambda key: SimpleNamespace(Value=chunks[key])
     result.Array = np.zeros((2, 2), dtype=np.uint8)
-    graph.queue(lambda: node.publish(result, Mock(Convert=lambda r: r)), node)
+    graph.queue(lambda: node.publish(result, convert_frame(result, Mock(Convert=lambda r: r))), node)
     graph.flush()
     assert [node.sent[f"metadata.{i}.out"] for i in range(3)] == [42, 150, 12345]

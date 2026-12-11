@@ -16,6 +16,7 @@ from labdag.media.images import Image, ImagePreview, ImageType, ImageView
 from labdag.plugins.basler._settings import CameraChoice, CameraNumber, DeviceInput, Features, FrameRate, Limits
 
 if TYPE_CHECKING:
+    import numpy as np
     from pypylon import pylon
 
 # Frame fields that require the camera to append a data chunk.
@@ -76,6 +77,16 @@ def discover(factory: pylon.TlFactory, serial: str = "") -> dict[str, pylon.Devi
 
 def device_labels(devices: dict[str, pylon.DeviceInfo]) -> dict[str, str]:
     return AUTO | {serial: f"{serial} · {device.GetModelName()}" for serial, device in sorted(devices.items())}
+
+
+def convert_frame(result: pylon.GrabResult, converter: pylon.ImageFormatConverter) -> tuple[np.ndarray, Image]:
+    """Copies the raw pixels of a grabbed frame and converts them to an 8-bit image.
+
+    Raises the failure of the grab or of the conversion.
+    """
+    if not result.GrabSucceeded():
+        raise RuntimeError(result.GetErrorDescription())
+    return result.Array, Image.from_array(converter.Convert(result).Array)
 
 
 class BaslerCamera(ImagePreview, ld.Node[ImageView]):
@@ -423,7 +434,10 @@ class BaslerCamera(ImagePreview, ld.Node[ImageView]):
                 self.set_limits("frame_rate", self.rate.limits())
 
     def grab(self, camera: pylon.InstantCamera, converter: pylon.ImageFormatConverter):
-        """Queues each SDK buffer for one graph turn. The SDK bounds the number of buffers."""
+        """Converts each frame and queues its SDK buffer for one graph turn.
+
+        The SDK bounds the number of buffers.
+        """
         from pypylon import pylon
 
         def current() -> bool:
@@ -433,7 +447,11 @@ class BaslerCamera(ImagePreview, ld.Node[ImageView]):
             while current():
                 result = camera.RetrieveResult(50, pylon.TimeoutHandling_Return)
                 if result:
-                    self.post(self.publish, result, converter, active=current)
+                    try:
+                        pixels = convert_frame(result, converter)
+                    except Exception as error:  # noqa: BLE001 - The frame fails on the graph thread, and grabbing goes on.
+                        pixels = error
+                    self.post(self.publish, result, pixels, active=current)
                 elif camera.IsCameraDeviceRemoved() or not camera.IsGrabbing():
                     self.post(
                         self.disconnect, RuntimeError("Camera disconnected or acquisition stopped."), active=current
@@ -442,10 +460,11 @@ class BaslerCamera(ImagePreview, ld.Node[ImageView]):
         except Exception as error:  # noqa: BLE001 - Report backend failures to the graph thread.
             self.post(self.disconnect, error, active=current)
 
-    def publish(self, result: pylon.GrabResult, converter: pylon.ImageFormatConverter):
+    def publish(self, result: pylon.GrabResult, pixels: tuple[np.ndarray, Image] | Exception):
+        """Sends the outputs of one frame, or raises the failure of its grab or conversion."""
         with result:
-            if not result.GrabSucceeded():
-                raise RuntimeError(result.GetErrorDescription())
+            if isinstance(pixels, Exception):
+                raise pixels
             values = []
             for entry in self.metadata:
                 field = entry.field
@@ -461,10 +480,7 @@ class BaslerCamera(ImagePreview, ld.Node[ImageView]):
                     chunk = CHUNKS[field]
                     value = result.GetChunkNode("Chunk" + self.chunk_names.get(chunk, chunk)).Value
                 values.append((entry, value))
-            raw = result.Array
-            image = Image.from_array(converter.Convert(result).Array)
-        self.raw = raw
-        self.out = image
+        self.raw, self.out = pixels
         for entry, value in values:
             entry.out = value
         self.frame_ready = True

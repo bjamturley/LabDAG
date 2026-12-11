@@ -56,7 +56,7 @@ Place these nodes between `Recording` and `Epoch`.
 | `Spectrum` | `data`, `low`, `high` | `frequencies` and the `power` of each channel in microvolts squared per hertz. |
 | `Samples` | `data`, `channel` | `time` and `samples` as arrays, for one channel or for all. |
 | `Measure` | `evoked`, `channel`, `begin`, `end` | `mean`, `peak`, and `latency` of one channel, or of the mean of all channels. |
-| `Save` | `data`, `path`, `save` | Nothing. Writes a FIF file each time `save` fires. |
+| `Save` | `data`, `path`, `save` | Nothing. Writes a FIF file on a worker thread each time `save` fires. A pause waits for the write. |
 
 An unwired `Epochs` or `Evoked` input opens a FIF file that `Save` wrote.
 

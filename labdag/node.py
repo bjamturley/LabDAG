@@ -5,8 +5,8 @@ from __future__ import annotations
 import copy
 import re
 import threading
-from collections import Counter
-from collections.abc import Callable, Generator, Iterable
+from collections import Counter, deque
+from collections.abc import Callable, Generator, Hashable, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from typing import TYPE_CHECKING, ClassVar, Generic, Self, TypeVar, cast
@@ -241,6 +241,66 @@ class Node(Generic[FigureT]):
             self.post(partial(settle, failed=failed), result, active=lambda: self.run_token is run)
 
         self.background_jobs[token] = self.background_executor.submit(job)
+
+
+class SaveQueue:
+    """Runs the saves of a node on its worker thread, one at a time, in the order they arrive.
+
+    A new save takes the place of the last waiting save when both have the same target. Call
+    finish() in the node's stop(), so that a pause waits until every save is on disk.
+    """
+
+    def __init__(self, node: Node) -> None:
+        self.node = node
+        # The target and the work of each save. The worker thread runs the first one.
+        self.saves: deque[tuple[Hashable, Callable[[], object]]] = deque()
+        # Whether a job of the worker thread holds the first save.
+        self.is_running = False
+        # The thread that runs a save holds this lock.
+        self.lock = threading.Lock()
+
+    def add(self, target: Hashable, save: Callable[[], object]) -> None:
+        """Queue a save. Call this method on the graph thread."""
+        if len(self.saves) > 1 and self.saves[-1][0] == target:
+            self.saves[-1] = target, save
+        else:
+            self.saves.append((target, save))
+            self.start()
+
+    def start(self) -> None:
+        """Hand the first save to the worker thread unless a job already holds it."""
+        if self.saves and not self.is_running:
+            self.is_running = True
+            self.node.background(partial(self.run, self.saves), lambda _: self.wrote(), on_error=self.drop)
+
+    def run(self, saves: deque[tuple[Hashable, Callable[[], object]]]) -> None:
+        """Run the first save on the worker thread. A failed save stays first until drop() runs."""
+        with self.lock:
+            if saves:
+                saves[0][1]()
+                saves.popleft()
+
+    def wrote(self) -> None:
+        """Start the next save once the worker thread ends one."""
+        self.is_running = False
+        self.start()
+
+    def drop(self) -> None:
+        """Discard the save that failed on the worker thread, then start the next one."""
+        self.saves.popleft()
+        self.wrote()
+
+    def finish(self) -> None:
+        """Wait for the save on the worker thread, then run the waiting saves on this thread."""
+        with self.lock:
+            try:
+                for _, save in self.saves:
+                    save()
+            finally:
+                # A job that starts late on the worker thread finds no work.
+                self.saves.clear()
+                self.saves = deque()
+                self.is_running = False
 
 
 class ObjectNode(Node[FigureT]):
