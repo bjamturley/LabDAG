@@ -7,7 +7,10 @@ import time
 
 import labdag as ld
 
+# Seconds in one of each time unit that a node offers.
 SECONDS = {"milliseconds": 0.001, "seconds": 1, "minutes": 60}
+# The shortest interval between the fires of a schedule, in seconds.
+SHORTEST_INTERVAL = SECONDS["milliseconds"]
 # The longest stretch of missed fires that a schedule makes up, in seconds.
 CATCH_UP = 1
 
@@ -50,8 +53,8 @@ class Ticker(ld.Node):
     def tick(self):
         """Fires on schedule until stopped. A trigger or a changed input restarts the schedule.
 
-        Fires at most once a millisecond and catches up on at most CATCH_UP seconds of missed
-        fires. Waits for a change while every is empty.
+        Fires at most once per SHORTEST_INTERVAL and catches up on at most CATCH_UP seconds of
+        missed fires. Waits for a change while every is empty.
         """
         due = time.monotonic()
         paced = self.paced
@@ -60,7 +63,7 @@ class Ticker(ld.Node):
             if every is None:
                 wait = None
             else:
-                step = max(every * SECONDS[self.unit], SECONDS["milliseconds"])
+                step = max(every * SECONDS[self.unit], SHORTEST_INTERVAL)
                 due = max(due + step, time.monotonic() - CATCH_UP)
                 wait = due - time.monotonic()
             if self.changed.wait(wait):

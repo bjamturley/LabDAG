@@ -16,7 +16,7 @@ from labdag.graph import Graph
 from labdag.node import Missing
 
 
-def playing(**hooks: Callable) -> Graph:
+def play_graph(**hooks: Callable) -> Graph:
     graph = Graph(**hooks)
     graph.play()
     return graph
@@ -58,7 +58,7 @@ class Counter(ld.Node):
 
 
 def test_value_flows_downstream():
-    graph = playing()
+    graph = play_graph()
     source, above = graph.add(Source), graph.add(Above)
     graph.connect(source, "out", above, "value")
     source.out = 5.0
@@ -68,7 +68,7 @@ def test_value_flows_downstream():
 
 
 def test_new_link_delivers_latest_state():
-    graph = playing()
+    graph = play_graph()
     source, above = graph.add(Source), graph.add(Above)
     source.out = 5.0
     graph.flush()
@@ -78,7 +78,7 @@ def test_new_link_delivers_latest_state():
 
 
 def test_link_replay_respects_queued_edits_and_newer_emissions():
-    graph = playing()
+    graph = play_graph()
     source, sink = graph.add(Source), graph.add(Above)
     source.out = 5.0
     graph.flush()
@@ -94,7 +94,7 @@ def test_link_replay_respects_queued_edits_and_newer_emissions():
 
 def test_node_updates_after_every_node_upstream():
     """A value that jumps across a range never looks in range to a node downstream."""
-    graph = playing()
+    graph = play_graph()
     source, low, high, relay, both, counter = (
         graph.add(Source),
         graph.add(Above),
@@ -122,7 +122,7 @@ def test_node_updates_after_every_node_upstream():
 
 
 def test_trigger_fires_on_rising_edge():
-    graph = playing()
+    graph = play_graph()
     counter = graph.add(Counter)
     for value in (True, True, False, True):
         graph.send(counter, "trigger", value)
@@ -164,7 +164,7 @@ def test_empty_required_input_drops_the_pulses_that_arrive():
         def update(self, ports: set[str]) -> None:
             self.calls.append(ports)
 
-    graph = playing()
+    graph = play_graph()
     gate = graph.add(Gate)
     gate.fire("trigger")
     graph.flush()
@@ -184,7 +184,7 @@ def test_queued_fire_ignores_removed_then_recreated_stack_input():
         def update(self, ports: set[str]) -> None:
             updates.append(ports)
 
-    graph = playing()
+    graph = play_graph()
     node = graph.add(Rows)
     node.fire(node.rows[0].port("trigger"))
     graph.pop(node, "rows", 0)
@@ -206,7 +206,7 @@ def test_generator_receives_pulse_after_its_previous_update_yields():
                 self.fire("trigger")
                 yield
 
-    graph = playing()
+    graph = play_graph()
     receiver = graph.add(Receiver)
     graph.flush()
     assert levels == [True]
@@ -227,7 +227,7 @@ def test_trigger_edges_follow_registered_bool_cast():
         fixed = ld.Out(kind)
         dynamic = ld.Out(ld.Any)
 
-    graph = playing()
+    graph = play_graph()
     source = graph.add(Readings)
     for port in ("fixed", "dynamic"):
         counter = graph.add(Counter)
@@ -247,7 +247,7 @@ def test_union_output_exposes_its_current_member_during_delivery_and_replay():
     class Sink(ld.Node):
         value = ld.In(members)
 
-    graph = playing()
+    graph = play_graph()
     source, target = graph.add(Source), graph.add(Sink)
     source.out = "007"
     graph.flush()
@@ -322,7 +322,7 @@ def test_failed_start_restores_link_replaced_during_attachment():
         def start(self) -> None:
             raise LookupError("cannot start")
 
-    graph = playing()
+    graph = play_graph()
     source, target = graph.add(Source), graph.add(Above)
     graph.connect(source, "out", target, "value")
     node = graph.create(Broken)
@@ -378,7 +378,7 @@ class Either(ld.Node):
 
 
 def test_input_of_two_types_accepts_either():
-    graph = playing()
+    graph = play_graph()
     source, both, either = graph.add(Source), graph.add(Both), graph.add(Either)
     graph.connect(source, "out", either, "value")
     with pytest.raises(ValueError, match="Bool -> Number or Text input mismatch"):
@@ -417,18 +417,18 @@ def test_port_cannot_take_a_name_that_a_node_uses():
 
 
 def test_connect_rejects_type_mismatch_and_loop():
-    graph = playing()
-    source, a, b = graph.add(Source), graph.add(Both), graph.add(Both)
+    graph = play_graph()
+    source, first, second = graph.add(Source), graph.add(Both), graph.add(Both)
     with pytest.raises(ValueError, match="Number -> Bool input mismatch"):
-        graph.connect(source, "out", a, "a")
-    graph.connect(a, "out", b, "a")
+        graph.connect(source, "out", first, "a")
+    graph.connect(first, "out", second, "a")
     with pytest.raises(ValueError, match="The link closes a loop"):
-        graph.connect(b, "out", a, "a")
-    assert graph.links == [(a, "out", b, "a")]
+        graph.connect(second, "out", first, "a")
+    assert graph.links == [(first, "out", second, "a")]
 
 
 def test_rejected_replacement_preserves_port_queries_and_delivery():
-    graph = playing()
+    graph = play_graph()
     source, wrong, target = graph.add(Source), graph.add(Both), graph.add(Above)
     graph.connect(source, "out", target, "value")
     with pytest.raises(ValueError, match="Bool -> Number input mismatch"):
@@ -442,7 +442,7 @@ def test_rejected_replacement_preserves_port_queries_and_delivery():
 
 
 def test_remove_unlinks_node():
-    graph = playing()
+    graph = play_graph()
     source, above = graph.add(Source), graph.add(Above)
     graph.connect(source, "out", above, "value")
     graph.remove(source)
@@ -493,7 +493,7 @@ def test_remove_nodes_cancels_replays_and_restores_surviving_file_inputs():
     class File(ld.Node):
         value = ld.In(binary)
 
-    graph = playing()
+    graph = play_graph()
     source, removed, kept = graph.add(Feed), graph.add(File), graph.add(File)
     graph.set_file(removed, "value", "first")
     graph.set_file(kept, "value", "second")
@@ -520,7 +520,7 @@ def test_adopting_a_replacement_wire_restores_the_file_only_after_disconnection(
     class File(ld.Node):
         value = ld.In(kind)
 
-    graph = playing(failed=pytest.fail)
+    graph = play_graph(failed=pytest.fail)
     first, second, sink = graph.add(Feed), graph.add(Feed), graph.add(File)
     graph.set_file(sink, "value", "local")
     graph.connect(first, "out", sink, "value")
@@ -536,7 +536,7 @@ def test_adopting_a_replacement_wire_restores_the_file_only_after_disconnection(
 
 def test_other_thread_emits_through_wake():
     woke = threading.Event()
-    graph = playing(wake=woke.set)
+    graph = play_graph(wake=woke.set)
     source, above = graph.add(Source), graph.add(Above)
     graph.connect(source, "out", above, "value")
     graph.flush()
@@ -565,7 +565,7 @@ class Pass(ld.Node):
 
 
 def test_readmit_takes_a_removed_node_back_with_links_that_deliver():
-    graph = playing()
+    graph = play_graph()
     source, passes, both = graph.add(Source), graph.add(Pass), graph.add(Both)
     graph.connect(source, "out", passes, "value")
     source.out = 5.0
@@ -587,7 +587,7 @@ def test_readmit_takes_a_removed_node_back_with_links_that_deliver():
 
 
 def test_output_like_input_sends_the_type_that_input_receives():
-    graph = playing()
+    graph = play_graph()
     source, passes, both = graph.add(Source), graph.add(Pass), graph.add(Both)
     assert graph.resolve(passes, "out") == ld.Any
     graph.connect(passes, "out", both, "a")
@@ -608,7 +608,7 @@ def test_any_output_checks_live_and_replayed_values_and_recovers_on_a_bool():
         value = ld.In(ld.Array)
 
     errors = []
-    graph = playing(failed=errors.append)
+    graph = play_graph(failed=errors.append)
     source, counter, arrays, both = graph.add(Dynamic), graph.add(Counter), graph.add(Arrays), graph.add(Both)
     graph.connect(source, "out", counter, "trigger")
     graph.connect(source, "out", arrays, "value")
@@ -639,7 +639,7 @@ def test_dynamic_values_only_reach_compatible_inputs(value: object, name: str):
         out = ld.Out(ld.Any)
 
     errors = []
-    graph = playing(failed=errors.append)
+    graph = play_graph(failed=errors.append)
     source, counter, both, passes = graph.add(Dynamic), graph.add(Counter), graph.add(Both), graph.add(Pass)
     graph.connect(source, "out", counter, "trigger")
     graph.connect(source, "out", passes, "value")
@@ -665,7 +665,7 @@ def test_dynamic_values_only_reach_compatible_inputs(value: object, name: str):
 
 
 def test_input_without_a_value_of_its_own_holds_what_its_link_delivers():
-    graph = playing()
+    graph = play_graph()
     source, other, passes = graph.add(Source), graph.add(Source), graph.add(Pass)
     source.out = 5.0
     graph.flush()
@@ -704,7 +704,7 @@ def test_trigger_wire_starts_low_on_connect_and_load():
             updates.append(self.enabled)
 
     updates = []
-    graph = playing()
+    graph = play_graph()
     pulse, target = graph.add(Pulse), graph.add(Enabled)
     graph.flush()
     graph.connect(pulse, "out", target, "enabled")
@@ -716,7 +716,7 @@ def test_trigger_wire_starts_low_on_connect_and_load():
 
     saved = graph.dump()
     saved["nodes"][1]["values"]["enabled"] = True
-    reopened = playing()
+    reopened = play_graph()
     _, target = reopened.load(saved, [Pulse, Enabled])
     assert isinstance(target, Enabled)
     assert target.initial is False
@@ -730,7 +730,7 @@ def test_trigger_wire_starts_low_on_connect_and_load():
 
 
 def test_each_value_from_trigger_output_fires():
-    graph = playing()
+    graph = play_graph()
     pulse, counter = graph.add(Pulse), graph.add(Counter)
     graph.connect(pulse, "out", counter, "trigger")
     for _ in range(3):
@@ -740,7 +740,7 @@ def test_each_value_from_trigger_output_fires():
 
 
 def test_bool_input_is_true_for_one_update_at_each_value_of_a_trigger_output():
-    graph = playing()
+    graph = play_graph()
     pulse, both, counter = graph.add(Pulse), graph.add(Both), graph.add(Counter)
     graph.connect(pulse, "out", both, "b")
     graph.connect(both, "out", counter, "trigger")
@@ -767,7 +767,7 @@ def test_bool_inputs_from_one_pulse_fall_together():
         def update(self, _ports: set[str]) -> None:
             self.out = self.a != self.b
 
-    graph = playing()
+    graph = play_graph()
     pulse, different, counter = graph.add(Pulse), graph.add(Different), graph.add(Counter)
     for port in ("a", "b"):
         graph.connect(pulse, "out", different, port)
@@ -787,7 +787,7 @@ def test_converging_pulses_each_get_a_downstream_turn():
             if "trigger" in ports:
                 self.out = True
 
-    graph = playing()
+    graph = play_graph()
     source, receiver, counter = graph.add(Pulse), graph.add(Relay), graph.add(Counter)
     for _ in range(3):
         branch = graph.add(Relay)
@@ -800,7 +800,7 @@ def test_converging_pulses_each_get_a_downstream_turn():
 
 
 def test_trigger_input_takes_many_links_and_each_fires_on_its_own_turn():
-    graph = playing()
+    graph = play_graph()
     pulse, low, high, counter = graph.add(Pulse), graph.add(Above), graph.add(Above), graph.add(Counter)
     for source in (pulse, low, high):
         graph.connect(source, "out", counter, "trigger")
@@ -836,19 +836,19 @@ def test_yielding_node_consumes_each_converging_pulse():
             super().update(ports)
             yield
 
-    graph = playing(failed=pytest.fail)
+    graph = play_graph(failed=pytest.fail)
     burst, receiver = graph.add(Burst), graph.add(Receiver)
     for port in burst.outputs:
         graph.connect(burst, port, receiver, "trigger")
     graph.flush(seconds=1)
     assert receiver.count == 4
-    assert not graph.triggers
+    assert not graph.queued_pulses
     assert not graph.active_generators
 
 
 def test_link_carries_only_the_values_that_its_output_sends():
     carried = []
-    graph = playing(carried=carried.append)
+    graph = play_graph(carried=carried.append)
     source, above, counter = graph.add(Source), graph.add(Above), graph.add(Counter)
     graph.send(above, "limit", 9.0)
     source.out = 5.0
@@ -891,7 +891,7 @@ class Sample(ld.Node):
 
 
 def test_node_that_assigns_its_input_sends_within_the_same_flush_step():
-    graph = playing()
+    graph = play_graph()
     pulse, stamp, sample = graph.add(Pulse), graph.add(Stamp), graph.add(Sample)
     graph.connect(pulse, "out", stamp, "trigger")
     graph.connect(pulse, "out", sample, "trigger")
@@ -917,7 +917,7 @@ class Table(ld.Node):
 
 
 def test_stack_grows_and_shrinks():
-    graph = playing()
+    graph = play_graph()
     table, above = graph.add(Table), graph.add(Above)
     graph.push(table, "rows")
     graph.flush()
@@ -972,7 +972,7 @@ def test_invalid_data_from_a_custom_encoder_fails_to_save():
 
 
 def test_dump_and_load_restore_the_graph():
-    graph = playing()
+    graph = play_graph()
     _, above, table, day = graph.add(Source), graph.add(Above), graph.add(Table), graph.add(Day)
     graph.push(table, "rows")
     graph.pop(table, "rows", 0)
@@ -986,7 +986,7 @@ def test_dump_and_load_restore_the_graph():
     saved = json.loads(json.dumps(graph.dump()))
     assert "value" not in saved["nodes"][1]["values"]
 
-    copy = playing()
+    copy = play_graph()
     copy.load(saved, [Source, Above, Table, Day])
     copy.flush()
     _, above, table, day = copy.nodes
@@ -1027,7 +1027,7 @@ def test_paused_graph_takes_values_but_moves_none():
 
 
 def test_restart_drops_queued_pulses_and_keeps_manual_state():
-    graph = playing()
+    graph = play_graph()
     pulse, sample = graph.add(Pulse), graph.add(Sample)
     graph.connect(pulse, "out", sample, "trigger")
     graph.flush()
@@ -1132,11 +1132,11 @@ def test_close_detaches_the_failure_callback_before_nodes_stop():
             raise ValueError("stuck")
 
     errors = []
-    graph = playing(failed=errors.append)
+    graph = play_graph(failed=errors.append)
     graph.add(Stuck)
     graph.close()
     assert not errors
-    headless = playing()
+    headless = play_graph()
     headless.add(Stuck)
     with pytest.raises(ValueError, match="stuck"):
         headless.close()
@@ -1180,7 +1180,7 @@ def test_load_requires_the_current_graph_format(version: dict):
 
 def test_play_updates_nodes_in_order():
     """A stale value from before the pause fires nothing when the graph plays again."""
-    graph = playing()
+    graph = play_graph()
     both, source, above, counter = graph.add(Both), graph.add(Source), graph.add(Above), graph.add(Counter)
     graph.send(both, "b", value=True)
     graph.connect(source, "out", above, "value")
@@ -1199,7 +1199,7 @@ def test_play_updates_nodes_in_order():
 
 
 def test_stack_entry_moves():
-    graph = playing()
+    graph = play_graph()
     table = graph.add(Table)
     graph.push(table, "rows")
     graph.push(table, "rows")
@@ -1215,7 +1215,7 @@ def test_stack_entry_moves():
 
 def test_flush_stops_at_its_time_limit():
     woke = threading.Event()
-    graph = playing(wake=woke.set)
+    graph = play_graph(wake=woke.set)
     source = graph.add(Source)
     graph.flush()
     for value in range(20000):
@@ -1237,7 +1237,7 @@ class Broken(ld.Node):
 
 def test_repeated_failure_logs_once(caplog: pytest.LogCaptureFixture):
     errors = []
-    graph = playing(failed=errors.append)
+    graph = play_graph(failed=errors.append)
     broken = graph.add(Broken)
     for value in range(5):
         graph.send(broken, "value", float(value))
@@ -1257,7 +1257,7 @@ def test_failing_queued_work_reports_its_node_and_the_graph_carries_on():
             self.out = value
 
     errors = []
-    graph = playing(failed=errors.append)
+    graph = play_graph(failed=errors.append)
     device = graph.add(Device)
     graph.flush()
     graph.queue(partial(device.publish, -1.0), device)
@@ -1266,7 +1266,7 @@ def test_failing_queued_work_reports_its_node_and_the_graph_carries_on():
     assert errors == ["Device: device hiccup"]
     assert errors[0].node is device
     assert device.sent["out"] == 2.0
-    assert graph.flushing is None
+    assert graph.flush_thread is None
 
 
 def test_custom_input_that_raises_rejects_the_value():
@@ -1279,7 +1279,7 @@ def test_custom_input_that_raises_rejects_the_value():
         value = Strict(ld.Number)
 
     errors = []
-    graph = playing(failed=errors.append)
+    graph = play_graph(failed=errors.append)
     sink = graph.add(Sink)
     sink.value = 1.0
     graph.flush()
@@ -1300,7 +1300,7 @@ def test_wire_reports_a_refused_value_once_until_the_input_takes_one(caplog: pyt
         value = Positive(ld.Number)
 
     errors = []
-    graph = playing(failed=errors.append)
+    graph = play_graph(failed=errors.append)
     source, sink = graph.add(Source), graph.add(Sink)
     graph.connect(source, "out", sink, "value")
     for value in (-1.0, -2.0, -3.0):
@@ -1352,7 +1352,7 @@ def test_wire_reports_each_change_between_type_and_value_errors():
         value = ld.In(ld.Number, low=0)
 
     errors = []
-    graph = playing(failed=errors.append)
+    graph = play_graph(failed=errors.append)
     stream, sink = graph.add(Stream), graph.add(Sink)
     graph.connect(stream, "out", sink, "value")
     for value in (-1, "a", "b", -1, 3):
@@ -1384,7 +1384,7 @@ def test_each_value_from_one_update_gets_a_downstream_turn_in_order():
                 self.out = self.value * 10 + 1
                 self.out = self.value * 10 + 2
 
-    graph = playing()
+    graph = play_graph()
     twice, pair, log = graph.add(Twice), graph.add(Pair), graph.add(Log)
     graph.connect(twice, "out", pair, "value")
     graph.connect(pair, "out", log, "value")
@@ -1395,35 +1395,35 @@ def test_each_value_from_one_update_gets_a_downstream_turn_in_order():
 
 def test_update_that_yields_continues_after_downstream_and_gives_way_to_new_inputs():
     class Walk(ld.Node):
-        items = ld.In(ld.List)
+        sequence = ld.In(ld.List)
         out = ld.Out(ld.Any)
         closed = 0
 
         def update(self, _ports: set[str]) -> Generator[None]:
             try:
-                for item in self.items or []:
-                    self.out = item
+                for value in self.sequence or []:
+                    self.out = value
                     yield
             except GeneratorExit:
                 self.closed += 1
                 raise
 
-    graph = playing(failed=pytest.fail)
+    graph = play_graph(failed=pytest.fail)
     walk, log = graph.add(Walk), graph.add(Log)
     graph.connect(walk, "out", log, "value")
-    walk.items = [1, 2, 3]
+    walk.sequence = [1, 2, 3]
     graph.flush()
     assert log.seen == [1, 2, 3]
     assert not graph.active_generators
-    walk.items = [4, 5, 6]
+    walk.sequence = [4, 5, 6]
     graph.flush(should_limit_to_pending=True)
     assert log.seen[-1] == 4
     assert walk in graph.active_generators
-    walk.items = [7]
+    walk.sequence = [7]
     graph.flush()
     assert log.seen == [1, 2, 3, 4, 5, 7]
     assert walk.closed == 1
-    walk.items = [8, 9]
+    walk.sequence = [8, 9]
     graph.flush(should_limit_to_pending=True)
     graph.pause()
     assert not graph.active_generators
@@ -1437,7 +1437,7 @@ def test_latest_output_sends_only_its_newest_waiting_value():
     class Camera(ld.Node):
         out = ld.Out(ld.Number, should_keep_latest=True)
 
-    graph = playing()
+    graph = play_graph()
     camera, log = graph.add(Camera), graph.add(Log)
     graph.connect(camera, "out", log, "value")
     graph.flush()
@@ -1448,12 +1448,12 @@ def test_latest_output_sends_only_its_newest_waiting_value():
     assert log.seen == [4.0]
 
 
-def settle(graph: Graph, done: Callable):
+def flush_until(graph: Graph, is_done: Callable):
     deadline = time.monotonic() + 5
-    while not done() and time.monotonic() < deadline:
+    while not is_done() and time.monotonic() < deadline:
         graph.flush()
         time.sleep(0.005)
-    assert done()
+    assert is_done()
 
 
 def test_posted_work_runs_on_the_graph_thread_and_stops_with_its_node():
@@ -1465,7 +1465,7 @@ def test_posted_work_runs_on_the_graph_thread_and_stops_with_its_node():
             self.threads.append(threading.get_ident())
             self.out = value
 
-    graph = playing()
+    graph = play_graph()
     device = graph.add(Device)
     device.threads = []
     worker = threading.Thread(target=device.post, args=(device.publish, 1.0))
@@ -1494,31 +1494,31 @@ def test_background_work_hands_its_result_to_the_graph_thread_and_reports_a_fail
         def update(self, _ports: set[str]) -> None:
             self.background(partial(reciprocal, self.value), self.done)
 
-        def done(self, result: float) -> None:
-            self.out = result
+        def done(self, quotient: float) -> None:
+            self.out = quotient
 
     errors = []
-    graph = playing(failed=errors.append)
+    graph = play_graph(failed=errors.append)
     inverse = graph.add(Inverse)
-    settle(graph, lambda: errors)
+    flush_until(graph, lambda: errors)
     assert errors == ["Inverse: value must be nonzero"]
     assert errors[0].node is inverse
     inverse.value = 4.0
-    settle(graph, lambda: inverse.sent.get("out") == 0.25)
+    flush_until(graph, lambda: inverse.sent.get("out") == 0.25)
     assert not graph.failures()
     graph.pause()
     assert inverse.background_executor is None
 
 
 class Steps(ld.Node):
-    """Sends each item of its list on a turn of its own."""
+    """Sends each value of its sequence on a turn of its own."""
 
-    items = ld.In(ld.List)
+    sequence = ld.In(ld.List)
     out = ld.Out(ld.Any)
 
     def update(self, _ports: set[str]) -> Generator[None]:
-        for item in self.items or []:
-            self.out = item
+        for value in self.sequence or []:
+            self.out = value
             yield
 
 
@@ -1540,43 +1540,43 @@ class Slow(ld.Node):
         self.gate.wait(5)
         return value * 2
 
-    def done(self, result: float):
-        self.out = result
+    def done(self, doubled: float):
+        self.out = doubled
 
 
 def test_update_that_yields_waits_for_background_work_downstream():
-    graph = playing(failed=pytest.fail)
+    graph = play_graph(failed=pytest.fail)
     steps, slow, log = graph.add(Steps), graph.add(Slow), graph.add(Log)
     graph.connect(steps, "out", slow, "value")
     graph.connect(slow, "out", log, "value")
-    steps.items = [1.0, 2.0, 3.0]
+    steps.sequence = [1.0, 2.0, 3.0]
     graph.flush()
     assert slow.value == 1.0
     assert graph.suspended_generators
     slow.gate.set()
-    settle(graph, lambda: len(log.seen) == 3)
+    flush_until(graph, lambda: len(log.seen) == 3)
     assert log.seen == [2.0, 4.0, 6.0]
     assert not graph.active_generators
     assert not graph.suspended_generators
 
 
 def test_held_update_gives_way_to_a_pause_new_inputs_and_a_removed_worker():
-    graph = playing(failed=pytest.fail)
+    graph = play_graph(failed=pytest.fail)
     steps, slow = graph.add(Steps), graph.add(Slow)
     graph.connect(steps, "out", slow, "value")
     try:
-        steps.items = [1.0, 2.0]
+        steps.sequence = [1.0, 2.0]
         graph.flush()
         assert graph.suspended_generators
         graph.pause()
         assert not graph.suspended_generators
         assert not graph.active_generators
         graph.play()
-        steps.items = [3.0, 4.0]
+        steps.sequence = [3.0, 4.0]
         graph.flush()
         assert slow.value == 3.0
         assert graph.suspended_generators
-        steps.items = [5.0, 6.0]
+        steps.sequence = [5.0, 6.0]
         graph.flush()
         assert slow.value == 5.0
         assert graph.suspended_generators
@@ -1611,7 +1611,7 @@ def test_text_input_takes_a_number_as_text_and_a_path_as_it_is():
     class File(ld.Node):
         out = ld.Out(ld.Path)
 
-    graph = playing(failed=pytest.fail)
+    graph = play_graph(failed=pytest.fail)
     count, file, counted, named = graph.add(Source), graph.add(File), graph.add(Label), graph.add(Label)
     graph.connect(count, "out", counted, "text")
     graph.connect(file, "out", named, "text")
@@ -1629,7 +1629,7 @@ def test_bounded_input_refuses_a_number_outside_its_bounds():
         value = ld.In(ld.Number, 0.5, low=0, high=1)
 
     errors = []
-    graph = playing(failed=errors.append)
+    graph = play_graph(failed=errors.append)
     level = graph.add(Level)
     level.value = 2.0
     graph.flush()
@@ -1664,7 +1664,7 @@ def test_dump_leaves_out_wire_values_and_names_files_below_its_folder(
         path = ld.FileInput(".csv")
 
     monkeypatch.chdir(tmp_path)
-    graph = playing()
+    graph = play_graph()
     source, above, reader = graph.add(Source), graph.add(Above), graph.add(Reader)
     graph.connect(source, "out", above, "value")
     source.out = 9.0

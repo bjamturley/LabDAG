@@ -40,23 +40,23 @@ Place these nodes between `Recording` and `Epoch`.
 | Node | Inputs | Sends |
 | --- | --- | --- |
 | `Recording` | `path` | The recording in a FIF, EDF, BDF, GDF, BrainVision, EEGLAB, or Neuroscan file. |
-| `Filter` | `data`, `low`, `high`, `notch` | The recording between `low` and `high`, without the notch frequency and its harmonics. A blank field skips that part. |
-| `Resample` | `data`, `rate` | The data at `rate` samples per second. |
-| `Crop` | `data`, `begin`, `end` | The samples from `begin` to `end`. A blank field keeps that end. |
-| `Pick` | `data`, `channels` | The channels you list. |
-| `Montage` | `data`, `layout` | The data with a position for each channel that the layout names. |
-| `Bad Channels` | `data`, `channels`, `interpolate` | The data with those channels marked bad, or rebuilt from their neighbors. |
-| `Reference` | `data`, `channels` | EEG referenced to the mean of those channels, or of every channel. |
-| `ICA` | `data`, `components`, `exclude` | The recording or epochs without the components you exclude. |
+| `Filter` | `signal`, `low`, `high`, `notch` | The recording between `low` and `high`, without the notch frequency and its harmonics. A blank field skips that part. |
+| `Resample` | `signal`, `rate` | The signal at `rate` samples per second. |
+| `Crop` | `signal`, `begin`, `end` | The samples from `begin` to `end`. A blank field keeps that end. |
+| `Pick` | `signal`, `channels` | The channels you list. |
+| `Montage` | `signal`, `layout` | The signal with a position for each channel that the layout names. |
+| `Bad Channels` | `signal`, `channels`, `interpolate` | The signal with those channels marked bad, or rebuilt from their neighbors. |
+| `Reference` | `signal`, `channels` | EEG referenced to the mean of those channels, or of every channel. |
+| `ICA` | `signal`, `components`, `exclude` | The recording or epochs without the components you exclude. |
 | `Events` | `recording` | A table with the time and the label of each event. |
 | `Epoch` | `recording`, `events`, `before`, `after`, `baseline`, `reject` | One trial per event. `reject` drops each trial whose EEG swings by more than that many microvolts. |
 | `Average` | `epochs`, `condition` | The mean response of one condition, or of every trial. |
 | `Contrast` | `a`, `b` | Response `a` minus response `b`. |
 | `Topomap` | `evoked`, `times` | An image with one scalp map per time. |
-| `Spectrum` | `data`, `low`, `high` | `frequencies` and the `power` of each channel in microvolts squared per hertz. |
-| `Samples` | `data`, `channel` | `time` and `samples` as arrays, for one channel or for all. |
+| `Spectrum` | `signal`, `low`, `high` | `frequencies` and the `power` of each channel in microvolts squared per hertz. |
+| `Samples` | `signal`, `channel` | `time` and `samples` as arrays, for one channel or for all. |
 | `Measure` | `evoked`, `channel`, `begin`, `end` | `mean`, `peak`, and `latency` of one channel, or of the mean of all channels. |
-| `Save` | `data`, `path`, `save` | Nothing. Writes a FIF file on a worker thread each time `save` fires. A pause waits for the write. |
+| `Save` | `signal`, `path`, `save` | Nothing. Writes a FIF file on a worker thread each time `save` fires. A pause waits for the write. |
 
 An unwired `Epochs` or `Evoked` input opens a FIF file that `Save` wrote.
 

@@ -10,6 +10,7 @@ from types import TracebackType
 
 from PyQt6.QtCore import (
     QEvent,
+    QMargins,
     QObject,
     QSettings,
     Qt,
@@ -35,10 +36,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from labdag.loader import ORDER, load, menu_title
+from labdag.loader import ORDER, format_menu_title, load
 from labdag.node import Node
 from labdag.types import read_record
-from labdag.ui.chips import BUNDLED, in_library, store
+from labdag.ui.chips import BUNDLED, is_in_library, store
 from labdag.ui.plugins import PluginDialog, enabled_plugins
 from labdag.ui.scene import Scene
 from labdag.ui.view import NodeSearch, View
@@ -46,11 +47,17 @@ from labdag.ui.widgets import BUTTON, beside, icon, icon_button
 
 log = logging.getLogger(__name__)
 
+# The filter of the file dialogs for canvas files.
 FILES = "LabDAG (*.dag)"
 # The delay after a graph edit before autosave, in milliseconds.
 SETTLE = 300
 # The number of files that the window lists as recent.
 RECENT = 8
+# The space around the bar above the view: left, top, right, and bottom, in pixels.
+BAR_MARGINS = QMargins(16, 14, 16, 6)
+# The space between the two lines of the component menu, and the thickness of the rule between them, in pixels.
+MENU_SPACING = 2
+RULE_HEIGHT = 1
 
 
 class Window(QWidget):
@@ -68,36 +75,36 @@ class Window(QWidget):
         self.failed = failed or {}
         self.plugin_dialog: PluginDialog | None = None
         self.scene = Scene(plugins)
-        self.saver = QTimer(self)
-        self.saver.setInterval(SETTLE)
-        self.saver.setSingleShot(True)
-        self.saver.timeout.connect(self.autosave)
+        self.autosave_timer = QTimer(self)
+        self.autosave_timer.setInterval(SETTLE)
+        self.autosave_timer.setSingleShot(True)
+        self.autosave_timer.timeout.connect(self.autosave)
         self.scene.edited.connect(self.schedule_save)
-        self.modified = False
+        self.is_modified = False
         self.adopt(None)
         self.view = View(self.scene)
 
-        self.player = QToolButton()
-        self.player.setCheckable(True)
-        self.player.toggled.connect(self.play)
-        self.play(on=False)
+        self.play_button = QToolButton()
+        self.play_button.setCheckable(True)
+        self.play_button.toggled.connect(self.play)
+        self.play(is_playing=False)
         self.defaults, self.others = QMenuBar(), QMenuBar()
-        plus = icon_button("plus", "Manage plugins")
-        plus.clicked.connect(self.manage_plugins)
+        plugins_button = icon_button("plus", "Manage plugins")
+        plugins_button.clicked.connect(self.manage_plugins)
         components = QVBoxLayout()
-        components.setSpacing(2)
+        components.setSpacing(MENU_SPACING)
         components.addWidget(self.defaults, 0, Qt.AlignmentFlag.AlignHCenter)
         rule = QFrame()
-        rule.setFixedHeight(1)
+        rule.setFixedHeight(RULE_HEIGHT)
         rule.setStyleSheet("background: #d0d0d0;")
         components.addWidget(rule)
-        components.addWidget(beside(self.others, plus), 0, Qt.AlignmentFlag.AlignHCenter)
+        components.addWidget(beside(self.others, plugins_button), 0, Qt.AlignmentFlag.AlignHCenter)
         for line in (self.defaults, self.others):
             line.triggered.connect(
                 lambda action: self.scene.add(
                     action.data(),
                     self.view.mapToScene(self.view.viewport_widget.rect().center()),
-                    centered=True,
+                    is_centered=True,
                 )
             )
         self.search = self.view.search = self.fill_menus()
@@ -115,31 +122,31 @@ class Window(QWidget):
         self.recents = QMenu("Open Recent", files)
         files.addMenu(self.recents)
         self.recents.aboutToShow.connect(self.list_recent)
-        opener = QToolButton()
-        opener.setAccessibleName("Open")
-        opener.setDefaultAction(open_action)
-        for text, keys, act in (
+        open_button = QToolButton()
+        open_button.setAccessibleName("Open")
+        open_button.setDefaultAction(open_action)
+        for text, keys, callback in (
             ("Save", QKeySequence.StandardKey.Save, self.save),
             ("Save As…", QKeySequence.StandardKey.SaveAs, self.save_as),
         ):
             action = QAction(text, self)
-            action.triggered.connect(act)
+            action.triggered.connect(callback)
             action.setShortcut(keys)
             files.addAction(action)
             self.addAction(action)
-        disk = icon_button("save", "Save")
-        disk.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        disk.setMenu(files)
-        new = icon_button("plus", "New canvas")
-        new.clicked.connect(self.new_canvas)
-        for button in (self.player, disk, opener, new, plus):
+        save_button = icon_button("save", "Save")
+        save_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        save_button.setMenu(files)
+        new_button = icon_button("plus", "New canvas")
+        new_button.clicked.connect(self.new_canvas)
+        for button in (self.play_button, save_button, open_button, new_button, plugins_button):
             button.setStyleSheet(BUTTON)
 
         bar = QGridLayout()
-        bar.setContentsMargins(16, 14, 16, 6)
-        bar.addWidget(self.player, 0, 0, Qt.AlignmentFlag.AlignLeft)
+        bar.setContentsMargins(BAR_MARGINS)
+        bar.addWidget(self.play_button, 0, 0, Qt.AlignmentFlag.AlignLeft)
         bar.addLayout(components, 0, 0, Qt.AlignmentFlag.AlignHCenter)
-        bar.addWidget(beside(disk, opener, new), 0, 0, Qt.AlignmentFlag.AlignRight)
+        bar.addWidget(beside(save_button, open_button, new_button), 0, 0, Qt.AlignmentFlag.AlignRight)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(bar)
@@ -149,11 +156,11 @@ class Window(QWidget):
         """Lists the plugins of the scene in the component menus, and returns a node search over them."""
         for line in (self.defaults, self.others):
             line.clear()
-        self.scene.fill(self.defaults, default=True)
-        self.scene.fill(self.others, default=False)
+        self.scene.fill(self.defaults, is_default=True)
+        self.scene.fill(self.others, is_default=False)
         for place, reason in self.failed.items():
             line = self.defaults if place.partition(".")[0] in ORDER else self.others
-            menu = QMenu(" / ".join(map(menu_title, place.split("."))), line)
+            menu = QMenu(" / ".join(map(format_menu_title, place.split("."))), line)
             line.addMenu(menu)
             action = QAction(reason, menu)
             action.setEnabled(False)
@@ -196,18 +203,18 @@ class Window(QWidget):
             kind = event.type()
             is_key = kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
             if is_key and isinstance(event, QKeyEvent) and event.key() == Qt.Key.Key_Z:
-                return self.view.tie_key(event)
+                return self.view.track_tie_key(event)
             if kind == QEvent.Type.FocusOut:
                 self.view.cancel_stroke()
         return False
 
-    def play(self, on: bool):  # noqa: FBT001 - Qt emits the toggle state by position.
+    def play(self, is_playing: bool):  # noqa: FBT001 - Qt emits the toggle state by position.
         """Plays or pauses the graph. The button shows what a click does next."""
-        icon = QStyle.StandardPixmap.SP_MediaPause if on else QStyle.StandardPixmap.SP_MediaPlay
+        symbol = QStyle.StandardPixmap.SP_MediaPause if is_playing else QStyle.StandardPixmap.SP_MediaPlay
         if (style := self.style()) is not None:
-            self.player.setIcon(style.standardIcon(icon))
-        self.player.setToolTip("Pause" if on else "Play")
-        if on:
+            self.play_button.setIcon(style.standardIcon(symbol))
+        self.play_button.setToolTip("Pause" if is_playing else "Play")
+        if is_playing:
             self.scene.graph.play()
         else:
             self.scene.graph.pause()
@@ -215,7 +222,7 @@ class Window(QWidget):
     def adopt(self, path: str | None):
         """Takes a path as the file of the canvas, and lists it first among the recent files."""
         self.file = path
-        self.library_chip = bool(path) and in_library(path)
+        self.is_library_chip = bool(path) and is_in_library(path)
         self.setWindowTitle(f"{pathlib.Path(path).name} - LabDAG" if path else "LabDAG")
         if path:
             settings = QSettings()
@@ -229,15 +236,15 @@ class Window(QWidget):
 
     def replace_scene(self, scene: Scene, path: str | None):
         self.scene.edited.disconnect(self.schedule_save)
-        self.player.setChecked(False)
+        self.play_button.setChecked(False)
         self.view.resetTransform()
         self.view.display(scene)
         self.scene.deleteLater()
         self.scene = scene
         self.scene.edited.connect(self.schedule_save)
         self.view.message.hide()
-        self.saver.stop()
-        self.modified = False
+        self.autosave_timer.stop()
+        self.is_modified = False
         self.adopt(path)
 
     def leave(self) -> bool:
@@ -245,7 +252,7 @@ class Window(QWidget):
 
         Returns False if the canvas stays: a save failed, or the user chose to cancel.
         """
-        if not self.modified:
+        if not self.is_modified:
             return True
         if self.file:
             return self.write(self.file)
@@ -257,7 +264,7 @@ class Window(QWidget):
         )
         if answer == buttons.Save:
             self.save_as()
-            return not self.modified
+            return not self.is_modified
         return answer == buttons.Discard
 
     def new_canvas(self):
@@ -277,14 +284,14 @@ class Window(QWidget):
         if not self.leave():
             return
         try:
-            data = read_record(path)
-            replacement = Scene.from_data(self.scene.plugins, data, pathlib.Path(path).parent)
+            saved = read_record(path)
+            replacement = Scene.from_data(self.scene.plugins, saved, pathlib.Path(path).parent)
         except Exception as error:
             log.exception("%s failed to open", path)
             self.scene.failed.emit(f"{pathlib.Path(path).name} did not open: {error}")
         else:
-            bundled = pathlib.Path(path).resolve().is_relative_to(BUNDLED.resolve())
-            self.replace_scene(replacement, None if bundled else path)
+            is_bundled = pathlib.Path(path).resolve().is_relative_to(BUNDLED.resolve())
+            self.replace_scene(replacement, None if is_bundled else path)
 
     def save(self):
         if self.scene.level is not None:
@@ -307,10 +314,10 @@ class Window(QWidget):
 
     def schedule_save(self):
         """Notes an edit. The file of the canvas takes it once the edits pause."""
-        if not self.library_chip:
-            self.modified = True
+        if not self.is_library_chip:
+            self.is_modified = True
             if self.file:
-                self.saver.start()
+                self.autosave_timer.start()
 
     def autosave(self):
         if self.file:
@@ -319,22 +326,22 @@ class Window(QWidget):
     def write(self, path: str) -> bool:
         self.scene.graph.flush(should_limit_to_pending=True)
         try:
-            data = self.scene.dump(folder=pathlib.Path(path).parent)
+            saved = self.scene.dump(folder=pathlib.Path(path).parent)
             if (
-                self.library_chip
+                self.is_library_chip
                 and path == self.file
                 and (style := self.scene.chip_styles.get(pathlib.Path(path).stem))
             ):
-                data["appearance"] = style
-            store(path, data)
+                saved["appearance"] = style
+            store(path, saved)
         except Exception as error:
             name = pathlib.Path(path).name
             log.exception("%s failed to save", name)
             self.scene.failed.emit(f"{name} did not save: {error}")
             return False
         self.adopt(path)
-        self.saver.stop()
-        self.modified = False
+        self.autosave_timer.stop()
+        self.is_modified = False
         return True
 
     def closeEvent(self, event: QCloseEvent | None) -> None:

@@ -42,31 +42,30 @@ class CaptureSource(ld.Node, Generic[DeviceT]):
 
     def refresh_devices(self) -> dict[str, DeviceT | None]:
         try:
-            devices = list(self.available_devices())
+            available = list(self.available_devices())
         except (ImportError, OSError) as error:
             logging.getLogger(__name__).warning("Device discovery failed: %s", error)
-            devices = []
-        names = Counter(name for name, _ in devices)
+            available = []
+        names = Counter(name for name, _ in available)
         numbered = Counter()
         choices = {}
-        for name, device in devices:
+        for name, device in available:
             label = name
             if names[name] > 1 or name == SYSTEM_DEFAULT:
-                numbered[name] += 1
-                label = f"{name} ({numbered[name]})"
+                # The label starts as a device name, so the loop numbers it at least once.
                 while label in names:
                     numbered[name] += 1
                     label = f"{name} ({numbered[name]})"
             choices[label] = device
         labels = {SYSTEM_DEFAULT: SYSTEM_DEFAULT}
-        by_key: dict[str, DeviceT | None] = {SYSTEM_DEFAULT: None}
+        devices: dict[str, DeviceT | None] = {SYSTEM_DEFAULT: None}
         for label in sorted(choices, key=str.casefold):
             device = choices[label]
             key = self.device_key(label, device)
             labels[key] = label
-            by_key[key] = device
+            devices[key] = device
         self.set_choices("device", labels)
-        return by_key
+        return devices
 
     def selected_device(self) -> DeviceT | None:
         devices = self.refresh_devices()

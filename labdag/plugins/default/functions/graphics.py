@@ -19,10 +19,20 @@ from PyQt6.QtGui import (
 import labdag as ld
 from labdag.geometry import SEGMENT_VERTICES, BoxType, GeometryInput, Line, Point, Shape, ShapeType
 from labdag.media import images
-from labdag.media.images import Image, ImageType
+from labdag.media.images import RGB_CHANNELS, Image, ImageType
 from labdag.media.video import GraphicsNode, still
 
 SMOOTH = Qt.TransformationMode.SmoothTransformation
+# Rec. 601 weights of red, green, and blue in luma.
+REC_601_LUMA = (0.299, 0.587, 0.114)
+# The hue of the first overlay row, as a fraction of the hue circle.
+FIRST_HUE = 0.1
+# The golden ratio conjugate, as a fraction of the hue circle, separates the hues of consecutive rows.
+HUE_STEP = 0.61803398875
+# The saturation of overlay outlines.
+OUTLINE_SATURATION = 0.75
+# The width of overlay outlines in pixels.
+OUTLINE_WIDTH = 2
 
 
 class Dimensions(GraphicsNode):
@@ -65,7 +75,7 @@ class Resize(GraphicsNode):
     height = ld.In(ld.Number, 480, is_required=True)
 
     def transform(self, image: QImage) -> Image:
-        if not all(float(n).is_integer() and n > 0 for n in (self.width, self.height)):
+        if not all(float(size).is_integer() and size > 0 for size in (self.width, self.height)):
             raise ValueError("Width and height must be positive whole numbers.")
         resized = image.scaled(int(self.width), int(self.height), transformMode=SMOOTH)
         if resized.isNull():
@@ -102,8 +112,8 @@ class Grayscale(GraphicsNode):
 
     def transform(self, image: QImage) -> Image:
         rgba = images.pixels(image)
-        luma = np.rint(rgba[..., :3] @ np.array([0.299, 0.587, 0.114], np.float32))
-        rgba[..., :3] = luma[..., None]
+        luma = np.rint(rgba[..., :RGB_CHANNELS] @ np.array(REC_601_LUMA, np.float32))
+        rgba[..., :RGB_CHANNELS] = luma[..., None]
         return Image.from_array(rgba)
 
 
@@ -134,12 +144,12 @@ class Difference(GraphicsNode):
             raise ValueError("The frame and reference must have the same dimensions.")
         rgba = images.pixels(image)
         reference = images.pixels(self.reference)
-        delta = np.subtract(rgba[..., :3], reference[..., :3], dtype=np.int16)
-        rgba[..., :3] = np.abs(delta)
+        delta = np.subtract(rgba[..., :RGB_CHANNELS], reference[..., :RGB_CHANNELS], dtype=np.int16)
+        rgba[..., :RGB_CHANNELS] = np.abs(delta)
         return Image.from_array(rgba)
 
 
-def pixel_path(shape: Point | Shape) -> QPainterPath:
+def to_pixel_path(shape: Point | Shape) -> QPainterPath:
     """Returns the filled region in frame pixels, with one-pixel points and lines."""
     if isinstance(shape, Point):
         shape = Shape((shape,))
@@ -150,8 +160,8 @@ def pixel_path(shape: Point | Shape) -> QPainterPath:
         path = QPainterPath()
         path.addRect(bounds.x(), bounds.y(), 1, 1)
         return path
-    segment = isinstance(shape, Line) or (type(shape) is Shape and len(shape.points) == SEGMENT_VERTICES)
-    if bounds.isEmpty() or segment:
+    is_segment = isinstance(shape, Line) or (type(shape) is Shape and len(shape.points) == SEGMENT_VERTICES)
+    if bounds.isEmpty() or is_segment:
         path = QPainterPath()
         path.addPolygon(shape.vertices())
         return QPainterPathStroker().createStroke(path)
@@ -168,17 +178,17 @@ class Mask(GraphicsNode):
     def transform(self, image: QImage) -> QImage:
         if self.shape is None:
             return image
-        region = pixel_path(self.shape)
+        region = to_pixel_path(self.shape)
         if not self.invert:
             frame = QPainterPath()
             frame.addRect(QRectF(image.rect()))
             region = frame.subtracted(region)
-        result = Image(image.convertToFormat(QImage.Format.Format_ARGB32))
-        with QPainter(result) as painter:
-            painter.scale(1 / result.devicePixelRatio(), 1 / result.devicePixelRatio())
+        masked = Image(image.convertToFormat(QImage.Format.Format_ARGB32))
+        with QPainter(masked) as painter:
+            painter.scale(1 / masked.devicePixelRatio(), 1 / masked.devicePixelRatio())
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear)
             painter.fillPath(region, Qt.GlobalColor.black)
-        return result
+        return masked
 
 
 class Overlay(GraphicsNode):
@@ -188,22 +198,21 @@ class Overlay(GraphicsNode):
     shapes = ld.Stack(shape=ld.In(ShapeType), label=ld.In(ld.Text))
 
     def transform(self, image: QImage) -> QImage:
-        layers = [(row.key, shape, row.label) for row in self.shapes if isinstance(shape := row.shape, Point | Shape)]
+        layers = [(row.key, row.shape, row.label) for row in self.shapes if isinstance(row.shape, Point | Shape)]
         if not layers:
             return image
         if any(label for _, _, label in layers):
             images.drawing_application()
-        result = Image(image.convertToFormat(QImage.Format.Format_ARGB32))
-        frame = QRectF(result.rect())
-        with QPainter(result) as painter:
-            painter.scale(1 / result.devicePixelRatio(), 1 / result.devicePixelRatio())
+        annotated = Image(image.convertToFormat(QImage.Format.Format_ARGB32))
+        frame = QRectF(annotated.rect())
+        with QPainter(annotated) as painter:
+            painter.scale(1 / annotated.devicePixelRatio(), 1 / annotated.devicePixelRatio())
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             for key, shape, label in layers:
-                path = pixel_path(shape)
-                # A golden-angle step separates the hues of consecutive rows.
-                color = QColor.fromHsvF((0.1 + key * 0.61803398875) % 1, 0.75, 1)
-                painter.strokePath(path, QPen(color, 2))
+                path = to_pixel_path(shape)
+                color = QColor.fromHsvF((FIRST_HUE + key * HUE_STEP) % 1, OUTLINE_SATURATION, 1)
+                painter.strokePath(path, QPen(color, OUTLINE_WIDTH))
                 visible = path.boundingRect().intersected(frame)
                 if isinstance(label, str) and label and not visible.isEmpty():
-                    images.draw_label(painter, result, visible.left(), visible.top(), label, color, above=True)
-        return result
+                    images.draw_label(painter, annotated, visible.left(), visible.top(), label, color, is_above=True)
+        return annotated

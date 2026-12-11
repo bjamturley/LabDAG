@@ -5,16 +5,23 @@ from __future__ import annotations
 import http.client
 import threading
 from functools import partial
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import cast
 from urllib.parse import SplitResult, urlsplit
 
 import labdag as ld
 
-from . import CLIENT_TIMEOUT_SECONDS, port_number, publish
+from . import CLIENT_TIMEOUT_SECONDS, publish, to_port_number
 
 MENU = "networking"
-MAX_BODY = 8 * 1024 * 1024
+# The largest body, in MiB, of an HTTP response or a webhook request.
+MAX_BODY_MIB = 8
+MAX_BODY = MAX_BODY_MIB * 2**20
+# Seconds that the webhook waits on a silent client before it closes the connection.
+WEBHOOK_TIMEOUT_SECONDS = 5
+# Seconds between the checks of a webhook server for a shutdown request.
+SHUTDOWN_POLL_SECONDS = 0.05
 
 
 class HTTP(ld.Node):
@@ -68,12 +75,12 @@ class HTTP(ld.Node):
                 target += "?" + url.query
             connection.request(method, target, body=body or None, headers=headers)
             with connection.getresponse() as response:
-                data = response.read(MAX_BODY + 1)
-                if len(data) > MAX_BODY:
-                    raise ValueError("HTTP response exceeds 8 MiB.")
+                content = response.read(MAX_BODY + 1)
+                if len(content) > MAX_BODY:
+                    raise ValueError(f"HTTP response exceeds {MAX_BODY_MIB} MiB.")
                 if response.length:
                     raise ValueError("HTTP response ended before its declared Content-Length.")
-                text = data.decode(response.headers.get_content_charset() or "utf-8")
+                text = content.decode(response.headers.get_content_charset() or "utf-8")
                 return response.status, dict(response.headers), text
         finally:
             connection.close()
@@ -84,7 +91,7 @@ class HTTP(ld.Node):
 
 
 class WebhookHandler(BaseHTTPRequestHandler):
-    timeout = 5
+    timeout = WEBHOOK_TIMEOUT_SECONDS
 
     def do_POST(self):
         # Only a WebhookServer serves this handler.
@@ -92,35 +99,35 @@ class WebhookHandler(BaseHTTPRequestHandler):
         node = server.node
         path, reply = server.route
         if self.path.partition("?")[0] != path:
-            self.send_error(404)
+            self.send_error(HTTPStatus.NOT_FOUND)
             return
         if self.headers.get("Transfer-Encoding"):
-            self.send_error(501, "Use Content-Length for the webhook body")
+            self.send_error(HTTPStatus.NOT_IMPLEMENTED, "Use Content-Length for the webhook body")
             return
         lengths = self.headers.get_all("Content-Length", ["0"])
         if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal():
-            self.send_error(400, "Expected one Content-Length")
+            self.send_error(HTTPStatus.BAD_REQUEST, "Expected one Content-Length")
+            return
+        size = int(lengths[0])
+        if size > MAX_BODY:
+            self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            return
+        content = self.rfile.read(size)
+        if len(content) != size:
+            self.send_error(HTTPStatus.BAD_REQUEST, "Incomplete body")
             return
         try:
-            size = int(lengths[0])
-            if size > MAX_BODY:
-                self.send_error(413)
-                return
-            data = self.rfile.read(size)
-            if len(data) != size:
-                self.send_error(400, "Incomplete body")
-                return
-            body = data.decode(self.headers.get_content_charset() or "utf-8")
+            body = content.decode(self.headers.get_content_charset() or "utf-8")
         except (ValueError, LookupError):
-            self.send_error(400, "Invalid request body or encoding")
+            self.send_error(HTTPStatus.BAD_REQUEST, "Invalid request body or encoding")
             return
         action = partial(publish, node, target=self.path, headers=dict(self.headers), out=body, received=True)
         if node.server is not self.server or not node.post(
             action, active=lambda: node.server is self.server, should_block=False
         ):
-            self.send_error(503)
+            self.send_error(HTTPStatus.SERVICE_UNAVAILABLE)
             return
-        self.send_response(200)
+        self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", str(len(reply)))
         self.end_headers()
@@ -135,7 +142,9 @@ class WebhookServer(ThreadingHTTPServer):
         self.node = node
         # The path that the webhook accepts and the reply that it sends.
         self.route = route
-        self.thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self.thread = threading.Thread(
+            target=self.serve_forever, kwargs={"poll_interval": SHUTDOWN_POLL_SECONDS}, daemon=True
+        )
 
 
 class Webhook(ld.Node):
@@ -179,7 +188,7 @@ class Webhook(ld.Node):
         if self.server is None:
             if self.host is None:
                 raise ValueError("Enter the host to listen on.")
-            self.server = WebhookServer((self.host, port_number(self.port, local=True)), self, route)
+            self.server = WebhookServer((self.host, to_port_number(self.port, is_local=True)), self, route)
             self.server.thread.start()
             self.bound_port = self.server.server_port
         else:

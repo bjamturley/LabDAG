@@ -24,7 +24,7 @@ from labdag.tables import Table
 from labdag.ui.scene import Scene
 
 mne = pytest.importorskip("mne")
-import labdag.plugins.mne as m  # noqa: E402 - The plugin imports MNE, so the module skips first without it.
+import labdag.plugins.mne as plugin  # noqa: E402 - The plugin imports MNE, so the module skips first without it.
 from labdag.plugins.mne import _plots  # noqa: E402 - The plugin imports MNE, so the module skips first without it.
 
 RATE = 250
@@ -41,8 +41,8 @@ def recording(seed: int = 0) -> mne.io.RawArray:
     labels = ["target" if i % 4 == 0 else "standard" for i in range(len(onsets))]
     bump = np.hanning(RATE // 5) * 1e-6
     for onset, label in zip(onsets, labels, strict=True):
-        at = int((onset + 0.3) * RATE)
-        samples[:, at : at + len(bump)] += bump * (6 if label == "target" else 2)
+        start = int((onset + 0.3) * RATE)
+        samples[:, start : start + len(bump)] += bump * (6 if label == "target" else 2)
     raw = mne.io.RawArray(samples, mne.create_info(names, RATE, "eeg"))
     raw.set_montage("biosemi32")
     raw.set_annotations(mne.Annotations(onsets, 0, labels))
@@ -94,12 +94,12 @@ def settle(graph: Graph):
 
 def test_contrast_waits_for_both_crops_from_each_recording(graph: Graph, monkeypatch: pytest.MonkeyPatch):
     class Source(ld.Node):
-        out = ld.Out(m.EvokedType)
+        out = ld.Out(plugin.EvokedType)
 
-    source, crop, relay = graph.add(Source), graph.add(m.Crop), graph.add(m.Crop)
+    source, crop, relay = graph.add(Source), graph.add(plugin.Crop), graph.add(plugin.Crop)
     chain(graph, source, crop, relay)
-    slow, contrast = graph.add(m.Crop), graph.add(m.Contrast)
-    graph.connect(source, "out", slow, "data")
+    slow, contrast = graph.add(plugin.Crop), graph.add(plugin.Contrast)
+    graph.connect(source, "out", slow, "signal")
     graph.connect(relay, "out", contrast, "a")
     graph.connect(slow, "out", contrast, "b")
     sent = []
@@ -125,12 +125,12 @@ def test_contrast_waits_for_both_crops_from_each_recording(graph: Graph, monkeyp
     try:
         source.out = mne.EvokedArray(np.full((1, 10), 2.0), info)
 
-        def relayed() -> bool:
+        def is_relayed() -> bool:
             evoked = relay.sent["out"]
             assert isinstance(evoked, mne.Evoked)
             return evoked.data[0, 0] == 2
 
-        wait_for(graph, relayed)
+        wait_for(graph, is_relayed)
         assert sent == [0]
     finally:
         gate.set()
@@ -153,7 +153,7 @@ def test_first_read_obeys_pause_and_path_changes(graph: Graph, monkeypatch: pyte
         return raw
 
     monkeypatch.setattr(mne.io, "read_raw", read)
-    node = graph.add(m.Recording)
+    node = graph.add(plugin.Recording)
     graph.play()
     node.path = "first.fif"
     graph.flush()
@@ -184,7 +184,7 @@ def test_failed_read_clears_the_recording_and_releases_downstream_updates(
     seen = []
 
     class Observer(ld.Node):
-        recording = ld.In(m.RecordingType)
+        recording = ld.In(plugin.RecordingType)
         label = ld.In(ld.Text)
 
         def update(self, _ports: set[str]) -> None:
@@ -192,7 +192,7 @@ def test_failed_read_clears_the_recording_and_releases_downstream_updates(
 
     errors = []
     graph.failed = errors.append
-    read, observer = graph.add(m.Recording), graph.add(Observer)
+    read, observer = graph.add(plugin.Recording), graph.add(Observer)
     chain(graph, read, observer)
     read.path = files[0]
     graph.play()
@@ -218,20 +218,20 @@ def test_failed_read_clears_the_recording_and_releases_downstream_updates(
 @pytest.mark.usefixtures("app")
 def test_plot_queue_releases_old_values_and_survives_scene_disposal(graph: Graph, monkeypatch: pytest.MonkeyPatch):
     scene = Scene({})
-    old, current = scene.graph.add(m.Recording), graph.add(m.Recording)
+    old, current = scene.graph.add(plugin.Recording), graph.add(plugin.Recording)
     old_view, view = old.figure(), current.figure()
     entered, release = threading.Event(), threading.Event()
     seen = []
     image = Image.from_array(np.zeros((2, 2, 3), dtype=np.uint8))
 
-    def picture(plot: partial, _shape: tuple) -> Image:
+    def render_image(plot: partial, _shape: tuple) -> Image:
         seen.append(plot.args[0])
         if len(seen) == 1:
             entered.set()
             assert release.wait(5)
         return image
 
-    monkeypatch.setattr(_plots, "picture", picture)
+    monkeypatch.setattr(_plots, "render_image", render_image)
     old.sent["out"] = object()
     old.draw(old_view)
     try:
@@ -255,25 +255,30 @@ def test_plot_queue_releases_old_values_and_survives_scene_disposal(graph: Graph
 def test_failed_plot_marks_its_node_until_a_new_plot_succeeds(graph: Graph, monkeypatch: pytest.MonkeyPatch):
     errors = []
     graph.failed = errors.append
-    node = graph.add(m.Montage)
+    node = graph.add(plugin.Montage)
     view = node.figure()
     graph.updated = lambda updated: graph.call(updated.draw, view)
     image = Image.from_array(np.zeros((2, 2, 3), dtype=np.uint8))
-    picture = Mock(side_effect=[image, ValueError("missing positions"), image])
-    monkeypatch.setattr(_plots, "picture", picture)
+    render_image = Mock(side_effect=[image, ValueError("missing positions"), image])
+    monkeypatch.setattr(_plots, "render_image", render_image)
     for count in range(1, 4):
         node.sent["out"] = object()
         graph.call(node.draw, view)
-        wait_for(graph, lambda: not node.rendering)
+        wait_for(graph, lambda: not node.is_rendering)
         assert view.image is image
         assert ((node, "draw") in graph.failures()) == (count == 2)
     assert errors == ["Montage: missing positions"]
 
 
 def test_erp_flows_along_data_wires_and_survives_a_save(graph: Graph, files: list):
-    load, filt, epoch, target = graph.add(m.Recording), graph.add(m.Filter), graph.add(m.Epoch), graph.add(m.Average)
+    load, filt, epoch, target = (
+        graph.add(plugin.Recording),
+        graph.add(plugin.Filter),
+        graph.add(plugin.Epoch),
+        graph.add(plugin.Average),
+    )
     chain(graph, load, filt, epoch, target)
-    standard, contrast, measure = graph.add(m.Average), graph.add(m.Contrast), graph.add(m.Measure)
+    standard, contrast, measure = graph.add(plugin.Average), graph.add(plugin.Contrast), graph.add(plugin.Measure)
     graph.connect(epoch, "out", standard, "epochs")
     graph.connect(target, "out", contrast, "a")
     graph.connect(standard, "out", contrast, "b")
@@ -314,7 +319,9 @@ def test_erp_flows_along_data_wires_and_survives_a_save(graph: Graph, files: lis
 
     saved = json.loads(json.dumps(graph.dump()))
     restored = Graph(failed=pytest.fail)
-    nodes = restored.load(saved, [m.Recording, m.Filter, m.Epoch, m.Average, m.Contrast, m.Measure])
+    nodes = restored.load(
+        saved, [plugin.Recording, plugin.Filter, plugin.Epoch, plugin.Average, plugin.Contrast, plugin.Measure]
+    )
     restored.play()
     settle(restored)
     assert nodes[-1].sent["peak"] == measure.sent["peak"]
@@ -322,15 +329,20 @@ def test_erp_flows_along_data_wires_and_survives_a_save(graph: Graph, files: lis
 
 
 def test_cleaning_nodes_pass_on_the_type_they_receive(graph: Graph):
-    load, pick, epoch, reference = graph.add(m.Recording), graph.add(m.Pick), graph.add(m.Epoch), graph.add(m.Reference)
+    load, pick, epoch, reference = (
+        graph.add(plugin.Recording),
+        graph.add(plugin.Pick),
+        graph.add(plugin.Epoch),
+        graph.add(plugin.Reference),
+    )
     chain(graph, load, pick, epoch, reference)
-    contrast, filt = graph.add(m.Contrast), graph.add(m.Filter)
-    assert graph.resolve(pick, "out") == m.RecordingType
-    assert graph.resolve(reference, "out") == m.EpochsType
+    contrast, filt = graph.add(plugin.Contrast), graph.add(plugin.Filter)
+    assert graph.resolve(pick, "out") == plugin.RecordingType
+    assert graph.resolve(reference, "out") == plugin.EpochsType
     with pytest.raises(ValueError, match="Recording -> Evoked input mismatch"):
         graph.connect(pick, "out", contrast, "a")
     with pytest.raises(ValueError, match="Epochs -> Recording input mismatch"):
-        graph.connect(reference, "out", filt, "data")
+        graph.connect(reference, "out", filt, "signal")
 
 
 def test_mne_values_enter_typed_inputs_from_any_wires():
@@ -339,7 +351,7 @@ def test_mne_values_enter_typed_inputs_from_any_wires():
 
     errors = []
     graph = Graph(failed=errors.append)
-    source, measure = graph.add(Source), graph.add(m.Measure)
+    source, measure = graph.add(Source), graph.add(plugin.Measure)
     graph.connect(source, "out", measure, "evoked")
     graph.play()
     raw = recording()
@@ -355,7 +367,7 @@ def test_mne_values_enter_typed_inputs_from_any_wires():
 
 def test_cleaning_nodes_change_a_copy(graph: Graph):
     class Source(ld.Node):
-        out = ld.Out(m.RecordingType)
+        out = ld.Out(plugin.RecordingType)
 
     raw = recording()
     raw.apply_function(lambda samples: samples + 5e-6 * np.sin(2 * np.pi * 60 * raw.times))
@@ -363,11 +375,11 @@ def test_cleaning_nodes_change_a_copy(graph: Graph):
     before = raw.get_data()
     assert isinstance(before, np.ndarray)
     source = graph.add(Source)
-    resample, crop, pick = graph.add(m.Resample), graph.add(m.Crop), graph.add(m.Pick)
-    reference, montage = graph.add(m.Reference), graph.add(m.Montage)
-    marked, rebuilt, filt = graph.add(m.BadChannels), graph.add(m.BadChannels), graph.add(m.Filter)
+    resample, crop, pick = graph.add(plugin.Resample), graph.add(plugin.Crop), graph.add(plugin.Pick)
+    reference, montage = graph.add(plugin.Reference), graph.add(plugin.Montage)
+    marked, rebuilt, filt = graph.add(plugin.BadChannels), graph.add(plugin.BadChannels), graph.add(plugin.Filter)
     for node in (resample, crop, pick, reference, montage, marked, rebuilt, filt):
-        graph.connect(source, "out", node, "data")
+        graph.connect(source, "out", node, "signal")
     graph.play()
     source.out = raw
     resample.rate = 100
@@ -419,9 +431,9 @@ def test_cleaning_nodes_change_a_copy(graph: Graph):
 
 
 def test_events_table_chooses_the_trials(graph: Graph, files: list):
-    load, events = graph.add(m.Recording), graph.add(m.Events)
+    load, events = graph.add(plugin.Recording), graph.add(plugin.Events)
     chain(graph, load, events)
-    epoch = graph.add(m.Epoch)
+    epoch = graph.add(plugin.Epoch)
     graph.connect(load, "out", epoch, "recording")
     load.path = files[0]
     graph.play()
@@ -455,12 +467,12 @@ def test_events_table_chooses_the_trials(graph: Graph, files: list):
 
 def test_events_come_from_a_trigger_channel_without_annotations(graph: Graph):
     class Source(ld.Node):
-        out = ld.Out(m.RecordingType)
+        out = ld.Out(plugin.RecordingType)
 
     samples = np.zeros((2, 10 * RATE))
     samples[1, [500, 1000, 1500]] = [1, 2, 1]
     raw = mne.io.RawArray(samples, mne.create_info(["Cz", "STI"], RATE, ["eeg", "stim"]))
-    source, events = graph.add(Source), graph.add(m.Events)
+    source, events = graph.add(Source), graph.add(plugin.Events)
     chain(graph, source, events)
     graph.play()
     source.out = raw
@@ -473,7 +485,7 @@ def test_events_come_from_a_trigger_channel_without_annotations(graph: Graph):
 
 def test_ica_fits_in_the_background_and_excludes_without_a_new_fit(graph: Graph):
     class Source(ld.Node):
-        out = ld.Out(m.RecordingType)
+        out = ld.Out(plugin.RecordingType)
 
     rng = np.random.default_rng(0)
     times = np.arange(60 * RATE) / RATE
@@ -486,7 +498,7 @@ def test_ica_fits_in_the_background_and_excludes_without_a_new_fit(graph: Graph)
     mixing[:, 0] = [5, 5, 2, 2, 1, 1, 0.5, 0.5]
     raw = mne.io.RawArray(1e-5 * mixing @ sources, mne.create_info(names, RATE, "eeg"))
 
-    source, ica = graph.add(Source), graph.add(m.ICA)
+    source, ica = graph.add(Source), graph.add(plugin.ICA)
     chain(graph, source, ica)
     ica.components = 3
     graph.play()
@@ -512,7 +524,7 @@ def test_ica_fits_in_the_background_and_excludes_without_a_new_fit(graph: Graph)
     settle(graph)
     excluded = ica.sent["out"]
     assert isinstance(excluded, mne.io.BaseRaw)
-    cleaned, mixed = (abs(np.corrcoef(data.get_data("Fp1")[0], blink)[0, 1]) for data in (excluded, raw))
+    cleaned, mixed = (abs(np.corrcoef(signal.get_data("Fp1")[0], blink)[0, 1]) for signal in (excluded, raw))
     assert ica.fit is fit
     assert cleaned < 0.05
     assert mixed > 0.5
@@ -526,11 +538,11 @@ def test_ica_fits_in_the_background_and_excludes_without_a_new_fit(graph: Graph)
 
 
 def test_ica_restarts_an_interrupted_fit_on_play(graph: Graph, monkeypatch: pytest.MonkeyPatch):
-    ica = graph.add(m.ICA)
+    ica = graph.add(plugin.ICA)
     background = Mock()
     monkeypatch.setattr(ica, "background", background)
     ica.components = 2
-    ica.data = mne.io.RawArray(np.zeros((2, 10)), mne.create_info(["Fp1", "Fp2"], RATE, "eeg"))
+    ica.signal = mne.io.RawArray(np.zeros((2, 10)), mne.create_info(["Fp1", "Fp2"], RATE, "eeg"))
     graph.play()
     graph.flush()
     assert background.call_count == 1
@@ -542,14 +554,19 @@ def test_ica_restarts_an_interrupted_fit_on_play(graph: Graph, monkeypatch: pyte
 
 def test_samples_and_spectrum_send_microvolts(graph: Graph):
     class Source(ld.Node):
-        out = ld.Out(m.RecordingType)
+        out = ld.Out(plugin.RecordingType)
 
     times = np.arange(20 * RATE) / RATE
     samples = np.array([10e-6 * np.sin(2 * np.pi * 10 * times), np.zeros(len(times))])
     raw = mne.io.RawArray(samples, mne.create_info(["Cz", "Pz"], RATE, "eeg"))
-    source, one, every, spectrum = graph.add(Source), graph.add(m.Samples), graph.add(m.Samples), graph.add(m.Spectrum)
+    source, one, every, spectrum = (
+        graph.add(Source),
+        graph.add(plugin.Samples),
+        graph.add(plugin.Samples),
+        graph.add(plugin.Spectrum),
+    )
     for node in (one, every, spectrum):
-        graph.connect(source, "out", node, "data")
+        graph.connect(source, "out", node, "signal")
     one.channel = "Cz"
     graph.play()
     source.out = raw
@@ -574,12 +591,12 @@ def test_samples_and_spectrum_send_microvolts(graph: Graph):
 
 @pytest.mark.usefixtures("app")
 def test_nodes_draw_mne_figures(graph: Graph, files: list):
-    load, montage, epoch = graph.add(m.Recording), graph.add(m.Montage), graph.add(m.Epoch)
-    average, topomap = graph.add(m.Average), graph.add(m.Topomap)
+    load, montage, epoch = graph.add(plugin.Recording), graph.add(plugin.Montage), graph.add(plugin.Epoch)
+    average, topomap = graph.add(plugin.Average), graph.add(plugin.Topomap)
     chain(graph, load, montage, epoch, average, topomap)
-    ica, spectrum = graph.add(m.ICA), graph.add(m.Spectrum)
-    graph.connect(load, "out", ica, "data")
-    graph.connect(epoch, "out", spectrum, "data")
+    ica, spectrum = graph.add(plugin.ICA), graph.add(plugin.Spectrum)
+    graph.connect(load, "out", ica, "signal")
+    graph.connect(epoch, "out", spectrum, "signal")
     load.path, ica.components = files[0], 6
     topomap.times[0].time = 0.4
     graph.play()
@@ -610,9 +627,9 @@ def test_nodes_draw_mne_figures(graph: Graph, files: list):
 
 
 def test_save_writes_on_the_trigger_and_inputs_open_the_file(graph: Graph, files: list, tmp_path: pathlib.Path):
-    load, epoch, save = graph.add(m.Recording), graph.add(m.Epoch), graph.add(m.Save)
+    load, epoch, save = graph.add(plugin.Recording), graph.add(plugin.Epoch), graph.add(plugin.Save)
     chain(graph, load, epoch, save)
-    average = graph.add(m.Average)
+    average = graph.add(plugin.Average)
     path = tmp_path / "trials-epo.fif"
     load.path, save.path = files[0], str(path)
     graph.play()
@@ -628,8 +645,8 @@ def test_save_writes_on_the_trigger_and_inputs_open_the_file(graph: Graph, files
 
 
 def test_iterator_runs_the_pipeline_once_per_file(graph: Graph, files: list):
-    paths, iterator, load = graph.add(List), graph.add(Iterator), graph.add(m.Recording)
-    epoch, average, measure = graph.add(m.Epoch), graph.add(m.Average), graph.add(m.Measure)
+    paths, iterator, load = graph.add(List), graph.add(Iterator), graph.add(plugin.Recording)
+    epoch, average, measure = graph.add(plugin.Epoch), graph.add(plugin.Average), graph.add(plugin.Measure)
     chain(graph, paths, iterator, load, epoch, average, measure)
     peaks = graph.add(List)
     graph.connect(measure, "peak", peaks, "append")
@@ -641,8 +658,13 @@ def test_iterator_runs_the_pipeline_once_per_file(graph: Graph, files: list):
 
 
 def test_iterator_waits_for_the_ica_fit_of_each_file(graph: Graph, files: list):
-    paths, iterator, load, ica = graph.add(List), graph.add(Iterator), graph.add(m.Recording), graph.add(m.ICA)
-    epoch, average, measure = graph.add(m.Epoch), graph.add(m.Average), graph.add(m.Measure)
+    paths, iterator, load, ica = (
+        graph.add(List),
+        graph.add(Iterator),
+        graph.add(plugin.Recording),
+        graph.add(plugin.ICA),
+    )
+    epoch, average, measure = graph.add(plugin.Epoch), graph.add(plugin.Average), graph.add(plugin.Measure)
     chain(graph, paths, iterator, load, ica, epoch, average, measure)
     peaks = graph.add(List)
     graph.connect(measure, "peak", peaks, "append")

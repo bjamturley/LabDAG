@@ -18,10 +18,11 @@ from labdag.types import DataType, Trigger
 if TYPE_CHECKING:
     from labdag.graph import Graph
 
-Result = TypeVar("Result")
+Returned = TypeVar("Returned")
 # The editor widget that a node builds in figure().
 FigureT = TypeVar("FigureT")
 
+# The most items that a work queue holds before senders wait or fail.
 BACKLOG = 1000
 
 
@@ -33,14 +34,15 @@ class Node(Generic[FigureT]):
 
     KIND: ClassVar[str]
     ports: ClassVar[dict[str, In | Out | Stack]] = {}
-    # The names that a node sets on itself. A port takes another name, and not that of a method.
+    # The names that a node sets on itself. __init_subclass__ raises TypeError for a port that takes
+    # one of these names or the name of a Node class attribute.
     USED: ClassVar[set[str]] = {
         "graph",
         "port_specs",
         "inputs",
         "outputs",
         "stacks",
-        "fresh",
+        "next_keys",
         "values",
         "sent",
         "sent_types",
@@ -72,7 +74,7 @@ class Node(Generic[FigureT]):
             name: [] for name, port in self.port_specs.items() if isinstance(port, Stack)
         }
         # The key that the next new entry of each stack takes.
-        self.fresh = dict.fromkeys(self.stacks, 0)
+        self.next_keys = dict.fromkeys(self.stacks, 0)
         # The latest value of each input.
         self.values = {name: port.initial_value() for name, port in self.inputs.items()}
         # The file selected for each input that accepts one.
@@ -81,8 +83,7 @@ class Node(Generic[FigureT]):
         self.sent: dict[str, object] = {}
         # The type of the last value each Any output sent.
         self.sent_types: dict[str, DataType] = {}
-        # Each job of background work whose result has yet to reach the thread of the graph, by
-        # a token of the job.
+        # The future of each background job, by job token, until its result reaches the graph thread.
         self.background_jobs: dict[object, Future[None]] = {}
 
     def start(self) -> None:
@@ -99,7 +100,7 @@ class Node(Generic[FigureT]):
         """Release resources for this run when the graph pauses or removes the node."""
 
     def relinked(self) -> None:
-        """Update port settings after a topology change, even while the graph is paused."""
+        """Update port settings after a topology change, even while the graph pauses."""
 
     def hidden_ports(self) -> set[str]:
         """Return the names of ports or stacks to hide for the current inputs."""
@@ -119,7 +120,7 @@ class Node(Generic[FigureT]):
         """
 
     def touch(self, name: str | None = None) -> None:
-        """Mark the node dirty. If supplied, name appears in the next update's ports set."""
+        """Mark the node dirty. The next update receives the optional name in its ports set."""
         self.graph.mark_dirty(self, name)
 
     def fire(self, port: str) -> None:
@@ -153,16 +154,16 @@ class Node(Generic[FigureT]):
 
     def set_choices(self, port: str, choices: tuple | dict[str, str], value: object = ...) -> None:
         """Set the input's choices and optional current value without scheduling an update."""
-        changed = self.inputs[port].choices != choices
+        is_changed = self.inputs[port].choices != choices
         self.inputs[port].choices = choices
         if value is not ... and value != self.values[port]:
             self.values[port] = value
-            changed = True
-        if changed:
+            is_changed = True
+        if is_changed:
             self.graph.changed(self, port)
 
     def report(self, message: object) -> None:
-        """Send a node failure to the graph's failure handler. Any thread may call this method."""
+        """Send a node failure to the graph's failure callback. Any thread may call this method."""
         failure = Failure(f": {message}", self)
         if threading.get_ident() == self.graph.owner:
             self.graph.failed(failure)
@@ -178,21 +179,21 @@ class Node(Generic[FigureT]):
     ) -> bool:
         """Queue action(*args) for the graph thread. Any thread may call this method.
 
-        Skip the callback if the node stops first or active() returns false. When the queue
-        is full, a worker waits for space unless should_block=False requests an immediate False.
-        The graph handles callback exceptions as node failures.
+        The graph skips the action if the node stops first or active() returns false. When the
+        queue is full, a worker waits for space unless should_block=False requests an immediate
+        False. The graph handles exceptions from the action as node failures.
         """
-        run = self.run_token
+        run_token = self.run_token
 
-        def current() -> bool:
-            return run is not None and self.run_token is run and (active is None or active())
+        def is_current() -> bool:
+            return run_token is not None and self.run_token is run_token and (active is None or active())
 
-        return self.graph.queue(partial(action, *args), self, active=current, should_block=should_block)
+        return self.graph.queue(partial(action, *args), self, active=is_current, should_block=should_block)
 
     def background(
         self,
-        work: Callable[[], Result],
-        done: Callable[[Result], object] | None = None,
+        work: Callable[[], Returned],
+        done: Callable[[Returned], object] | None = None,
         *,
         should_keep_latest: bool = False,
         active: Callable[[], bool] | None = None,
@@ -208,26 +209,26 @@ class Node(Generic[FigureT]):
         the graph calls on_error() before it reports the exception.
         """
         if self.background_executor is None:
-            self.background_executor = ThreadPoolExecutor(1, thread_name_prefix=type(self).__name__)
+            self.background_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=type(self).__name__)
         if should_keep_latest:
-            for token, job in list(self.background_jobs.items()):
-                if job.cancel():
+            for token, future in list(self.background_jobs.items()):
+                if future.cancel():
                     del self.background_jobs[token]
         elif len(self.background_jobs) >= BACKLOG:
             raise ValueError("The job queue is full.")
-        run, token = self.run_token, object()
+        run_token, token = self.run_token, object()
 
-        def settle(result: Result | Exception, /, *, failed: bool) -> None:
-            """Deliver the result or raise the worker exception on the graph thread."""
+        def settle(outcome: Returned | Exception, /, *, has_failed: bool) -> None:
+            """Deliver the outcome or raise the worker exception on the graph thread."""
             self.background_jobs.pop(token, None)
-            self.graph.release()
+            self.graph.release_suspended()
             if active is not None and not active():
                 return
             try:
-                if failed:
-                    raise cast("Exception", result)
+                if has_failed:
+                    raise cast("Exception", outcome)
                 if done is not None:
-                    done(cast("Result", result))
+                    done(cast("Returned", outcome))
             except Exception:
                 if on_error is not None:
                     on_error()
@@ -235,10 +236,10 @@ class Node(Generic[FigureT]):
 
         def job() -> None:
             try:
-                result, failed = work(), False
+                outcome, has_failed = work(), False
             except Exception as error:  # noqa: BLE001 - Deliver worker failures on the graph thread.
-                result, failed = error, True
-            self.post(partial(settle, failed=failed), result, active=lambda: self.run_token is run)
+                outcome, has_failed = error, True
+            self.post(partial(settle, has_failed=has_failed), outcome, active=lambda: self.run_token is run_token)
 
         self.background_jobs[token] = self.background_executor.submit(job)
 

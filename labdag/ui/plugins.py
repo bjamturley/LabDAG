@@ -2,8 +2,9 @@
 
 import importlib
 import logging
+from typing import NamedTuple
 
-from PyQt6.QtCore import QProcess, QSettings, Qt, QUrl, pyqtSignal
+from PyQt6.QtCore import QProcess, QSettings, QSize, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QDialog,
@@ -18,17 +19,34 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from labdag.loader import BUNDLED, Plugin, install_command, optional
+from labdag.loader import BUNDLED, Plugin, build_install_command, list_optional_plugins
 from labdag.ui.widgets import icon
 
 log = logging.getLogger(__name__)
 
 # QSettings stores the names of enabled plugins under this key.
 SETTING = "plugins"
+# The size of the dialog when it opens, in pixels.
+DIALOG_SIZE = QSize(720, 420)
+# The narrowest width of the column of plugin names and summaries, and the space between columns and
+# between rows, in pixels.
+TEXT_WIDTH = 260
+COLUMN_SPACING = 12
+ROW_SPACING = 8
+# The width of the column of check marks, and the size of a check mark, in pixels.
+CHECK_WIDTH = 20
+CHECK_SIZE = 18
+# The width of the column of states, in pixels.
+STATUS_WIDTH = 150
+# The most lines and the height of the install output, in pixels.
+OUTPUT_LINES = 500
+OUTPUT_HEIGHT = 120
+# The exit code that the dialog records when the install process fails to run.
+PROCESS_ERROR = -1
 
 
 def enabled_plugins() -> set[str]:
-    """Return the names of the optional plugins the editor loads."""
+    """Returns the names of the optional plugins that the editor loads."""
     return set(QSettings().value(SETTING, [], list))
 
 
@@ -36,8 +54,17 @@ def set_enabled_plugins(names: set[str]):
     QSettings().setValue(SETTING, sorted(names))
 
 
+class PluginRow(NamedTuple):
+    """The widgets of a plugin in the dialog."""
+
+    check: QLabel
+    text: QLabel
+    status: QLabel
+    button: QPushButton
+
+
 class PluginDialog(QDialog):
-    """Enable or disable optional plugins and install their missing dependencies."""
+    """A dialog that enables and disables optional plugins, and installs their missing dependencies."""
 
     changed = pyqtSignal(arguments=[])
 
@@ -46,13 +73,13 @@ class PluginDialog(QDialog):
         self.setWindowTitle("Plugins")
         self.failed = failed if failed is not None else {}
         self.process: QProcess | None = None
-        self.rows: dict[str, tuple[QLabel, QLabel, QLabel, QPushButton]] = {}
+        self.rows: dict[str, PluginRow] = {}
         layout = QVBoxLayout(self)
         self.grid = QGridLayout()
         self.grid.setColumnStretch(1, 1)
-        self.grid.setColumnMinimumWidth(1, 260)
-        self.grid.setHorizontalSpacing(12)
-        self.grid.setVerticalSpacing(8)
+        self.grid.setColumnMinimumWidth(1, TEXT_WIDTH)
+        self.grid.setHorizontalSpacing(COLUMN_SPACING)
+        self.grid.setVerticalSpacing(ROW_SPACING)
         page = QWidget()
         page.setLayout(self.grid)
         scroll = QScrollArea()
@@ -62,8 +89,8 @@ class PluginDialog(QDialog):
         layout.addWidget(scroll)
         self.output = QPlainTextEdit()
         self.output.setReadOnly(True)
-        self.output.setMaximumBlockCount(500)
-        self.output.setFixedHeight(120)
+        self.output.setMaximumBlockCount(OUTPUT_LINES)
+        self.output.setFixedHeight(OUTPUT_HEIGHT)
         self.output.hide()
         layout.addWidget(self.output)
         folder = QPushButton(icon("open"), "Plugins Folder")
@@ -74,7 +101,7 @@ class PluginDialog(QDialog):
         footer.addStretch()
         footer.addWidget(folder)
         layout.addLayout(footer)
-        self.resize(720, 420)
+        self.resize(DIALOG_SIZE)
         self.refresh()
 
     def open_folder(self):
@@ -88,14 +115,14 @@ class PluginDialog(QDialog):
                 widget.deleteLater()
         self.rows.clear()
         enabled = enabled_plugins()
-        for row, plugin in enumerate(optional()):
+        for row, plugin in enumerate(list_optional_plugins()):
             is_enabled = plugin.name in enabled
             missing = plugin.missing
             check = QLabel()
-            check.setFixedWidth(20)
+            check.setFixedWidth(CHECK_WIDTH)
             check.setAccessibleName(f"{plugin.title} {'enabled' if is_enabled else 'disabled'}")
             if is_enabled:
-                check.setPixmap(icon("check").pixmap(18, 18))
+                check.setPixmap(icon("check").pixmap(CHECK_SIZE, CHECK_SIZE))
             text = QLabel(f"<b>{plugin.title}</b><br>{plugin.summary}")
             text.setWordWrap(True)
             text.setTextFormat(Qt.TextFormat.RichText)
@@ -108,7 +135,7 @@ class PluginDialog(QDialog):
             status = QLabel(detail)
             status.setStyleSheet("color: palette(mid);")
             status.setWordWrap(True)
-            status.setFixedWidth(150)
+            status.setFixedWidth(STATUS_WIDTH)
             action = "Install" if missing and plugin.extra else "Enable"
             button = QPushButton("Disable" if is_enabled else action)
             button.setAccessibleName(f"{plugin.title} {button.text().lower()}")
@@ -117,27 +144,28 @@ class PluginDialog(QDialog):
                 button.clicked.connect(lambda _, plugin=plugin: self.set_plugin_enabled(plugin, is_enabled=False))
             else:
                 button.clicked.connect(lambda _, plugin=plugin: self.install(plugin))
-            for column, widget in enumerate((check, text, status, button)):
+            plugin_row = PluginRow(check, text, status, button)
+            for column, widget in enumerate(plugin_row):
                 self.grid.addWidget(widget, row, column, Qt.AlignmentFlag.AlignTop)
-            self.rows[plugin.name] = check, text, status, button
+            self.rows[plugin.name] = plugin_row
         self.grid.setRowStretch(len(self.rows), 1)
 
     def install(self, plugin: Plugin):
         """Fetches the libraries that a plugin lacks, then turns it on."""
         if plugin.missing and plugin.extra and self.process is None:
-            command, folder = install_command(plugin.extra)
+            command, folder = build_install_command(plugin.extra)
             self.output.clear()
             self.output.show()
             self.output.appendPlainText(" ".join(command))
             self.process = QProcess(self)
             self.process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
             self.process.readyReadStandardOutput.connect(self.read)
-            self.process.finished.connect(lambda code, _: self.installed_libraries(plugin, code))
-            self.process.errorOccurred.connect(lambda error: self.installed_libraries(plugin, -1, str(error)))
+            self.process.finished.connect(lambda code, _: self.finish_install(plugin, code))
+            self.process.errorOccurred.connect(lambda error: self.finish_install(plugin, PROCESS_ERROR, str(error)))
             if folder:
                 self.process.setWorkingDirectory(folder)
             for row in self.rows.values():
-                row[3].setEnabled(False)
+                row.button.setEnabled(False)
             self.process.start(command[0], command[1:])
             return
         self.set_plugin_enabled(plugin, is_enabled=True)
@@ -149,8 +177,8 @@ class PluginDialog(QDialog):
         if output:
             self.output.appendPlainText(output.rstrip("\n"))
 
-    def installed_libraries(self, plugin: Plugin, code: int, error: str = ""):
-        """Turns the plugin on once its libraries installed, or shows why they did not."""
+    def finish_install(self, plugin: Plugin, code: int, error: str = ""):
+        """Turns the plugin on after its libraries install, or shows why the install failed."""
         if self.process is None:
             return
         self.read()
@@ -163,7 +191,7 @@ class PluginDialog(QDialog):
             reason = error or f"exit code {code}"
             log.error("Installing %s failed: %s", plugin.name, reason)
             self.refresh()
-            self.rows[plugin.name][2].setText(f"Install failed: {reason}")
+            self.rows[plugin.name].status.setText(f"Install failed: {reason}")
 
     def set_plugin_enabled(self, plugin: Plugin, *, is_enabled: bool):
         names = enabled_plugins()

@@ -16,7 +16,9 @@ from labdag.ui.chips import Chip
 if TYPE_CHECKING:
     from labdag.ui.scene import Scene
 
+# The number of edits that `undo` can take back.
 UNDOS = 100
+# Marks a part of the canvas that one side of an edit lacks.
 ABSENT = object()
 
 
@@ -26,7 +28,8 @@ def differences(before: dict, after: dict) -> dict:
     for key in before | after:
         old, new = before.get(key, ABSENT), after.get(key, ABSENT)
         # An input holds the same object while its value stays.
-        if (old is not new) if key[1] == "value" else (old != new):
+        is_changed = old is not new if key[1] == "value" else old != new
+        if is_changed:
             changes[key] = old, new
     return changes
 
@@ -64,15 +67,15 @@ class History:
 
     def begin(self: Scene) -> bool:
         """Starts an edit that `commit` ends. Returns False inside another edit, which it joins."""
-        if self.before is not None:
+        if self.edit_start_state is not None:
             return False
-        self.before = self.state()
+        self.edit_start_state = self.state()
         return True
 
     def commit(self: Scene):
         """Ends an edit and keeps what it changed, for `undo`."""
         self.prune_ties()
-        before, self.before = self.before, None
+        before, self.edit_start_state = self.edit_start_state, None
         if before is None:
             return
         self.record(differences(before, self.state()))
@@ -96,13 +99,13 @@ class History:
 
     def undo(self: Scene):
         """Takes back the latest edit."""
-        if self.undos and self.before is None:
+        if self.undos and self.edit_start_state is None:
             self.redos.append(self.undos.pop())
             self.restore(self.redos[-1], 0)
 
     def redo(self: Scene):
         """Makes the edit that `undo` took back last."""
-        if self.redos and self.before is None:
+        if self.redos and self.edit_start_state is None:
             self.undos.append(self.redos.pop())
             self.restore(self.undos[-1], 1)
 
@@ -114,15 +117,15 @@ class History:
         loop or join ports whose types disagree by now.
         """
         target = {key: values[side] for key, values in changes.items()}
-        styles = {key[0]: look for key, look in target.items() if key[1] == "look"}
-        self.discard([element for element, look in styles.items() if look is ABSENT])
-        returned = [element for element, look in styles.items() if look is not ABSENT and element not in self.styles]
+        looks = {key[0]: look for key, look in target.items() if key[1] == "look"}
+        self.discard([element for element, look in looks.items() if look is ABSENT])
+        returned = [element for element, look in looks.items() if look is not ABSENT and element not in self.styles]
         self.graph.readmit([element for element in returned if isinstance(element, ld.Node)], [])
         for element in returned:
             self.styles[element] = {}
         # A node that returns kept its stacks, its files, its locks, and its values.
         kept = {key: value for key, value in target.items() if value is not ABSENT and key[0] in self.styles}
-        # Rebuild the canvas items for these elements.
+        # The elements whose canvas items the restore builds again.
         rebuilt = set(returned)
         for (node, part, *_), stacks in kept.items():
             if part == "stacks" and node not in returned:
@@ -131,7 +134,8 @@ class History:
         if (None, "links") in target:
             links, others = list(target[None, "links"]), changes[None, "links"][1 - side]
             if tuple(self.graph.links) != others:
-                # Links changed since the edit. They stay, but for those that the edit made.
+                # The links changed after the edit. The current links stay, except those that the
+                # other side has and this side lacks, and the links of this side return.
                 links = [link for link in self.graph.links if link in links or link not in others]
                 links += [link for link in target[None, "links"] if link not in links]
             try:
@@ -167,8 +171,8 @@ class History:
             for tie in self.ties:
                 if tie not in ties:
                     self.removeItem(tie)
-            for tie, (links, x, y, level) in ties.items():
-                tie.links, tie.level = dict(links), level
+            for tie, (tie_links, x, y, level) in ties.items():
+                tie.links, tie.level = dict(tie_links), level
                 tie.setPos(x, y)
                 tie.resize()
                 if tie.scene() is not self:
@@ -182,7 +186,7 @@ class History:
             for note, (look, x, y, level) in notes.items():
                 note.look, note.level = dict(look), level
                 note.setPlainText(look["text"])
-                note.dress()
+                note.apply_look()
                 note.setPos(x, y)
                 if note.scene() is not self:
                     self.addItem(note)

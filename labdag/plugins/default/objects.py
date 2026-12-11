@@ -43,7 +43,7 @@ class CollectionInput(ld.In):
             raise ValueError(f"{self.name} expects {self.type.name} values.")
 
 
-def newest(collection: list | np.ndarray | None, size: float | None) -> list | np.ndarray | None:
+def keep_newest(collection: list | np.ndarray | None, size: float | None) -> list | np.ndarray | None:
     if size is None or collection is None:
         return collection
     values = collection if isinstance(collection, list) else np.atleast_1d(collection)
@@ -53,48 +53,48 @@ def newest(collection: list | np.ndarray | None, size: float | None) -> list | n
     return kept.copy() if isinstance(kept, np.ndarray) else kept
 
 
-def collector(
-    kind_id: str, kind: ld.DataType, item_type: ld.DataType, empty: list | np.ndarray, add: Callable
+def make_collector(
+    kind_id: str, kind: ld.DataType, element_type: ld.DataType, empty: list | np.ndarray, add: Callable
 ) -> type[ld.ObjectNode]:
-    """Builds a collection from individual arrivals or accepts a whole collection."""
+    """Returns a node class that builds a collection from single arrivals or accepts a whole collection."""
 
     class Collector(ld.ObjectNode):
         KIND = kind_id
         value = CollectionInput(kind)
-        append = ld.In(item_type)
+        append = ld.In(element_type)
         size = ld.In(ld.Number, None)
         clear = ld.In(ld.Trigger)
         out = ld.Out(kind, like="value", should_show_value=True)
 
         def __init__(self, graph: ld.Graph) -> None:
             super().__init__(graph)
-            self.items = empty.copy()
+            self.collected = empty.copy()
             self.last_size = None
 
         def hidden_ports(self) -> set[str]:
             return {"append", "clear"} if self.uses_value else set()
 
         def update(self, ports: set[str]) -> None:
-            supplied = self.uses_value
+            is_supplied = self.uses_value
             size = self.size
-            changed = (
+            should_send = (
                 "out" not in self.sent
                 or "value" in ports
                 or size != self.last_size
-                or (not supplied and bool(ports & {"clear", "append"}))
+                or (not is_supplied and bool(ports & {"clear", "append"}))
             )
-            if not changed:
+            if not should_send:
                 return
             self.last_size = size
             if size is not None and (not float(size).is_integer() or size < 0):
                 raise ValueError("Size must be blank or a nonnegative whole number.")
-            if not supplied:
+            if not is_supplied:
                 if "clear" in ports:
-                    self.items = empty.copy()
+                    self.collected = empty.copy()
                 if "append" in ports:
-                    self.items = add(self.items, self.append)
-            self.items = newest(self.items, size)
-            collection = newest(self.value, size) if supplied else self.items
+                    self.collected = add(self.collected, self.append)
+            self.collected = keep_newest(self.collected, size)
+            collection = keep_newest(self.value, size) if is_supplied else self.collected
             if isinstance(collection, np.ndarray) and kind == ld.List:
                 collection = np.atleast_1d(collection).tolist()
             self.out = collection
@@ -107,8 +107,8 @@ def collector(
     return Collector
 
 
-List = collector("labdag.list", ld.List, ld.Any, [], lambda items, value: [*items, value])
-Array = collector("labdag.array", ld.Array, ld.Number, np.zeros(0), np.append)
+List = make_collector("labdag.list", ld.List, ld.Any, [], lambda collected, value: [*collected, value])
+Array = make_collector("labdag.array", ld.Array, ld.Number, np.zeros(0), np.append)
 
 
 class Record(ld.Node["RecordView"]):
@@ -222,7 +222,7 @@ class Table(TablePreview, ld.ObjectNode):
             self.history.clear()
             self.cleared_rows += self.row_count
             self.row_count = 0
-        append = any(entry.has_changed(ports, "value") for entry in self.columns)
+        should_append = any(entry.has_changed(ports, "value") for entry in self.columns)
         history, columns = {}, {}
         entries = self.columns
         labels = [
@@ -233,16 +233,16 @@ class Table(TablePreview, ld.ObjectNode):
         ]
         for entry, name in zip(entries, distinct_names(labels), strict=True):
             log = self.history.get(entry.key) or LogColumn(self.row_count)
-            if append:
+            if should_append:
                 log.append(entry.value)
             history[entry.key] = log
             columns[name] = log.snapshot()
         if tuple(history) != tuple(self.history):
             self.log_token = object() if not self.row_count else None
         self.history = history
-        if append:
+        if should_append:
             self.row_count += 1
-        if append and any(
+        if should_append and any(
             type(entry.value) not in (int, float, bool, str, bytes, type(None))
             and not isinstance(entry.value, IMMUTABLE)
             for entry in entries
@@ -293,13 +293,13 @@ class Signal(ld.Node["Chart"]):
 
 
 class Bundle(ld.Node):
-    """A trigger on the input sends all items together through their value outputs."""
+    """A trigger on the input sends all entries together through their value outputs."""
 
     KIND = "labdag.bundle"
     trigger = ld.In(ld.Trigger, place="header")
-    items = ld.Stack(value=ld.In(ld.Any), out=ld.Out(ld.Any, like="value"))
+    entries = ld.Stack(value=ld.In(ld.Any), out=ld.Out(ld.Any, like="value"))
 
     def update(self, ports: set[str]):
         if "trigger" in ports:
-            for item in self.items:
-                item.out = item.value
+            for entry in self.entries:
+                entry.out = entry.value

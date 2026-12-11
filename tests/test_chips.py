@@ -95,7 +95,7 @@ def chips(scene: Scene) -> list[Chip]:
 def test_create_chip_shows_for_selected_nodes_that_links_join():
     window = Window(PLUGINS)
     window.show()
-    scene, creator = window.scene, window.view.creator
+    scene, creator = window.scene, window.view.create_button
     for cls, place in ((Feed, (0, 0)), (Feed, (0, 200)), (Sum, (300, 100))):
         scene.add(cls, QPointF(*place))
     first, second, total = scene.graph.nodes
@@ -222,10 +222,11 @@ def test_value_set_on_a_chip_reaches_the_node_inside():
     scene.graph.pause()
 
 
-@pytest.mark.parametrize("remember_file", [False, True])
+@pytest.mark.parametrize("has_remembered_file", [False, True])
 @pytest.mark.usefixtures("app")
-def test_chip_can_disconnect_an_array_source_from_a_signal_transform(*, tmp_path: pathlib.Path, remember_file: bool):
-
+def test_chip_can_disconnect_an_array_source_from_a_signal_transform(
+    *, tmp_path: pathlib.Path, has_remembered_file: bool
+):
     scene = Scene(
         {
             "objects": [Array],
@@ -249,7 +250,7 @@ def test_chip_can_disconnect_an_array_source_from_a_signal_transform(*, tmp_path
         scene.node_items[node].setSelected(True)
     scene.chip()
     chip = selected_element(scene)
-    if remember_file:
+    if has_remembered_file:
         path = tmp_path / "source.wav"
         sf.write(path, np.array([0.25, 0.5, 0.75]), 8000)
         scene.select_file(gain, "signal", str(path))
@@ -268,7 +269,7 @@ def test_chip_can_disconnect_an_array_source_from_a_signal_transform(*, tmp_path
     assert signal is not None
     assert signal.parentItem() is scene.node_items[chip]
     assert graph.resolve(gain, "out").name == "Signal"
-    if remember_file:
+    if has_remembered_file:
         assert length.sent["out"] == 3
         sent = gain.sent["out"]
         assert isinstance(sent, Signal)
@@ -283,16 +284,16 @@ def test_enter_shows_the_inside_of_a_chip_and_escape_leads_back(app: QApplicatio
     window.show()
     scene, view = window.scene, window.view
     first, _, total, _, chip = adder(scene)
-    assert view.saver.isVisible()
+    assert view.save_button.isVisible()
     assert not view.pill.isVisible()
     scene.clearSelection()
-    assert not view.saver.isVisible()
+    assert not view.save_button.isVisible()
     opener = scene.node_items[chip].opener
     assert opener is not None
     opener.click()
     QTest.qWait(20)
     assert scene.level is chip
-    assert view.saver.isVisible()
+    assert view.save_button.isVisible()
     assert [element for element, item in scene.node_items.items() if item.isVisible()] == [
         first,
         total,
@@ -405,7 +406,7 @@ def test_chip_in_a_chip_returns_from_a_file_a_delete_and_a_copy():
     first, second, total, last, inner = adder(scene)
     for element in (inner, last):
         scene.node_items[element].setSelected(True)
-    assert scene.joined()
+    assert scene.is_selection_joined()
     scene.chip()
     outer = selected_element(scene)
     assert isinstance(outer, Chip)
@@ -455,9 +456,9 @@ def test_chip_in_a_chip_returns_from_a_file_a_delete_and_a_copy():
     assert scene.node_items[inner].isVisible()
 
 
-@pytest.mark.parametrize("saved_canvas", [False, True])
+@pytest.mark.parametrize("has_saved_canvas", [False, True])
 def test_save_shortcut_updates_the_open_chip(
-    *, app: QApplication, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, saved_canvas: bool
+    *, app: QApplication, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, has_saved_canvas: bool
 ):
     window = Window(PLUGINS)
     window.show()
@@ -465,7 +466,7 @@ def test_save_shortcut_updates_the_open_chip(
     first, _, _, _, chip = adder(scene)
     scene.save_chip(chip, "Adder")
     canvas = tmp_path / "canvas.dag"
-    if saved_canvas:
+    if has_saved_canvas:
         window.write(str(canvas))
 
     scene.enter(chip)
@@ -483,7 +484,7 @@ def test_save_shortcut_updates_the_open_chip(
     assert len(saved["nodes"]) == 2
     assert saved["nodes"][0]["values"]["value"] == 42
     window.close()
-    if saved_canvas:
+    if has_saved_canvas:
         assert json.loads(canvas.read_text()) == scene.dump()
     else:
         assert window.file is None
@@ -515,16 +516,16 @@ def test_open_packaged_example_saves_a_new_canvas(tmp_path: pathlib.Path, monkey
     monkeypatch.setattr("labdag.ui.window.BUNDLED", examples)
     window = Window(PLUGINS)
     template = examples / "Example.dag"
-    data = window.scene.dump()
-    library.store(template, data)
+    original = window.scene.dump()
+    library.store(template, original)
     window.load(str(template))
     window.scene.add(Feed, QPointF())
     assert window.file is None
-    assert not window.saver.isActive()
+    assert not window.autosave_timer.isActive()
     copy = tmp_path / "My example.dag"
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args: (str(copy), ""))
     window.save()
-    assert json.loads(template.read_text()) == data
+    assert json.loads(template.read_text()) == original
     assert json.loads(copy.read_text())["nodes"][0]["kind"] == Feed.KIND
     window.close()
 
@@ -543,8 +544,8 @@ def test_chip_shelf_saves_and_loads_paths_relative_to_the_chip_file():
     scene.send(record, "path", str(path))
     chip = scene.create_chip([record], None)
     scene.save_chip(chip, "Reader")
-    data = json.loads(library.chip_file("Reader").read_text())
-    assert data["nodes"][0]["values"]["path"] == path.name
+    saved = json.loads(library.chip_file("Reader").read_text())
+    assert saved["nodes"][0]["values"]["path"] == path.name
     reopened = Scene(plugins)
     reopened.insert_chip("Reader", QPointF())
     inserted = reopened.graph.nodes[0]
@@ -556,17 +557,17 @@ def test_chip_shelf_saves_and_loads_paths_relative_to_the_chip_file():
 def test_open_library_chip_requires_an_explicit_save(monkeypatch: pytest.MonkeyPatch):
     window = Window(PLUGINS)
     path = library.CHIPS / "Adder.dag"
-    data = window.scene.dump() | {"appearance": {"color": "#235789"}}
-    library.store(path, data)
+    original = window.scene.dump() | {"appearance": {"color": "#235789"}}
+    library.store(path, original)
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args: (str(path), ""))
     window.open()
     window.scene.add(Feed, QPointF())
     QTest.qWait(SETTLE + 100)
-    assert json.loads(path.read_text()) == data
+    assert json.loads(path.read_text()) == original
     window.save()
     saved = json.loads(path.read_text())
     assert len(saved["nodes"]) == 1
-    assert saved["appearance"] == data["appearance"]
+    assert saved["appearance"] == original["appearance"]
     window.scene.add(Feed, QPointF())
     assert window.close()
     assert json.loads(path.read_text()) == saved
@@ -604,7 +605,7 @@ def test_graph_autosave_keeps_chip_edits_local_to_the_canvas(
     canvas = tmp_path / "canvas.dag"
     window.write(str(canvas))
     monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_options: ("Adder", True))
-    view.saver.click()
+    view.save_button.click()
     file = library.CHIPS / "Adder.dag"
     saved = json.loads(file.read_text(encoding="utf-8"))
     assert chip.name == "Adder"
@@ -614,19 +615,19 @@ def test_graph_autosave_keeps_chip_edits_local_to_the_canvas(
     assert [node["position"] for node in saved["nodes"]] == [[0.0, 0.0], [300.0, 100.0]]
     opened = Scene.from_data(PLUGINS, saved)
     assert len(opened.graph.nodes) == 2
-    assert all(i.isVisible() for i in opened.node_items.values())
+    assert all(item.isVisible() for item in opened.node_items.values())
 
     app.processEvents()
     panel = view.shelf.parentWidget()
     expanded = panel.size()
-    assert view.chips.isChecked()
+    assert view.chips_button.isChecked()
     assert view.shelf.isVisible()
-    view.chips.click()
+    view.chips_button.click()
     QTest.qWait(20)
     assert not view.shelf.isVisible()
     assert panel.width() == expanded.width()
     assert panel.height() < expanded.height()
-    view.chips.click()
+    view.chips_button.click()
     add, rename, color, delete = view.shelf.findChildren(QToolButton)
     assert view.shelf.isVisible()
     assert add.text() == "Adder"
@@ -671,7 +672,7 @@ def test_chip_menu_edits_saved_appearance(monkeypatch: pytest.MonkeyPatch):
     scene.save_chip(chip, "Adder")
     original = scene.dump()
     scene.enter(chip)
-    view.refresh_chip_shelf(on=True)
+    view.refresh_chip_shelf(is_open=True)
 
     def click(label: str) -> None:
         buttons = view.shelf.findChildren(QToolButton)
@@ -717,7 +718,7 @@ def test_new_chip_library_keeps_edits_and_deletions_in_user_copies(
     files = library.configurations()
     assert set(files) == {"Counter Gate", "Input Switch", "Range"}
     for path in files.values():
-        assert library.in_library(path)
+        assert library.is_in_library(path)
         assert path.read_bytes() == (library.BUNDLED / path.name).read_bytes()
     original = (library.BUNDLED / "Range.dag").read_bytes()
     library.store(library.chip_file("Range"), {"title": "User edit"})
@@ -799,9 +800,9 @@ def test_failed_chip_import_restores_the_running_canvas(monkeypatch: pytest.Monk
     failures = []
     scene.failed.connect(failures.append)
     records = [before["nodes"][0] | {"kind": cls.KIND} for cls in (Stream, Feed)]
-    data = before | {"nodes": records}
+    broken = before | {"nodes": records}
     path = library.CHIPS / "Broken.dag"
-    library.store(path, data)
+    library.store(path, broken)
     with monkeypatch.context() as patch:
         patch.setattr(Scene, "create_chip", fail)
         scene.insert_chip("Broken", QPointF())
@@ -812,12 +813,12 @@ def test_failed_chip_import_restores_the_running_canvas(monkeypatch: pytest.Monk
         ({"ties": [{"position": [None, 5], "links": []}]}, "coordinates"),
         ({"chips": [{"name": None, "position": [0, 0], "chip": -1}]}, "chip index"),
     ):
-        library.store(path, data | change)
+        library.store(path, broken | change)
         scene.insert_chip("Broken", QPointF())
         assert message in failures[-1]
         assert calls == ["start", "stop"]
     records[1]["position"] = [None, 10]
-    library.store(path, data)
+    library.store(path, broken)
     scene.insert_chip("Broken", QPointF())
     assert "coordinates" in failures[-1]
     assert calls == ["start", "stop"]

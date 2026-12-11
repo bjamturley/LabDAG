@@ -15,8 +15,11 @@ from PyQt6.QtCore import (
 from PyQt6.QtWidgets import QGraphicsSceneDragDropEvent
 
 import labdag as ld
-from labdag.ui.canvas_style import GRID
+from labdag.ui.canvas_style import FILE_PREVIEW_LAYER, GRID
 from labdag.ui.items import NodeItem
+
+# The opacity of a node that previews a dropped file.
+PREVIEW_OPACITY = 0.7
 
 if TYPE_CHECKING:
     from labdag.ui.scene import Scene
@@ -24,7 +27,7 @@ if TYPE_CHECKING:
 
 class FileDrop:
     def set_plugins(self: Scene, plugins: Mapping[str, Sequence[type[ld.Node]]]):
-        """Use these plugins for node selection and file drops on the canvas."""
+        """Sets the plugins that the node menus and the file drops on the canvas offer."""
         self.clear_file_previews()
         self.plugins = plugins
         # The node and the input that take a dropped file, by its suffix or its media category,
@@ -35,8 +38,8 @@ class FileDrop:
         for cls in chain.from_iterable(plugins.values()):
             for name, port in cls.ports.items():
                 if isinstance(port, ld.In) and port.drop_files:
-                    folders = isinstance(port, ld.FileInput) and port.is_directory
-                    targets = self.folder_nodes if folders else self.file_nodes
+                    is_folder = isinstance(port, ld.FileInput) and port.is_directory
+                    targets = self.folder_nodes if is_folder else self.file_nodes
                     for match in port.drop_files:
                         if callable(match):
                             self.file_tests.append((match, (cls, name)))
@@ -44,15 +47,18 @@ class FileDrop:
                             targets[match] = cls, name
 
     def file_node(self: Scene, path: pathlib.Path) -> tuple[type[ld.Node], str] | None:
-        """Match a folder by its contents or a file by a test, its suffix, or its media type."""
+        """Finds the node and the input that take a path.
+
+        A folder matches by its contents. A file matches by a test, its suffix, or its media type.
+        """
         if path.is_dir():
             return next(
-                (node for marker, node in self.folder_nodes.items() if (path / marker).is_file()),
+                (target for marker, target in self.folder_nodes.items() if (path / marker).is_file()),
                 None,
             )
-        for test, node in self.file_tests:
+        for test, target in self.file_tests:
             if test(path):
-                return node
+                return target
         suffixes = path.suffixes
         for index in range(len(suffixes)):
             if match := self.file_nodes.get("".join(suffixes[index:]).lower()):
@@ -95,8 +101,8 @@ class FileDrop:
             node = self.graph.create_for_file(cls, port, str(path))
             item = NodeItem(node, self, {})
             self.update_ports(item)
-            item.setOpacity(0.7)
-            item.setZValue(2)
+            item.setOpacity(PREVIEW_OPACITY)
+            item.setZValue(FILE_PREVIEW_LAYER)
             self.addItem(item)
             self.file_previews.append(item)
         if self.file_previews:
@@ -136,6 +142,6 @@ class FileDrop:
                 self.node_items[item.node] = item
                 item.setOpacity(1)
                 item.setSelected(True)
-                self.front(item)
+                self.bring_to_front(item)
         self.rewire()
         self.edited.emit()

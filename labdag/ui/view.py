@@ -12,6 +12,7 @@ from html import escape
 from PyQt6.QtCore import (
     QEvent,
     QLineF,
+    QMargins,
     QModelIndex,
     QPoint,
     QPointF,
@@ -89,8 +90,84 @@ set_max_touchpad_sensitivity = (
 HISTORY = 50
 # The smallest and the largest scale of the view.
 ZOOM = (0.1, 4.0)
+# The factor by which one notch of the wheel scales the view.
+ZOOM_STEP = 1.15
+# The angle delta of one wheel notch. Qt counts eighths of a degree, and a notch turns 15 degrees.
+WHEEL_NOTCH = 120
 # The key that adds a note at the pointer.
 ADD_NOTE = QKeySequence("N")
+# The height of the chip pill, in pixels.
+PILL_HEIGHT = 28
+# The space between the edge of the chip pill and its breadcrumb: the padding and the border, in pixels.
+PILL_INSET = QMargins(12, 1, 12, 1)
+# The narrowest width of the chip pill, and the width that the pill adds to its breadcrumb, in pixels.
+PILL_WIDTH = 72
+PILL_ROOM = 32
+# The narrowest width of the chip pill while the user edits the title, in pixels.
+PILL_EDIT_WIDTH = 150
+# The points that the name of a search result adds to the font size.
+RESULT_NAME_GROWTH = 3
+# The padding around the name and the path of a search result, in pixels.
+RESULT_PADDING = QMargins(12, 7, 12, 7)
+# The gap between the name and the path of a search result, in pixels.
+RESULT_GAP = 2
+# The opacity of the path of a search result that the user did not select.
+RESULT_PATH_OPACITY = 0.72
+# The widest that the node search grows, in pixels.
+SEARCH_WIDTH = 480
+# The space around the search field and the results, and between them, in pixels.
+SEARCH_MARGINS = QMargins(8, 5, 8, 5)
+SEARCH_SPACING = 2
+# The most results that the search shows before it scrolls.
+SEARCH_ROWS = 6
+# The space between the search results and the bottom of the view, in pixels.
+SEARCH_CLEARANCE = 12
+# The side of the icons that the view draws for its tool buttons, in pixels.
+TOOL_ICON = 16
+# The color and the width of the lines in the tool icons.
+TOOL_INK = "#404040"
+TOOL_STROKE = 1.5
+# The offsets of the lines in the grid icon, in pixels.
+GRID_ICON_LINES = (2, 8, 14)
+# The strap in the zip tie icon, its corner radius, and its fill, in pixels.
+STRAP = QRectF(6, 2, 4, 12)
+STRAP_RADIUS = 1
+STRAP_FILL = "#afc0ce"
+# The left end of the lines in the note icon, and the height and the right end of each line, in pixels.
+NOTE_ICON_LEFT = 3
+NOTE_ICON_LINES = ((4, 13), (8, 13), (12, 9))
+# The space inside the chip panel and between its parts, in pixels.
+SHELF_MARGINS = QMargins(6, 6, 6, 6)
+SHELF_SPACING = 4
+# The space above the chip rows, in pixels.
+SHELF_TOP = 4
+# The space between the chip rows, and between the buttons of a row, in pixels.
+CHIP_ROW_SPACING = 2
+# The space after the name in a chip row, in pixels.
+CHIP_NAME_GAP = 8
+# The size of the buttons in a chip row, and of their icons, in pixels.
+CHIP_BUTTON = QSize(28, 28)
+CHIP_ICON = QSize(18, 18)
+# The narrowest width of the header of the chip panel, in pixels.
+SHELF_WIDTH = 170
+# The color swatch of a chip row: its icon size, the pixel ratio of its pixmap, its dot, and the width
+# of the outline, in pixels.
+SWATCH = QSize(14, 14)
+SWATCH_PIXEL_RATIO = 2
+SWATCH_DOT = QRectF(1, 3, 8, 8)
+SWATCH_OUTLINE = 0.75
+# The factor, in percent, by which the window color darkens to mark a chip without its own color.
+PLAIN_CHIP_SHADE = 110
+# The color that the color dialog starts from for a chip without its own color.
+PLAIN_CHIP_COLOR = "#d0d0d0"
+# The number of the second chip that takes a name, as in "Name (2)".
+FIRST_DUPLICATE = 2
+# The color and the width of the wires that a zip tie stroke crosses.
+CROSSED_WIRE = "#2379ae"
+CROSSED_WIRE_WIDTH = 3
+# The color of the zip tie stroke.
+STROKE_INK = "#384756"
+# The style of the chip panel.
 SHELF = """
 QFrame#chipPanel { background: palette(base); border: 1px solid palette(mid); border-radius: 7px; }
 QFrame#chipRows { border-top: 1px solid palette(midlight); }
@@ -150,7 +227,7 @@ class ChipPill(QLineEdit):
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setAccessibleName("Current chip")
         self.setToolTip("Click to return to the top level. Double-click to edit the title.")
-        self.setFixedHeight(28)
+        self.setFixedHeight(PILL_HEIGHT)
         self.breadcrumb = QLabel(self)
         self.breadcrumb.setTextFormat(Qt.TextFormat.RichText)
         self.breadcrumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -179,8 +256,8 @@ class ChipPill(QLineEdit):
         arrow = f' <img src="{escape(url)}" width="12" height="12" style="vertical-align: middle"> '
         trail = arrow.join(map(escape, path))
         self.breadcrumb.setText(f'<span style="white-space: pre">{trail}</span>')
-        self.setFixedWidth(max(72, self.breadcrumb.sizeHint().width() + 32))
-        self.breadcrumb.setGeometry(self.rect().adjusted(12, 1, -12, -1))
+        self.setFixedWidth(max(PILL_WIDTH, self.breadcrumb.sizeHint().width() + PILL_ROOM))
+        self.breadcrumb.setGeometry(self.rect().marginsRemoved(PILL_INSET))
         self.show_breadcrumb()
         self.setVisible(bool(path))
 
@@ -204,7 +281,7 @@ class ChipPill(QLineEdit):
             self.setReadOnly(False)
             self.breadcrumb.hide()
             self.setCursor(Qt.CursorShape.IBeamCursor)
-            self.setFixedWidth(max(150, self.width()))
+            self.setFixedWidth(max(PILL_EDIT_WIDTH, self.width()))
             self.setText(self.path[-1])
             self.setFocus()
             self.selectAll()
@@ -234,19 +311,20 @@ class ChipPill(QLineEdit):
 
 
 class NodeResult(QStyledItemDelegate):
-    """Draws the component name above its menu path."""
+    """Draws the name of a node above its menu path."""
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
         self.name_font = QFont(parent.font())
-        self.name_font.setPointSizeF(QFontInfo(self.name_font).pointSizeF() + 3)
+        self.name_font.setPointSizeF(QFontInfo(self.name_font).pointSizeF() + RESULT_NAME_GROWTH)
         self.name_font.setBold(True)
         self.name_metrics = QFontMetrics(self.name_font, parent)
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
         if not index.data(Qt.ItemDataRole.AccessibleDescriptionRole):
             return super().sizeHint(option, index)
-        return QSize(0, 14 + self.name_metrics.height() + 2 + option.fontMetrics.height())
+        padding = RESULT_PADDING.top() + RESULT_PADDING.bottom()
+        return QSize(0, padding + self.name_metrics.height() + RESULT_GAP + option.fontMetrics.height())
 
     def paint(self, painter: QPainter | None, option: QStyleOptionViewItem, index: QModelIndex) -> None:
         path = index.data(Qt.ItemDataRole.AccessibleDescriptionRole)
@@ -262,9 +340,9 @@ class NodeResult(QStyledItemDelegate):
             return
         widget_style.drawControl(QStyle.ControlElement.CE_ItemViewItem, style, painter, style.widget)
 
-        selected = style.state & QStyle.StateFlag.State_Selected
-        ink = style.palette.highlightedText() if selected else style.palette.text()
-        rect = style.rect.adjusted(12, 7, -12, -7)
+        is_selected = bool(style.state & QStyle.StateFlag.State_Selected)
+        ink = style.palette.highlightedText() if is_selected else style.palette.text()
+        rect = style.rect.marginsRemoved(RESULT_PADDING)
         painter.save()
         painter.setPen(ink.color())
         painter.setFont(self.name_font)
@@ -275,11 +353,11 @@ class NodeResult(QStyledItemDelegate):
             self.name_metrics.elidedText(name, elide, rect.width()),
         )
         painter.setFont(style.font)
-        if not selected:
-            painter.setOpacity(0.72)
+        if not is_selected:
+            painter.setOpacity(RESULT_PATH_OPACITY)
         painter.drawText(
             rect.left(),
-            rect.top() + self.name_metrics.height() + 2 + style.fontMetrics.ascent(),
+            rect.top() + self.name_metrics.height() + RESULT_GAP + style.fontMetrics.ascent(),
             style.fontMetrics.elidedText(path, elide, rect.width()),
         )
         painter.restore()
@@ -288,23 +366,29 @@ class NodeResult(QStyledItemDelegate):
 class NodeSearch(QWidget):
     """Finds a node to add, or a node on the canvas to show.
 
-    Opened for a wire that the user let go on the background, it lists the nodes that take the
-    wire, adds the chosen one at that place, and links it.
+    For a wire that the user lets go on the background, the search lists the nodes that take
+    the wire, adds the chosen one at that place, and links it.
     """
 
     def __init__(self, view: View, menus: Iterable[QWidget]):
         flags = Qt.WindowType
         super().__init__(view, flags.Popup | flags.FramelessWindowHint | flags.NoDropShadowWindowHint)
         self.view = view
-
-        def entries(menu: QWidget, path: tuple = ()) -> Iterator[tuple[str, str, QAction]]:
-            for action in menu.actions():
-                if submenu := action.menu():
-                    yield from entries(submenu, (*path, action.text()))
-                elif action.isEnabled():
-                    yield action.text(), " / ".join(path), action
-
-        self.entries = [entry for menu in menus for entry in entries(menu)]
+        # The name, the menu path, and the action of each enabled action, in menu order.
+        self.entries: list[tuple[str, str, QAction]] = []
+        # Each frame holds the path of a menu and the actions of that menu that remain to visit.
+        frames: list[tuple[tuple[str, ...], Iterator[QAction]]] = [
+            ((), iter(menu.actions())) for menu in reversed(list(menus))
+        ]
+        while frames:
+            path, actions = frames[-1]
+            action = next(actions, None)
+            if action is None:
+                frames.pop()
+            elif submenu := action.menu():
+                frames.append(((*path, action.text()), iter(submenu.actions())))
+            elif action.isEnabled():
+                self.entries.append((action.text(), " / ".join(path), action))
         # The port and the place of the wire that the search serves, if any.
         self.wire: tuple[Port, QPointF] | None = None
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -333,8 +417,8 @@ class NodeSearch(QWidget):
         self.popup.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
         self.popup.addWidget(self.panel)
         self.column = QVBoxLayout(self.panel)
-        self.column.setContentsMargins(8, 5, 8, 5)
-        self.column.setSpacing(2)
+        self.column.setContentsMargins(SEARCH_MARGINS)
+        self.column.setSpacing(SEARCH_SPACING)
         self.column.addWidget(self.query)
         self.column.addWidget(self.results)
         self.query.textChanged.connect(self.match)
@@ -342,13 +426,13 @@ class NodeSearch(QWidget):
         self.results.itemClicked.connect(self.choose)
 
     def open(self, wire: tuple[Port, QPointF] | None = None):
-        """Opens the search. Given the port and the place of a wire that the user let go, it
+        """Opens the search. For the port and the place of a wire that the user let go, the search
         lists the nodes that take the wire.
         """
         viewport = self.view.viewport_widget
         self.wire = wire
         self.query.clear()
-        self.panel.setFixedWidth(min(480, viewport.width()))
+        self.panel.setFixedWidth(min(SEARCH_WIDTH, viewport.width()))
         self.match("")
         self.move(viewport.mapToGlobal(viewport.rect().center()) - self.rect().center())
         self.show()
@@ -361,7 +445,7 @@ class NodeSearch(QWidget):
             port, place = self.wire
             for name, path, action in self.entries:
                 cls = action.data()
-                if query in name.casefold() and partner(cls, port, scene.offered(port)):
+                if query in name.casefold() and partner(cls, port, scene.resolve_handle_type(port)):
                     yield name, path, partial(scene.add, cls, place, port=port)
             return
         for name, path, action in self.entries:
@@ -378,8 +462,8 @@ class NodeSearch(QWidget):
     def match(self, text: str):
         self.results.clear()
         query = text.strip().casefold()
-        listed = bool(query or self.wire)
-        if listed:
+        is_listed = bool(query or self.wire)
+        if is_listed:
             matches = sorted(
                 self.candidates(query),
                 key=lambda hit: (not hit[0].casefold().startswith(query), hit[0].casefold()),
@@ -394,12 +478,10 @@ class NodeSearch(QWidget):
                 row = QListWidgetItem("No matching nodes", self.results)
                 row.setFlags(Qt.ItemFlag.ItemIsEnabled)
             row_height = self.results.sizeHintForRow(0)
-            space = self.view.viewport_widget.height() // 2 - self.query.height() // 2 - 12
-            self.results.setFixedHeight(min(row_height * min(6, self.results.count()), max(row_height, space)))
-        self.results.setVisible(listed)
-        self.fit_panel()
-
-    def fit_panel(self):
+            space = self.view.viewport_widget.height() // 2 - self.query.height() // 2 - SEARCH_CLEARANCE
+            shown = min(SEARCH_ROWS, self.results.count())
+            self.results.setFixedHeight(min(row_height * shown, max(row_height, space)))
+        self.results.setVisible(is_listed)
         self.column.activate()
         self.popup.activate()
 
@@ -438,8 +520,8 @@ class View(QGraphicsView):
     The top left corner holds the Chips button, which opens and closes the list of the chip
     configurations below it. A click on a name adds a chip from that configuration at the
     center of the view. The icons beside each name rename, recolor, or delete the chip. Save Chip
-    follows the Chips button while one chip is selected or the canvas shows the inside of a
-    chip.
+    follows the Chips button while the selection holds one chip or the canvas shows the inside
+    of a chip.
 
     While the canvas shows the inside of a chip, the top center holds a pill with the title of
     the chip, after the titles of the chips around it. A click on the pill returns to the top
@@ -465,90 +547,92 @@ class View(QGraphicsView):
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.message = Message()
-        mesh = QPixmap(16, 16)
+        mesh = QPixmap(TOOL_ICON, TOOL_ICON)
         mesh.fill(Qt.GlobalColor.transparent)
         painter = QPainter(mesh)
-        painter.setPen(QColor("#404040"))
-        painter.drawLines([QLineF(*line) for at in (2, 8, 14) for line in ((at, 0, at, 16), (0, at, 16, at))])
+        painter.setPen(QColor(TOOL_INK))
+        painter.drawLines(
+            [QLineF(*line) for at in GRID_ICON_LINES for line in ((at, 0, at, TOOL_ICON), (0, at, TOOL_ICON, at))]
+        )
         painter.end()
-        self.snap = QToolButton()
-        self.snap.setIcon(QIcon(mesh))
-        self.snap.setCheckable(True)
-        self.snap.setToolTip("Snap to grid")
-        self.snap.setChecked(scene.snap)
-        self.snap.setStyleSheet(BUTTON + "QToolButton:checked { background: #9db8d8; }")
-        self.snap.toggled.connect(lambda on: setattr(self.canvas, "snap", on))
-        strap = QPixmap(16, 16)
+        self.snap_button = QToolButton()
+        self.snap_button.setIcon(QIcon(mesh))
+        self.snap_button.setCheckable(True)
+        self.snap_button.setToolTip("Snap to grid")
+        self.snap_button.setChecked(scene.should_snap)
+        self.snap_button.setStyleSheet(BUTTON + "QToolButton:checked { background: #9db8d8; }")
+        self.snap_button.toggled.connect(lambda is_on: setattr(self.canvas, "should_snap", is_on))
+        strap = QPixmap(TOOL_ICON, TOOL_ICON)
         strap.fill(Qt.GlobalColor.transparent)
         painter = QPainter(strap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(QPen(QColor("#404040"), 1.5))
-        painter.setBrush(QColor("#afc0ce"))
-        painter.drawRoundedRect(QRectF(6, 2, 4, 12), 1, 1)
+        painter.setPen(QPen(QColor(TOOL_INK), TOOL_STROKE))
+        painter.setBrush(QColor(STRAP_FILL))
+        painter.drawRoundedRect(STRAP, STRAP_RADIUS, STRAP_RADIUS)
         painter.end()
         self.tie_button = QToolButton()
         self.tie_button.setIcon(QIcon(strap))
         self.tie_button.setCheckable(True)
         self.tie_button.setAccessibleName("Zip tie")
         self.tie_button.setToolTip("Zip tie: drag across two or more wires (hold Z)")
-        self.tie_button.setStyleSheet(self.snap.styleSheet())
+        self.tie_button.setStyleSheet(self.snap_button.styleSheet())
         self.tie_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.tie_button.clicked.connect(self.click_tie)
         self.tie_button.toggled.connect(self.allow_touchpad_drag)
-        self.tie_clicked = False
-        lines = QPixmap(16, 16)
+        self.is_tie_clicked = False
+        lines = QPixmap(TOOL_ICON, TOOL_ICON)
         lines.fill(Qt.GlobalColor.transparent)
         painter = QPainter(lines)
-        painter.setPen(QPen(QColor("#404040"), 1.5))
-        painter.drawLines([QLineF(3, y, right, y) for y, right in ((4, 13), (8, 13), (12, 9))])
+        painter.setPen(QPen(QColor(TOOL_INK), TOOL_STROKE))
+        painter.drawLines([QLineF(NOTE_ICON_LEFT, y, right, y) for y, right in NOTE_ICON_LINES])
         painter.end()
         self.note_button = QToolButton()
         self.note_button.setIcon(QIcon(lines))
         self.note_button.setCheckable(True)
         self.note_button.setAccessibleName("Note")
         self.note_button.setToolTip("Note: click the canvas to add a label (N)")
-        self.note_button.setStyleSheet(self.snap.styleSheet())
+        self.note_button.setStyleSheet(self.snap_button.styleSheet())
         self.note_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.note_button.clicked.connect(self.click_note)
         self.note_button.toggled.connect(self.sync_tools)
-        self.z_held = False
-        self.typing_z = False
+        self.is_z_held = False
+        self.is_typing_z = False
         self.stroke: QLineF | None = None
         self.hits: dict[Link, tuple[int, QPointF]] = {}
         # The search that the window gives the view, for a wire let go on the background.
         self.search: NodeSearch | None = None
-        self.chips = QPushButton("Chips")
-        self.chips.setCheckable(True)
-        self.chips.setChecked(True)
-        self.chips.toggled.connect(self.refresh_chip_shelf)
+        self.chips_button = QPushButton("Chips")
+        self.chips_button.setCheckable(True)
+        self.chips_button.setChecked(True)
+        self.chips_button.toggled.connect(self.refresh_chip_shelf)
         # The rows of the chip configurations. refresh_chip_shelf() replaces the frame.
         self.shelf = QFrame()
-        self.saver = QToolButton()
-        self.saver.setText("Save Chip")
-        self.saver.clicked.connect(self.save_chosen_chip)
+        self.save_button = QToolButton()
+        self.save_button.setText("Save Chip")
+        self.save_button.clicked.connect(self.save_chosen_chip)
         self.shelf_header = QWidget()
         header = QHBoxLayout(self.shelf_header)
         header.setContentsMargins(0, 0, 0, 0)
-        header.addWidget(self.chips, 1)
-        header.addWidget(self.saver)
+        header.addWidget(self.chips_button, 1)
+        header.addWidget(self.save_button)
         panel = QFrame()
         panel.setObjectName("chipPanel")
         panel.setStyleSheet(SHELF)
         self.chip_column = QVBoxLayout(panel)
-        self.chip_column.setSpacing(4)
-        self.chip_column.setContentsMargins(6, 6, 6, 6)
+        self.chip_column.setSpacing(SHELF_SPACING)
+        self.chip_column.setContentsMargins(SHELF_MARGINS)
         self.chip_column.addWidget(self.shelf_header)
         self.chip_column.addWidget(self.shelf)
         self.pill = ChipPill()
         self.pill.leave.connect(lambda: self.canvas.enter(None))
         self.pill.renamed.connect(self.rename_current_chip)
-        self.creator = QToolButton()
-        self.creator.setText("Create Chip")
-        self.creator.clicked.connect(lambda: self.canvas.chip())  # noqa: PLW0108 - Displaying another scene replaces the canvas.
-        self.creator.setStyleSheet(BUTTON)
+        self.create_button = QToolButton()
+        self.create_button.setText("Create Chip")
+        self.create_button.clicked.connect(lambda: self.canvas.chip())  # noqa: PLW0108 - Displaying another scene replaces the canvas.
+        self.create_button.setStyleSheet(BUTTON)
         middle = QVBoxLayout()
         middle.addWidget(self.pill, 0, Qt.AlignmentFlag.AlignHCenter)
-        middle.addWidget(self.creator, 0, Qt.AlignmentFlag.AlignHCenter)
+        middle.addWidget(self.create_button, 0, Qt.AlignmentFlag.AlignHCenter)
         top, bottom = Qt.AlignmentFlag.AlignTop, Qt.AlignmentFlag.AlignBottom
         corner = QGridLayout(self)
         corner.addWidget(panel, 0, 0, top | Qt.AlignmentFlag.AlignLeft)
@@ -557,7 +641,7 @@ class View(QGraphicsView):
         tools = QVBoxLayout()
         tools.addWidget(self.note_button)
         tools.addWidget(self.tie_button)
-        tools.addWidget(self.snap)
+        tools.addWidget(self.snap_button)
         corner.addLayout(tools, 0, 0, bottom | Qt.AlignmentFlag.AlignRight)
         self.display(scene)
 
@@ -567,17 +651,17 @@ class View(QGraphicsView):
         self.setScene(scene)
         # The scene that the view shows.
         self.canvas = scene
-        scene.snap = self.snap.isChecked()
+        scene.should_snap = self.snap_button.isChecked()
         scene.failed.connect(self.message.post)
-        scene.selectionChanged.connect(self.offer)
-        scene.entered.connect(self.arrive)
-        scene.released.connect(self.seek)
+        scene.selectionChanged.connect(self.show_chip_buttons)
+        scene.entered.connect(self.show_level)
+        scene.released.connect(self.open_wire_search)
         # The level that the view showed last.
-        self.level = scene.level
-        self.refresh_chip_shelf(self.chips.isChecked())
-        self.arrive()
+        self.last_level = scene.level
+        self.refresh_chip_shelf(self.chips_button.isChecked())
+        self.show_level()
 
-    def seek(self, port: Port, place: QPointF):
+    def open_wire_search(self, port: Port, place: QPointF):
         """Opens the search for a node that takes a wire."""
         if self.search is not None:
             self.search.open((port, place))
@@ -591,31 +675,31 @@ class View(QGraphicsView):
         scene.node_items[element].setSelected(True)
         self.centerOn(scene.node_items[element])
 
-    def refresh_chip_shelf(self, on: bool):  # noqa: FBT001 - Qt emits the toggle state by position.
+    def refresh_chip_shelf(self, is_open: bool):  # noqa: FBT001 - Qt emits the toggle state by position.
         """Opens or closes the list of the chip configurations, and renews its rows."""
-        self.chips.setIcon(icon("chevron-down" if on else "chevron-right"))
+        self.chips_button.setIcon(icon("chevron-down" if is_open else "chevron-right"))
         shelf = QFrame()
         shelf.setObjectName("chipRows")
         rows = QVBoxLayout(shelf)
-        rows.setContentsMargins(0, 4, 0, 0)
-        rows.setSpacing(2)
+        rows.setContentsMargins(0, SHELF_TOP, 0, 0)
+        rows.setSpacing(CHIP_ROW_SPACING)
         scene = self.canvas
         for name in sorted(configurations(), key=lambda key: scene.chip_title(key).casefold()):
             title = scene.chip_title(name)
             add = QToolButton()
             add.setText(title)
             color = scene.chip_styles.get(name, {}).get("color")
-            swatch = QPixmap(28, 28)
-            swatch.setDevicePixelRatio(2)
+            swatch = QPixmap(SWATCH * SWATCH_PIXEL_RATIO)
+            swatch.setDevicePixelRatio(SWATCH_PIXEL_RATIO)
             swatch.fill(Qt.GlobalColor.transparent)
             painter = QPainter(swatch)
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(QPen(add.palette().mid().color(), 0.75))
-            painter.setBrush(QColor(color) if color else add.palette().window().color().darker(110))
-            painter.drawEllipse(QRectF(1, 3, 8, 8))
+            painter.setPen(QPen(add.palette().mid().color(), SWATCH_OUTLINE))
+            painter.setBrush(QColor(color) if color else add.palette().window().color().darker(PLAIN_CHIP_SHADE))
+            painter.drawEllipse(SWATCH_DOT)
             painter.end()
             add.setIcon(QIcon(swatch))
-            add.setIconSize(QSize(14, 14))
+            add.setIconSize(SWATCH)
             add.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             add.clicked.connect(
                 lambda _, name=name: self.canvas.insert_chip(
@@ -626,18 +710,18 @@ class View(QGraphicsView):
             layout = QHBoxLayout(row)
             layout.setContentsMargins(0, 0, 0, 0)
             layout.addWidget(add)
-            layout.setSpacing(2)
-            layout.addSpacing(8)
+            layout.setSpacing(CHIP_ROW_SPACING)
+            layout.addSpacing(CHIP_NAME_GAP)
             layout.addStretch()
             for icon_name, label, callback in (
                 ("rename", "Rename", self.rename_chip),
                 ("color", "Change color of", self.color_chip),
-                ("delete", "Delete", self.discard),
+                ("delete", "Delete", self.delete_chip),
             ):
                 hint = f"{label} {title}"
                 button = icon_button(icon_name, hint)
-                button.setIconSize(QSize(18, 18))
-                button.setFixedSize(28, 28)
+                button.setIconSize(CHIP_ICON)
+                button.setFixedSize(CHIP_BUTTON)
                 button.clicked.connect(partial(callback, name))
                 layout.addWidget(button)
             rows.addWidget(row)
@@ -647,55 +731,55 @@ class View(QGraphicsView):
         self.shelf.hide()
         self.shelf.deleteLater()
         self.shelf = shelf
-        shelf.setVisible(on)
-        self.shelf_header.setMinimumWidth(max(170, shelf.sizeHint().width()))
+        shelf.setVisible(is_open)
+        self.shelf_header.setMinimumWidth(max(SHELF_WIDTH, shelf.sizeHint().width()))
 
     def rename_current_chip(self, title: str):
         scene, level = self.canvas, self.canvas.level
         if level is not None and title != scene.title(level):
             scene.rename(level, title)
-        self.arrive()
+        self.show_level()
 
     def rename_chip(self, name: str):
         scene = self.canvas
         current = scene.chip_title(name)
-        title, ok = QInputDialog.getText(self, "Rename Chip", "Name:", text=current)
+        title, is_accepted = QInputDialog.getText(self, "Rename Chip", "Name:", text=current)
         title = title.strip()
-        if not ok or not title or title == current:
+        if not is_accepted or not title or title == current:
             return
         if any(scene.chip_title(key).casefold() == title.casefold() for key in configurations() if key != name):
             scene.failed.emit(f"A chip named {title} already exists.")
             return
         scene.style_chip(name, title=title)
-        self.refresh_chip_shelf(on=True)
-        self.arrive()
+        self.refresh_chip_shelf(is_open=True)
+        self.show_level()
 
     def color_chip(self, name: str):
         scene = self.canvas
-        start = scene.chip_styles.get(name, {}).get("color", "#d0d0d0")
+        start = scene.chip_styles.get(name, {}).get("color", PLAIN_CHIP_COLOR)
         color = QColorDialog.getColor(QColor(start), self, "Chip Color")
         if color.isValid():
             scene.style_chip(name, color=color.name())
-            self.refresh_chip_shelf(on=True)
-            self.arrive()
+            self.refresh_chip_shelf(is_open=True)
+            self.show_level()
 
-    def discard(self, name: str):
+    def delete_chip(self, name: str):
         """Deletes the configuration of a name, once the user agrees."""
         title = self.canvas.chip_title(name)
         answer = QMessageBox.question(self, "Delete Chip", f"Delete the chip {title} for good?")
         if answer == QMessageBox.StandardButton.Yes:
             self.canvas.delete_chip(name)
-            self.refresh_chip_shelf(on=True)
+            self.refresh_chip_shelf(is_open=True)
 
-    def offer(self):
+    def show_chip_buttons(self):
         """Shows the buttons that fit the selection and the level."""
         scene = self.scene()
         # A scene that Qt destroys reports the loss of its selection, as a plain scene by then.
         if isinstance(scene, Scene):
-            self.creator.setVisible(scene.joined())
-            self.saver.setVisible(scene.chosen() is not None)
+            self.create_button.setVisible(scene.is_selection_joined())
+            self.save_button.setVisible(scene.chip_to_save() is not None)
 
-    def arrive(self):
+    def show_level(self):
         """Names the chip around the canvas, and centers a new level in the view.
 
         The view centers on the chip that the user left, or else on what the level holds.
@@ -706,22 +790,22 @@ class View(QGraphicsView):
         color = scene.appearance(level).get("color") if level else None
         self.pill.display(
             list(map(scene.title, around)),
-            QColor(color) if color else self.palette().window().color().darker(110),
+            QColor(color) if color else self.palette().window().color().darker(PLAIN_CHIP_SHADE),
         )
-        if level is not self.level:
-            left = [self.level, *scene.path(self.level)] if self.level else []
+        if level is not self.last_level:
+            left = [self.last_level, *scene.path(self.last_level)] if self.last_level else []
             left = [chip for chip in left if scene.chips.get(chip) is level]
             frame = QRectF()
             for element, item in scene.node_items.items():
                 if item.isVisible() and element in (left or [element]):
                     frame |= item.sceneBoundingRect()
             self.centerOn(frame.center())
-        self.level = level
-        self.offer()
+        self.last_level = level
+        self.show_chip_buttons()
 
     def save_chosen_chip(self):
         """Saves the selected chip, or else the open chip."""
-        chip = self.canvas.chosen()
+        chip = self.canvas.chip_to_save()
         if chip is not None:
             self.save_chip(chip)
 
@@ -733,9 +817,9 @@ class View(QGraphicsView):
         if chip is scene.level and chip.name:
             scene.save_chip(chip, chip.name)
             return
-        name, named = QInputDialog.getText(self, "Save Chip", "Name:", text=scene.title(chip))
+        name, is_accepted = QInputDialog.getText(self, "Save Chip", "Name:", text=scene.title(chip))
         name = name.strip()
-        if not named or not name:
+        if not is_accepted or not name:
             return
         files = configurations()
         key = next((key for key in files if scene.chip_title(key).casefold() == name.casefold()), None)
@@ -745,65 +829,68 @@ class View(QGraphicsView):
                 return
         if key is None:
             key = name
-            suffix = 2
+            suffix = FIRST_DUPLICATE
             stems = {stem.casefold() for stem in files}
             while key.casefold() in stems:
                 key = f"{name} ({suffix})"
                 suffix += 1
         scene.save_chip(chip, key, name)
-        self.refresh_chip_shelf(self.chips.isChecked())
-        self.arrive()
+        self.refresh_chip_shelf(self.chips_button.isChecked())
+        self.show_level()
 
-    def click_tie(self, checked: bool):  # noqa: FBT001 - Qt emits the toggle state by position.
-        self.tie_clicked = checked
+    def click_tie(self, is_checked: bool):  # noqa: FBT001 - Qt emits the toggle state by position.
+        self.is_tie_clicked = is_checked
         self.note_button.setChecked(False)
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         self.sync_tools()
 
     def click_note(self):
-        self.tie_clicked = False
+        self.is_tie_clicked = False
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         self.sync_tools()
 
-    def allow_touchpad_drag(self, active: bool):  # noqa: FBT001 - Qt emits the toggle state by position.
-        if set_max_touchpad_sensitivity is not None and not set_max_touchpad_sensitivity(active):
+    def allow_touchpad_drag(self, is_active: bool):  # noqa: FBT001 - Qt emits the toggle state by position.
+        if set_max_touchpad_sensitivity is not None and not set_max_touchpad_sensitivity(is_active):
             error = ctypes.WinError(ctypes.get_last_error())
             log.warning("Windows could not update touchpad input for zip ties: %s", error)
 
-    def tie_key(self, event: QKeyEvent) -> bool:
-        """Tracks a physical Z press through repeats and changes of widget focus."""
+    def track_tie_key(self, event: QKeyEvent) -> bool:
+        """Tracks a physical Z press through repeats and changes of widget focus.
+
+        Returns True when the zip tie takes the key.
+        """
         if self.pill.hasFocus() and not self.pill.isReadOnly():
             return False
         if event.isAutoRepeat():
-            return self.z_held and not self.typing_z
+            return self.is_z_held and not self.is_typing_z
         if event.type() == QEvent.Type.KeyRelease:
-            if not self.z_held:
+            if not self.is_z_held:
                 return False
-            consumed = not self.typing_z
-            self.z_held = self.typing_z = False
+            is_taken = not self.is_typing_z
+            self.is_z_held = self.is_typing_z = False
             self.sync_tools()
-            return consumed
+            return is_taken
         if event.modifiers() != Qt.KeyboardModifier.NoModifier:
             return False
         focus = self.canvas.focusItem()
         root = focus.widget() if isinstance(focus, QGraphicsProxyWidget) else None
         field = root.focusWidget() if root is not None else None
-        self.z_held = True
+        self.is_z_held = True
         spot = self.viewport_widget.mapFromGlobal(QCursor.pos())
-        over_canvas = self.viewport_widget.rect().contains(spot) and self.itemAt(spot) is not focus
+        is_over_canvas = self.viewport_widget.rect().contains(spot) and self.itemAt(spot) is not focus
         # A note has the focus while the user edits its text.
-        self.typing_z = self.hasFocus() and (
+        self.is_typing_z = self.hasFocus() and (
             isinstance(focus, Note)
-            or (isinstance(field, QLineEdit | QPlainTextEdit) and not field.isReadOnly() and not over_canvas)
+            or (isinstance(field, QLineEdit | QPlainTextEdit) and not field.isReadOnly() and not is_over_canvas)
         )
         self.sync_tools()
-        return not self.typing_z
+        return not self.is_typing_z
 
     def sync_tools(self):
         """Checks the zip tie button while its tool works. Shows the cursor of the armed tool."""
-        active = self.tie_clicked or (self.z_held and not self.typing_z) or self.stroke is not None
-        self.tie_button.setChecked(active)
-        if active:
+        is_active = self.is_tie_clicked or (self.is_z_held and not self.is_typing_z) or self.stroke is not None
+        self.tie_button.setChecked(is_active)
+        if is_active:
             self.viewport_widget.setCursor(Qt.CursorShape.CrossCursor)
         elif self.note_button.isChecked():
             self.viewport_widget.setCursor(Qt.CursorShape.IBeamCursor)
@@ -813,8 +900,8 @@ class View(QGraphicsView):
     def cancel_stroke(self):
         self.stroke = None
         self.hits.clear()
-        self.z_held = self.typing_z = False
-        self.tie_clicked = False
+        self.is_z_held = self.is_typing_z = False
+        self.is_tie_clicked = False
         self.note_button.setChecked(False)
         self.sync_tools()
         self.viewport_widget.update()
@@ -826,8 +913,8 @@ class View(QGraphicsView):
         """
         if event is None:
             return
-        armed = self.tie_button.isChecked() or self.note_button.isChecked()
-        if event.key() == Qt.Key.Key_Escape and armed:
+        is_armed = self.tie_button.isChecked() or self.note_button.isChecked()
+        if event.key() == Qt.Key.Key_Escape and is_armed:
             self.cancel_stroke()
             return
         super().keyPressEvent(event)
@@ -837,7 +924,7 @@ class View(QGraphicsView):
         self.setFocus()
         spot = self.viewport_widget.mapFromGlobal(QCursor.pos())
         if self.childAt(self.viewport_widget.mapTo(self, spot)) is self.viewport_widget:
-            self.canvas.note(self.mapToScene(spot))
+            self.canvas.add_note(self.mapToScene(spot))
         else:
             self.note_button.setChecked(True)
 
@@ -845,28 +932,29 @@ class View(QGraphicsView):
         if event is None:
             return
         spot = event.position().toPoint()
-        tie_held = self.z_held and not (self.typing_z and isinstance(self.itemAt(spot), QGraphicsProxyWidget))
-        if event.button() == Qt.MouseButton.LeftButton and (self.tie_clicked or tie_held):
+        is_tie_held = self.is_z_held and not (self.is_typing_z and isinstance(self.itemAt(spot), QGraphicsProxyWidget))
+        if event.button() == Qt.MouseButton.LeftButton and (self.is_tie_clicked or is_tie_held):
             point = self.mapToScene(spot)
             self.stroke = QLineF(point, point)
-            self.typing_z = False
+            self.is_typing_z = False
             self.canvas.setFocusItem(None)
             self.sync_tools()
             self.viewport_widget.update()
             return
         if event.button() == Qt.MouseButton.LeftButton and self.note_button.isChecked():
             self.note_button.setChecked(False)
-            self.canvas.note(self.mapToScene(spot))
+            self.canvas.add_note(self.mapToScene(spot))
             return
-        held = event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        is_ctrl_held = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
         modes = QGraphicsView.DragMode
         if self.wheel_target_at(spot):
             self.setDragMode(modes.NoDrag)
         else:
-            self.setDragMode(modes.RubberBandDrag if held else modes.ScrollHandDrag)
+            self.setDragMode(modes.RubberBandDrag if is_ctrl_held else modes.ScrollHandDrag)
         super().mousePressEvent(event)
 
-    def aim(self, event: QMouseEvent):
+    def extend_stroke(self, event: QMouseEvent):
+        """Moves the end of the zip tie stroke to the pointer, and finds the wires it crosses."""
         stroke = self.stroke
         if stroke is None:
             return
@@ -882,17 +970,17 @@ class View(QGraphicsView):
         if self.stroke is None:
             super().mouseMoveEvent(event)
         else:
-            self.aim(event)
+            self.extend_stroke(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent | None) -> None:
         if event is None:
             return
         if self.stroke is not None and event.button() == Qt.MouseButton.LeftButton:
-            self.aim(event)
+            self.extend_stroke(event)
             self.canvas.tie_wires(self.hits)
             self.stroke = None
             self.hits.clear()
-            self.tie_clicked = False
+            self.is_tie_clicked = False
             self.sync_tools()
             self.viewport_widget.update()
         else:
@@ -910,10 +998,10 @@ class View(QGraphicsView):
         if painter is None or self.stroke is None:
             return
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.setPen(QPen(QColor("#2379ae"), 3))
+        painter.setPen(QPen(QColor(CROSSED_WIRE), CROSSED_WIRE_WIDTH))
         for link in self.hits.keys() & self.canvas.wires.keys():
             painter.drawPath(self.canvas.wires[link].path())
-        painter.setPen(QPen(QColor("#384756"), 0, Qt.PenStyle.DashLine))
+        painter.setPen(QPen(QColor(STROKE_INK), 0, Qt.PenStyle.DashLine))
         painter.drawLine(self.stroke)
 
     def wheel_target_at(self, spot: QPoint) -> tuple[QWidget, QPointF] | None:
@@ -957,6 +1045,6 @@ class View(QGraphicsView):
             event.accept()
         else:
             zoom = self.transform().m11()
-            factor = 1.15 ** (event.angleDelta().y() / 120)
+            factor = ZOOM_STEP ** (event.angleDelta().y() / WHEEL_NOTCH)
             factor = min(max(factor, ZOOM[0] / zoom), ZOOM[1] / zoom)
             self.scale(factor, factor)

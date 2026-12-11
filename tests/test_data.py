@@ -7,7 +7,6 @@ import pathlib
 import sqlite3
 import threading
 import time
-from collections.abc import Callable
 from contextlib import closing
 from unittest.mock import Mock, patch
 
@@ -32,7 +31,7 @@ from labdag.plugins.default.objects import Table as TableNode
 from labdag.plugins.default.outputs import SaveTable
 from labdag.plugins.default.values import Number, Path
 from labdag.table_export import TableExport
-from labdag.tables import LogColumn, Table, TableType, column
+from labdag.tables import LogColumn, Table, TableType, build_column
 from labdag.types import DataType, value_type
 
 
@@ -66,7 +65,7 @@ def test_nested_iterators_follow_python_table_and_dict_order(*, step: bool):
 
     graph = Graph(failed=pytest.fail)
     rows, cells, sink = graph.add(Iterator), graph.add(Iterator), graph.add(CellSink)
-    graph.connect(rows, "out", cells, "items")
+    graph.connect(rows, "out", cells, "sequence")
     graph.connect(cells, "key", sink, "name")
     graph.connect(cells, "value", sink, "value")
     table = Table(
@@ -77,7 +76,7 @@ def test_nested_iterators_follow_python_table_and_dict_order(*, step: bool):
         }
     )
     rows.step = cells.step = step
-    rows.items = table
+    rows.sequence = table
     received = []
     graph.play()
     graph.flush()
@@ -107,9 +106,9 @@ def test_loop_waits_for_the_last_rows_cells_across_flushes():
 
     graph = Graph(changed=changed, failed=pytest.fail)
     rows, cells = graph.add(Iterator), graph.add(Iterator)
-    graph.connect(rows, "out", cells, "items")
+    graph.connect(rows, "out", cells, "sequence")
     rows.loop = True
-    rows.items = table
+    rows.sequence = table
     graph.play()
     expected = [value for row in table for value in row.values()] * 2
     for _ in range(50):
@@ -126,7 +125,7 @@ def test_dict_iteration_restarts_on_new_input_and_wraps_in_key_order():
     cells.step = cells.loop = True
     graph.play()
     for row in ({"b": 2, "a": 1}, {}, {"c": 3}):
-        cells.items = row
+        cells.sequence = row
         graph.flush()
         assert cells.hidden_ports() == {"out"}
         for key in [*row, *row]:
@@ -134,12 +133,12 @@ def test_dict_iteration_restarts_on_new_input_and_wraps_in_key_order():
             cells.trigger = False
             graph.flush()
             assert cells.sent == {"key": key, "value": row[key]}
-    cells.items = [42]
+    cells.sequence = [42]
     graph.flush()
     assert cells.hidden_ports() == {"key", "value"}
 
 
-def test_saving_inputs_that_receive_table_rows_and_json_records(tmp_path: pathlib.Path):
+def test_dump_saves_json_records_and_rejects_table_rows(tmp_path: pathlib.Path):
     graph = Graph(failed=pytest.fail)
     row, compare = graph.add(Get), graph.add(IF)
     graph.connect(row, "out", compare, "a")
@@ -175,7 +174,7 @@ def test_union_storage_preserves_text_and_the_codec_of_an_accepted_type():
     compare, center, iterator = graph.add(IF), graph.add(Center), graph.add(Iterator)
     compare.a = "007"
     center.shape = Point(3, 4)
-    iterator.items = {"type": "Point", "value": {"x": 2, "y": 5}}
+    iterator.sequence = {"type": "Point", "value": {"x": 2, "y": 5}}
     graph.flush()
     saved = json.loads(json.dumps(graph.dump()))
     compare, center, iterator = Graph().load(saved, (IF, Center, Iterator))
@@ -184,15 +183,15 @@ def test_union_storage_preserves_text_and_the_codec_of_an_accepted_type():
     assert isinstance(iterator, Iterator)
     assert compare.a == "007"
     assert center.shape == Point(3, 4)
-    assert iterator.items == {"type": "Point", "value": {"x": 2, "y": 5}}
+    assert iterator.sequence == {"type": "Point", "value": {"x": 2, "y": 5}}
 
 
 def test_union_reports_the_input_with_an_unserializable_record():
     graph = Graph()
     iterator = graph.add(Iterator)
-    iterator.items = {"samples": np.array([1, 2])}
+    iterator.sequence = {"samples": np.array([1, 2])}
     graph.flush()
-    with pytest.raises(ValueError, match=r"Cannot save labdag\.iterator\.items: .*ndarray"):
+    with pytest.raises(ValueError, match=r"Cannot save labdag\.iterator\.sequence: .*ndarray"):
         graph.dump()
 
 
@@ -334,8 +333,8 @@ def test_record_outputs_link_to_get_and_iterator_and_refuse_a_sequence_input():
     graph = Graph(failed=pytest.fail)
     request, get, step, length = graph.add(HTTP), graph.add(Get), graph.add(Iterator), graph.add(Length)
     graph.connect(request, "response_headers", get, "array")
-    graph.connect(request, "response_headers", step, "items")
-    assert graph.resolve(get, "array") == graph.resolve(step, "items") == ld.Record
+    graph.connect(request, "response_headers", step, "sequence")
+    assert graph.resolve(get, "array") == graph.resolve(step, "sequence") == ld.Record
     with pytest.raises(ValueError, match="Record -> Array or List or Table input mismatch"):
         graph.connect(request, "response_headers", length, "array")
 
@@ -477,19 +476,19 @@ def test_save_table_replaces_all_rows_and_columns(tmp_path: pathlib.Path, file_f
     graph.flush()
     assert not path.exists()
 
-    for rows in ({"old": [1, 2, 3]}, {'field "a"': [42], "text": ["=sample"]}, {"empty": []}):
-        table = Table(rows)
+    for columns in ({"old": [1, 2, 3]}, {'field "a"': [42], "text": ["=sample"]}, {"empty": []}):
+        table = Table(columns)
         save.table = table
         settle(graph)
-        expected = [tuple(rows), *(tuple(row.values()) for row in table)]
+        expected = [tuple(columns), *(tuple(row.values()) for row in table)]
         if file_format == "CSV":
             with path.open(encoding="utf-8", newline="") as file:
                 assert list(csv.reader(file)) == [list(map(str, row)) for row in expected]
         elif file_format == "SQLite":
             with closing(sqlite3.connect(path)) as db:
-                result = db.execute("SELECT * FROM data")
-                assert [field[0] for field in result.description] == list(rows)
-                assert result.fetchall() == expected[1:]
+                cursor = db.execute("SELECT * FROM data")
+                assert [field[0] for field in cursor.description] == list(columns)
+                assert cursor.fetchall() == expected[1:]
         else:
             with (
                 path.open("rb") as file,
@@ -544,7 +543,6 @@ def test_save_table_resumes_and_rejects_edits_until_overwrite(tmp_path: pathlib.
 
 @pytest.mark.parametrize("file_format", ["CSV", "SQLite", "XLSX"])
 def test_save_table_log_only_serializes_new_rows(tmp_path: pathlib.Path, file_format: str):
-
     graph = Graph(failed=pytest.fail)
     log, save = graph.add(TableNode), graph.add(SaveTable)
     save.path, save.format = str(tmp_path / "values"), file_format
@@ -552,13 +550,14 @@ def test_save_table_log_only_serializes_new_rows(tmp_path: pathlib.Path, file_fo
     graph.connect(log, "out", save, "table")
     graph.play()
     serialized = []
+    export_rows = export.export_rows
 
-    def serialize(table: Table, start: int = 0, rows: Callable = export.rows) -> collections.abc.Iterator:
-        for row in rows(table, start):
+    def serialize(table: Table, start: int = 0) -> collections.abc.Iterator:
+        for row in export_rows(table, start):
             serialized.append(row)
             yield row
 
-    with patch.object(export, "rows", serialize):
+    with patch.object(export, "export_rows", serialize):
         for value in range(30):
             log.columns[0].value = value
             graph.flush()
@@ -590,14 +589,19 @@ def test_save_table_log_takes_a_number_after_empty_cells(tmp_path: pathlib.Path,
         assert path.read_text(encoding="utf-8").splitlines() == ["a,b", "1,", "2,", "2,0.5"]
 
 
-def same_cells(grown: np.ndarray, expected: np.ndarray) -> bool:
+def has_same_cells(grown: np.ndarray, expected: np.ndarray) -> bool:
     if expected.dtype != object:
         return grown.dtype == expected.dtype and np.array_equal(grown, expected, equal_nan=True)
     return grown.dtype == object and all(
-        a is b
-        or a == b
-        or (isinstance(a, (float, np.floating)) and isinstance(b, (float, np.floating)) and np.isnan(a) and np.isnan(b))
-        for a, b in zip(grown, expected, strict=True)
+        cell is other
+        or cell == other
+        or (
+            isinstance(cell, (float, np.floating))
+            and isinstance(other, (float, np.floating))
+            and np.isnan(cell)
+            and np.isnan(other)
+        )
+        for cell, other in zip(grown, expected, strict=True)
     )
 
 
@@ -619,20 +623,19 @@ def same_cells(grown: np.ndarray, expected: np.ndarray) -> bool:
         [*range(40), None, "end"],
     ],
 )
-@pytest.mark.parametrize("empty", [0, 2])
-def test_log_column_grows_into_the_column_of_its_cells(cells: list, empty: int):
-    log, seen, snapshots = LogColumn(empty), [None] * empty, []
+@pytest.mark.parametrize("empty_count", [0, 2])
+def test_log_column_grows_into_the_column_of_its_cells(cells: list, empty_count: int):
+    log, seen, snapshots = LogColumn(empty_count), [None] * empty_count, []
     for value in cells:
         log.append(value)
         seen.append(value)
         grown = log.snapshot()
-        assert same_cells(grown, column(seen)), seen
+        assert has_same_cells(grown, build_column(seen)), seen
         snapshots.append((grown, grown.copy()))
-    assert all(same_cells(view, copy) and not view.flags.writeable for view, copy in snapshots)
+    assert all(has_same_cells(view, copy) and not view.flags.writeable for view, copy in snapshots)
 
 
 def test_table_log_adds_a_row_in_place_and_keeps_its_snapshots():
-
     graph = Graph(failed=pytest.fail)
     log = graph.add(TableNode)
     graph.push(log, "columns")
@@ -640,7 +643,7 @@ def test_table_log_adds_a_row_in_place_and_keeps_its_snapshots():
     first.label, second.label = "number", "text"
     graph.play()
     graph.flush()
-    with patch.object(tables, "column", wraps=tables.column) as build:
+    with patch.object(tables, "build_column", wraps=tables.build_column) as build:
         for value in range(200):
             first.value, second.value = value, str(value)
             graph.flush()
@@ -702,7 +705,7 @@ def test_counter_clears_tracking_table_without_losing_saved_rows(tmp_path: pathl
         with path.open(encoding="utf-8", newline="") as stream:
             reader = csv.reader(stream)
             assert next(reader) == ["Time", "XY"]
-            saved = [(int(t), xy) for t, xy in reader]
+            saved = [(int(seconds), xy) for seconds, xy in reader]
     elif file_format == "SQLite":
         with closing(sqlite3.connect(path)) as db:
             saved = db.execute("SELECT Time, XY FROM data").fetchall()
@@ -724,7 +727,7 @@ def test_clear_between_samples_appends_duplicate_rows_without_reading_history(tm
     graph.play()
     log.columns[0].value = 42
     settle(graph)
-    with patch("labdag.table_export.verify_prefix", side_effect=AssertionError("read old rows")):
+    with patch("labdag.table_export.check_prefix", side_effect=AssertionError("read old rows")):
         for _ in range(3):
             log.clear = True
             log.clear = False
@@ -748,11 +751,11 @@ def test_save_table_writes_on_a_worker_thread_and_skips_snapshots_that_wait(tmp_
     started, release, threads, saved = threading.Event(), threading.Event(), [], []
     write = save.export.save
 
-    def held(table: Table, path: str, file_format: str, *, overwrite: bool) -> None:
+    def held(table: Table, path: str, file_format: str, *, should_overwrite: bool) -> None:
         threads.append(threading.get_ident())
         started.set()
         assert release.wait(5)
-        write(table, path, file_format, overwrite=overwrite)
+        write(table, path, file_format, should_overwrite=should_overwrite)
         saved.append(len(table))
 
     def log_rows(*values: object) -> None:
@@ -787,9 +790,9 @@ def test_save_table_pause_writes_the_rows_that_wait(tmp_path: pathlib.Path, file
     graph.connect(log, "out", save, "table")
     write = save.export.save
 
-    def slow(table: Table, path: str, file_format: str, *, overwrite: bool) -> None:
+    def slow(table: Table, path: str, file_format: str, *, should_overwrite: bool) -> None:
         time.sleep(0.02)
-        write(table, path, file_format, overwrite=overwrite)
+        write(table, path, file_format, should_overwrite=should_overwrite)
 
     with patch.object(save.export, "save", slow):
         for start in (0, 5):
@@ -890,12 +893,11 @@ def test_csv_log_appends_after_numeric_column_promotion(tmp_path: pathlib.Path):
     [("001", "1"), ("1", "1.0"), ("9007199254740993", 9007199254740992.0), ("missing", 1.0)],
 )
 def test_csv_append_rejects_changed_text_and_numbers(tmp_path: pathlib.Path, stored: str, current: float | str):
-
     path = tmp_path / "samples.csv"
     original = f"sample\n{stored}\n"
     path.write_text(original)
     with pytest.raises(ValueError, match="Row 1 differs"):
-        TableExport().save(Table({"sample": [current, current]}), path, "CSV", overwrite=False)
+        TableExport().save(Table({"sample": [current, current]}), path, "CSV", should_overwrite=False)
     assert path.read_text() == original
 
 
@@ -1005,7 +1007,7 @@ def test_save_table_rolls_back_a_failed_sqlite_replacement(tmp_path: pathlib.Pat
         assert db.execute("SELECT original FROM data").fetchall() == [(5,)]
 
 
-def test_table_columns_rows_and_slices():
+def test_table_indexes_by_column_row_and_slice():
     times = np.arange(4, dtype=np.float32)
     table = Table({"time": times, "trial": ["a", "b", "c", "d"]})
     assert value_type(table) == TableType
@@ -1098,7 +1100,7 @@ def test_sort_and_filter_whole_rows_follow_table_updates():
     assert sort.sent["out"] is keep.sent["out"] is None
 
 
-def test_sort_and_filter_within_a_column():
+def test_sort_and_filter_change_cells_within_a_column():
     graph = Graph(failed=pytest.fail)
     sort, keep = graph.add(Sort), graph.add(Filter)
     table = Table({"id": ["003", "001", "002"], "count": [2**53 + 1, 9, 5]})
@@ -1169,25 +1171,25 @@ def test_table_scopes_handle_empty_tables_and_report_invalid_selectors(kind: typ
     assert list(sent_table(node)) == [{}, {}, {}]
 
 
-def test_csv_columns_and_reload(tmp_path: pathlib.Path):
+def test_table_parses_tsv_columns_and_reloads_the_file(tmp_path: pathlib.Path):
     path = tmp_path / "trials.TSV"
     path.write_text("latency\tid\tlatency\tlatency 2\n.25\t007\t1\t3\n.75\t008\t\t4\n")
     graph = Graph(failed=pytest.fail)
-    table = graph.add(TableNode)
-    graph.set_file(table, "value", str(path))
+    load = graph.add(TableNode)
+    graph.set_file(load, "value", str(path))
     graph.play()
     graph.flush()
-    result = sent_table(table)
-    assert table.hidden_ports() == {"clear", "columns", "table"}
-    assert list(result.columns) == ["latency", "id", "latency 3", "latency 2"]
-    assert np.isnan(result["latency 3"][1])
-    np.testing.assert_array_equal(result["latency"], [0.25, 0.75])
-    assert result["id"].tolist() == ["007", "008"]
+    table = sent_table(load)
+    assert load.hidden_ports() == {"clear", "columns", "table"}
+    assert list(table.columns) == ["latency", "id", "latency 3", "latency 2"]
+    assert np.isnan(table["latency 3"][1])
+    np.testing.assert_array_equal(table["latency"], [0.25, 0.75])
+    assert table["id"].tolist() == ["007", "008"]
     path.write_text("latency\tid\n1.25\t009\n")
-    graph.set_file(table, "value", str(path))
+    graph.set_file(load, "value", str(path))
     graph.flush()
-    assert list(sent_table(table)) == [{"latency": 1.25, "id": "009"}]
-    assert len(result) == 2
+    assert list(sent_table(load)) == [{"latency": 1.25, "id": "009"}]
+    assert len(table) == 2
 
 
 def test_csv_rejects_a_ragged_row_and_recovers_on_reload(tmp_path: pathlib.Path):
@@ -1205,7 +1207,7 @@ def test_csv_rejects_a_ragged_row_and_recovers_on_reload(tmp_path: pathlib.Path)
     assert sent_table(load)[0] == {"trial": 9007199254740993, "id": "007"}
 
 
-def test_json_records_and_table_row_operations(tmp_path: pathlib.Path):
+def test_row_operations_read_a_table_of_json_records(tmp_path: pathlib.Path):
     path = tmp_path / "tracks.json"
     path.write_text('{"tracks":[{"id":4,"xy":[2,3]},{"id":7,"score":0.5,"xy":[4,5]}]}')
     graph = Graph(failed=pytest.fail)
@@ -1222,19 +1224,19 @@ def test_json_records_and_table_row_operations(tmp_path: pathlib.Path):
     graph.connect(tracks, "out", table, "value")
     for node in (length, get, sliced):
         graph.connect(table, "out", node, "array")
-    graph.connect(table, "out", step, "items")
+    graph.connect(table, "out", step, "sequence")
     step.step, get.index, sliced.first = True, -1, 1
     graph.set_file(record, "value", str(path))
     graph.play()
     graph.flush()
-    result = sent_table(table)
-    assert result["xy"].shape == (2,)
-    assert result["xy"][0] == [2, 3]
-    assert np.isnan(result["score"][0])
+    records = sent_table(table)
+    assert records["xy"].shape == (2,)
+    assert records["xy"][0] == [2, 3]
+    assert np.isnan(records["score"][0])
     assert length.sent["out"] == 2
     assert get.sent["out"] == {"id": 7, "xy": [4, 5], "score": 0.5}
     assert sliced.sent_types["out"] == TableType
-    assert list(sent_table(sliced)) == [result[1]]
+    assert list(sent_table(sliced)) == [records[1]]
     for expected in (4, 7):
         step.trigger = True
         step.trigger = False
@@ -1265,11 +1267,11 @@ def test_table_restores_file_then_local_rows_when_sources_clear(tmp_path: pathli
     graph.flush()
     assert list(sent_table(table)) == [{"p": 12}]
 
-    result = table.sent["out"]
+    previous = table.sent["out"]
     table.columns[0].value = 7
     table.clear = True
     graph.flush()
-    assert table.sent["out"] is result
+    assert table.sent["out"] is previous
     graph.set_file(table, "value", "")
     graph.flush()
     assert list(sent_table(table)) == [{"p": 3}]

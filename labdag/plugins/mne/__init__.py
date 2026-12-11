@@ -8,6 +8,7 @@ threads, and a figure keeps its plot until the next one is ready. Install with
 
 from __future__ import annotations
 
+import math
 from functools import partial
 
 import matplotlib as mpl
@@ -18,7 +19,7 @@ import labdag as ld
 import mne
 from labdag.media.images import ImagePreview, ImageType, ImageView
 from labdag.node import SaveQueue
-from labdag.plugins.mne._plots import Plot, picture
+from labdag.plugins.mne._plots import Plot, render_image
 from labdag.plugins.mne._steps import Step
 from labdag.tables import Name, Table, TablePreview, TableType
 
@@ -43,6 +44,7 @@ EvokedType: ld.DataType[mne.Evoked] = ld.DataType(
 ld.register_python_type(mne.io.BaseRaw, RecordingType)
 ld.register_python_type(mne.BaseEpochs, EpochsType)
 ld.register_python_type(mne.Evoked, EvokedType)
+# The wire types that an input for any MNE signal accepts.
 SIGNAL = RecordingType | EpochsType | EvokedType
 # The values that a SIGNAL wire carries.
 Signal = mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked
@@ -50,11 +52,18 @@ Signal = mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked
 # The factor that turns the SI unit of each kind of channel into microvolts, femtoteslas, or
 # femtoteslas per centimeter.
 SCALE = {"eeg": 1e6, "eog": 1e6, "ecg": 1e6, "emg": 1e6, "mag": 1e15, "grad": 1e13}
+# The column of an MNE events array that holds the code of each event, after its sample and the
+# code before it.
+EVENT_CODE_COLUMN = 2
+# The random seed of each ICA fit, which makes a fit repeatable.
+ICA_SEED = 0
+# The columns of the grid in which ICA maps its components.
+ICA_COLUMNS = 5
 
 
-def scale(data: Signal | mne.time_frequency.Spectrum, picks: str | None = None) -> np.ndarray:
-    """Lists the factor of each picked channel as a column."""
-    return np.array([SCALE.get(kind, 1.0) for kind in data.get_channel_types(picks)])[:, None]
+def read_scales(signal: Signal | mne.time_frequency.Spectrum, picks: str | None = None) -> np.ndarray:
+    """Returns the SCALE factor of each picked channel as a column."""
+    return np.array([SCALE.get(kind, 1.0) for kind in signal.get_channel_types(picks)])[:, None]
 
 
 def offer(node: ld.Node, port: str, names: list[str]):
@@ -62,10 +71,10 @@ def offer(node: ld.Node, port: str, names: list[str]):
     node.set_choices(port, ("", *names))
 
 
-def chosen(node: Pick | BadChannels | Reference, data: Signal) -> list[str]:
-    """Offers the channels of the data in each row of `channels` and lists the names chosen."""
+def offer_channels(node: Pick | BadChannels | Reference, signal: Signal) -> list[str]:
+    """Offers the channels of the signal in each row of `channels` and returns the names chosen."""
     for row in node.channels:
-        offer(node, row.port("name"), data.ch_names)
+        offer(node, row.port("name"), signal.ch_names)
     return [name for row in node.channels if isinstance(name := row.name, str) and name]
 
 
@@ -92,39 +101,41 @@ class Filter(Plot[mne.io.BaseRaw], Step):
     """
 
     KIND = "labdag.mne.filter"
-    data = ld.In(RecordingType)
+    signal = ld.In(RecordingType)
     low = ld.In(ld.Number, None)
     high = ld.In(ld.Number, None)
     notch = ld.In(ld.Number, None)
-    out = ld.Out(RecordingType, like="data")
+    out = ld.Out(RecordingType, like="signal")
 
     def update(self, _ports: set[str]):
-        if self.data is not None:
-            self.compute(self.filtered, self.data, self.low, self.high, self.notch)
+        if self.signal is not None:
+            self.compute(self.filter_recording, self.signal, self.low, self.high, self.notch)
         else:
             self.end_request()
 
     @staticmethod
-    def filtered(data: mne.io.BaseRaw, low: float | None, high: float | None, notch: float | None) -> mne.io.BaseRaw:
-        data = data.copy()
+    def filter_recording(
+        recording: mne.io.BaseRaw, low: float | None, high: float | None, notch: float | None
+    ) -> mne.io.BaseRaw:
+        filtered = recording.copy()
         if low is not None or high is not None:
-            data.filter(low, high)
+            filtered.filter(low, high)
         if notch is not None:
-            data.notch_filter(np.arange(notch, data.info["sfreq"] / 2, notch))
-        return data
+            filtered.notch_filter(np.arange(notch, filtered.info["sfreq"] / 2, notch))
+        return filtered
 
 
 class Resample(Plot[Signal], Step):
     """Changes the sampling rate to a number of samples per second."""
 
     KIND = "labdag.mne.resample"
-    data = ld.In(SIGNAL)
+    signal = ld.In(SIGNAL)
     rate = ld.In(ld.Number, 250, is_required=True)
-    out = ld.Out(ld.Any, like="data")
+    out = ld.Out(ld.Any, like="signal")
 
     def update(self, _ports: set[str]):
-        if self.data is not None:
-            self.compute(lambda data, rate: data.copy().resample(rate), self.data, self.rate)
+        if self.signal is not None:
+            self.compute(lambda signal, rate: signal.copy().resample(rate), self.signal, self.rate)
         else:
             self.end_request()
 
@@ -133,33 +144,33 @@ class Crop(Plot[Signal], Step):
     """Keeps the samples from begin to end, in seconds. A blank field keeps that end."""
 
     KIND = "labdag.mne.crop"
-    data = ld.In(SIGNAL)
+    signal = ld.In(SIGNAL)
     begin = ld.In(ld.Number, None)
     end = ld.In(ld.Number, None)
-    out = ld.Out(ld.Any, like="data")
+    out = ld.Out(ld.Any, like="signal")
 
     def update(self, _ports: set[str]):
-        if self.data is None:
+        if self.signal is None:
             self.end_request()
             return
-        begin = self.data.times[0] if self.begin is None else self.begin
-        self.compute(lambda data, end: data.copy().crop(begin, end), self.data, self.end)
+        begin = self.signal.times[0] if self.begin is None else self.begin
+        self.compute(lambda signal, end: signal.copy().crop(begin, end), self.signal, self.end)
 
 
 class Pick(Plot[Signal], Step):
     """Keeps the channels you list. A blank list keeps every channel."""
 
     KIND = "labdag.mne.pick"
-    data = ld.In(SIGNAL)
+    signal = ld.In(SIGNAL)
     channels = ld.Stack(name=Name())
-    out = ld.Out(ld.Any, like="data")
+    out = ld.Out(ld.Any, like="signal")
 
     def update(self, _ports: set[str]):
-        if self.data is None:
+        if self.signal is None:
             self.end_request()
             return
-        names = chosen(self, self.data)
-        self.compute(lambda data: data.copy().pick(names) if names else data, self.data)
+        names = offer_channels(self, self.signal)
+        self.compute(lambda signal: signal.copy().pick(names) if names else signal, self.signal)
 
 
 class Montage(Plot[Signal], Step):
@@ -169,15 +180,15 @@ class Montage(Plot[Signal], Step):
     """
 
     KIND = "labdag.mne.montage"
-    data = ld.In(SIGNAL)
+    signal = ld.In(SIGNAL)
     layout = ld.In(ld.Text, "colin27_1020", choices=tuple(mne.channels.get_builtin_montages()))
-    out = ld.Out(ld.Any, like="data")
+    out = ld.Out(ld.Any, like="signal")
 
     def update(self, _ports: set[str]):
-        if self.data is not None:
+        if self.signal is not None:
             self.compute(
-                lambda data, layout: data.copy().set_montage(layout, on_missing="ignore"),
-                self.data,
+                lambda signal, layout: signal.copy().set_montage(layout, on_missing="ignore"),
+                self.signal,
                 self.layout,
             )
         else:
@@ -190,41 +201,45 @@ class Montage(Plot[Signal], Step):
 class BadChannels(Plot[Signal], Step):
     """Marks the channels you list as bad. Interpolate rebuilds each from its neighbors.
 
-    MNE leaves a channel marked bad out of references, component fits, and averages.
+    MNE excludes bad channels from references, component fits, and averages.
     """
 
     KIND = "labdag.mne.bad_channels"
-    data = ld.In(SIGNAL)
+    signal = ld.In(SIGNAL)
     channels = ld.Stack(name=Name())
     interpolate = ld.In(ld.Bool, default=True)
-    out = ld.Out(ld.Any, like="data")
+    out = ld.Out(ld.Any, like="signal")
 
     def update(self, _ports: set[str]):
-        if self.data is not None:
+        if self.signal is not None:
             # A blank interpolate leaves the bad channels as they are.
-            self.compute(partial(self.marked, interpolate=bool(self.interpolate)), self.data, chosen(self, self.data))
+            self.compute(
+                partial(self.mark_bads, should_interpolate=bool(self.interpolate)),
+                self.signal,
+                offer_channels(self, self.signal),
+            )
         else:
             self.end_request()
 
     @staticmethod
-    def marked(data: Signal, names: list[str], *, interpolate: bool) -> Signal:
-        data = data.copy()
-        data.info["bads"] += names
-        return data.interpolate_bads() if interpolate else data
+    def mark_bads(signal: Signal, names: list[str], *, should_interpolate: bool) -> Signal:
+        marked = signal.copy()
+        marked.info["bads"] += names
+        return marked.interpolate_bads() if should_interpolate else marked
 
 
 class Reference(Plot[Signal], Step):
     """References EEG to the mean of the channels you list, or of every channel for a blank list."""
 
     KIND = "labdag.mne.reference"
-    data = ld.In(SIGNAL)
+    signal = ld.In(SIGNAL)
     channels = ld.Stack(name=Name())
-    out = ld.Out(ld.Any, like="data")
+    out = ld.Out(ld.Any, like="signal")
 
     def update(self, _ports: set[str]):
-        if self.data is not None:
-            names = chosen(self, self.data) or "average"
-            self.compute(lambda data: data.copy().set_eeg_reference(names), self.data)
+        if self.signal is not None:
+            names = offer_channels(self, self.signal) or "average"
+            self.compute(lambda signal: signal.copy().set_eeg_reference(names), self.signal)
         else:
             self.end_request()
 
@@ -232,40 +247,40 @@ class Reference(Plot[Signal], Step):
 class ICA(Plot[mne.io.BaseRaw | mne.BaseEpochs], Step):
     """Splits the signal into independent components and removes the ones you list.
 
-    The figure maps each component on the scalp, or traces each one if the channels have no
+    The figure maps each component on the scalp, or traces each one if the channels lack
     positions. List the numbers of the blink and heartbeat components under exclude. The fit runs
     in the background, and the figure stays blank until it finishes. Filter out the drift below
     1 Hz first.
     """
 
     KIND = "labdag.mne.ica"
-    data = ld.In(RecordingType | EpochsType)
+    signal = ld.In(RecordingType | EpochsType)
     components = ld.In(ld.Number, 15, is_required=True)
     exclude = ld.Stack(component=ld.In(ld.Number, None))
-    out = ld.Out(ld.Any, like="data")
+    out = ld.Out(ld.Any, like="signal")
 
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
-        # The data and the component count of the latest request for a fit.
+        # The signal and the component count of the latest request for a fit.
         self.job = None
         # The fit of that job, once the worker thread finishes it.
         self.fit = None
 
     def update(self, ports: set[str]):
-        if self.data is None:
+        if self.signal is None:
             self.job = self.fit = None
             self.end_request()
             return
-        if self.job is None or ports & {"data", "components"}:
-            self.job = job = self.data, int(self.components)
+        if self.job is None or ports & {"signal", "components"}:
+            self.job = job = self.signal, int(self.components)
             self.fit = self.out = None
-            fit = mne.preprocessing.ICA(job[1], random_state=0).fit
-            self.compute(fit, job[0], done=self.fitted)
+            fit = mne.preprocessing.ICA(job[1], random_state=ICA_SEED).fit
+            self.compute(fit, job[0], done=self.store_fit)
         if self.fit is not None:
             self.fit.exclude = [int(number) for row in self.exclude if isinstance(number := row.component, int | float)]
-            self.compute(lambda fit, data: fit.apply(data.copy()), self.fit, self.data)
+            self.compute(lambda fit, signal: fit.apply(signal.copy()), self.fit, self.signal)
 
-    def fitted(self, fit: mne.preprocessing.ICA):
+    def store_fit(self, fit: mne.preprocessing.ICA):
         self.fit = fit
         self.touch()
 
@@ -276,22 +291,22 @@ class ICA(Plot[mne.io.BaseRaw | mne.BaseEpochs], Step):
         super().stop()
 
     def plot(self, value: mne.io.BaseRaw | mne.BaseEpochs) -> Figure:
-        # The worker can reach a plot after new data discards the fit.
+        # The worker can reach a plot after a new signal discards the fit.
         fit = self.fit
         if fit is None:
-            raise ValueError("The components are not ready.")
+            raise ValueError("The fit of the components is still running.")
         if value.get_montage() is None:
             return fit.plot_sources(value, show=False, show_scrollbars=False)
-        rows = -(-fit.n_components_ // 5)
-        return fit.plot_components(nrows=rows, ncols=5, show=False)
+        rows = math.ceil(fit.n_components_ / ICA_COLUMNS)
+        return fit.plot_components(nrows=rows, ncols=ICA_COLUMNS, show=False)
 
 
-def events_of(recording: mne.io.BaseRaw) -> tuple[np.ndarray, dict[str, int]]:
+def read_events(recording: mne.io.BaseRaw) -> tuple[np.ndarray, dict[str, int]]:
     """Reads events from annotations, or from the trigger channel of a recording without any."""
     if len(recording.annotations):
         return mne.events_from_annotations(recording)
     events = mne.find_events(recording)
-    return events, {str(code): code for code in np.unique(events[:, 2])}
+    return events, {str(code): code for code in np.unique(events[:, EVENT_CODE_COLUMN])}
 
 
 class Events(TablePreview):
@@ -305,10 +320,10 @@ class Events(TablePreview):
         raw = self.recording
         if raw is None:
             return
-        events, codes = events_of(raw)
+        events, codes = read_events(raw)
         labels = {code: label for label, code in codes.items()}
         times = (events[:, 0] - raw.first_samp) / raw.info["sfreq"]
-        self.out = Table({"time": times, "label": [labels[code] for code in events[:, 2]]})
+        self.out = Table({"time": times, "label": [labels[code] for code in events[:, EVENT_CODE_COLUMN]]})
 
 
 class Epoch(Plot[mne.BaseEpochs], Step):
@@ -334,7 +349,7 @@ class Epoch(Plot[mne.BaseEpochs], Step):
             self.end_request()
             return
         if self.events is None:
-            events, codes = events_of(raw)
+            events, codes = read_events(raw)
         else:
             labels = [str(label) for label in self.events["label"]]
             codes = {label: code for code, label in enumerate(dict.fromkeys(labels), 1)}
@@ -344,7 +359,7 @@ class Epoch(Plot[mne.BaseEpochs], Step):
             partial(
                 mne.Epochs,
                 baseline=(None, 0) if self.baseline else None,
-                reject=None if self.reject is None else {"eeg": self.reject * 1e-6},
+                reject=None if self.reject is None else {"eeg": self.reject / SCALE["eeg"]},
                 preload=True,
             ),
             raw,
@@ -396,7 +411,7 @@ class Topomap(ImagePreview, Step, ld.Node[ImageView]):
             self.end_request()
             return
         times = [row.time for row in self.times if row.time is not None]
-        self.compute(picture, partial(self.evoked.plot_topomap, times or "auto", show=False))
+        self.compute(render_image, partial(self.evoked.plot_topomap, times or "auto", show=False))
 
 
 class Spectrum(Plot[mne.time_frequency.Spectrum], Step):
@@ -406,7 +421,7 @@ class Spectrum(Plot[mne.time_frequency.Spectrum], Step):
     """
 
     KIND = "labdag.mne.spectrum"
-    data = ld.In(SIGNAL)
+    signal = ld.In(SIGNAL)
     low = ld.In(ld.Number, 1, is_required=True)
     high = ld.In(ld.Number, 40, is_required=True)
     frequencies = ld.Out(ld.Array)
@@ -417,25 +432,25 @@ class Spectrum(Plot[mne.time_frequency.Spectrum], Step):
         self.spectrum: mne.time_frequency.Spectrum | None = None
 
     def update(self, _ports: set[str]):
-        if self.data is not None:
-            self.compute(self.estimated, self.data, self.low, self.high)
+        if self.signal is not None:
+            self.compute(self.estimate_spectrum, self.signal, self.low, self.high)
         else:
             self.end_request()
 
     @staticmethod
-    def estimated(data: Signal, low: float, high: float) -> mne.time_frequency.Spectrum:
-        if isinstance(data, mne.BaseEpochs):
-            return data.compute_psd(fmin=low, fmax=high).average()
-        return data.compute_psd(fmin=low, fmax=high)
+    def estimate_spectrum(signal: Signal, low: float, high: float) -> mne.time_frequency.Spectrum:
+        if isinstance(signal, mne.BaseEpochs):
+            return signal.compute_psd(fmin=low, fmax=high).average()
+        return signal.compute_psd(fmin=low, fmax=high)
 
-    def send(self, result: object):
+    def send(self, value: object):
         # A failed estimate sends None.
-        spectrum = result if isinstance(result, mne.time_frequency.Spectrum) else None
+        spectrum = value if isinstance(value, mne.time_frequency.Spectrum) else None
         self.spectrum = spectrum
         if spectrum is None:
             self.frequencies = self.power = None
         else:
-            power = spectrum.get_data() * scale(spectrum) ** 2
+            power = spectrum.get_data() * read_scales(spectrum) ** 2
             self.frequencies, self.power = spectrum.freqs, power
 
     def plotted(self) -> mne.time_frequency.Spectrum | None:
@@ -452,25 +467,25 @@ class Samples(Step):
     """
 
     KIND = "labdag.mne.samples"
-    data = ld.In(SIGNAL)
+    signal = ld.In(SIGNAL)
     channel = Name()
     time = ld.Out(ld.Array)
     samples = ld.Out(ld.Array)
 
     def update(self, _ports: set[str]):
-        if self.data is None:
+        if self.signal is None:
             self.end_request()
             return
-        offer(self, "channel", self.data.ch_names)
-        self.compute(self.scaled, self.data, self.channel or None)
+        offer(self, "channel", self.signal.ch_names)
+        self.compute(self.scale_samples, self.signal, self.channel or None)
 
     @staticmethod
-    def scaled(data: Signal, picks: str | None) -> tuple[np.ndarray, np.ndarray]:
-        return data.times, np.squeeze(data.get_data(picks) * scale(data, picks))
+    def scale_samples(signal: Signal, picks: str | None) -> tuple[np.ndarray, np.ndarray]:
+        return signal.times, np.squeeze(signal.get_data(picks) * read_scales(signal, picks))
 
-    def send(self, result: object):
+    def send(self, value: object):
         # A failed read sends None.
-        self.time, self.samples = result if isinstance(result, tuple) else (None, None)
+        self.time, self.samples = value if isinstance(value, tuple) else (None, None)
 
 
 class Measure(ld.Node):
@@ -493,9 +508,9 @@ class Measure(ld.Node):
         offer(self, "channel", self.evoked.ch_names)
         picks = self.channel or None
         window = self.evoked.copy().crop(self.begin, self.end)
-        samples = (window.get_data(picks) * scale(window, picks)).mean(axis=0)
-        at = np.abs(samples).argmax()
-        self.mean, self.peak, self.latency = samples.mean(), samples[at], window.times[at]
+        samples = (window.get_data(picks) * read_scales(window, picks)).mean(axis=0)
+        peak_index = np.abs(samples).argmax()
+        self.mean, self.peak, self.latency = samples.mean(), samples[peak_index], window.times[peak_index]
 
 
 class Save(ld.Node):
@@ -506,7 +521,7 @@ class Save(ld.Node):
     """
 
     KIND = "labdag.mne.save"
-    data = ld.In(SIGNAL)
+    signal = ld.In(SIGNAL)
     path = ld.In(ld.Path)
     save = ld.In(ld.Trigger)
 
@@ -515,11 +530,11 @@ class Save(ld.Node):
         self.saves = SaveQueue(self)
 
     def update(self, ports: set[str]):
-        if "save" not in ports or self.data is None:
+        if "save" not in ports or self.signal is None:
             return
         if not self.path:
             raise ValueError("Missing file path.")
-        self.saves.add(self.path, partial(self.data.save, self.path, overwrite=True))
+        self.saves.add(self.path, partial(self.signal.save, self.path, overwrite=True))
 
     def stop(self):
         self.saves.finish()

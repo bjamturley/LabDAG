@@ -11,7 +11,7 @@ MENU = "system"
 
 
 class Serial(ld.Node):
-    """Reads lines from a serial port and writes the payload as a line at each send.
+    """Reads lines from a serial port and writes the message as a line at each send.
 
     Port names the device, such as COM3 or /dev/ttyUSB0. Lines are UTF-8 and end with LF. The
     node drops a CR before the LF of a line it reads.
@@ -21,7 +21,7 @@ class Serial(ld.Node):
     enabled = ld.In(ld.Bool)
     port = ld.In(ld.Text)
     baud_rate = ld.In(ld.Number, 9600)
-    payload = ld.In(ld.Text)
+    message = ld.In(ld.Text)
     send = ld.In(ld.Trigger)
     connected = ld.Out(ld.Bool)
     out = ld.Out(ld.Text)
@@ -47,12 +47,12 @@ class Serial(ld.Node):
         if "send" in ports:
             if self.link is None:
                 raise ValueError("Enable the port before sending.")
-            if self.link.write((self.payload or "").encode() + b"\n") < 0:
+            if self.link.write((self.message or "").encode() + b"\n") < 0:
                 raise OSError(self.link.errorString())
 
     def open(self, port: str | None, baud_rate: float | None):
         if not port:
-            found = ", ".join(sorted(info.portName() for info in QSerialPortInfo.availablePorts()))
+            found = ", ".join(sorted(device.portName() for device in QSerialPortInfo.availablePorts()))
             raise ValueError(f"Enter a port. This computer has: {found or 'none'}.")
         if baud_rate is None:
             raise ValueError("Enter a baud rate.")

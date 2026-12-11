@@ -14,7 +14,7 @@ COLLECTION = ld.Array | ld.List
 SEQUENCE = COLLECTION | TableType
 
 
-def sequence(value: object) -> list | Table | np.ndarray:
+def to_sequence(value: object) -> list | Table | np.ndarray:
     """Treat a scalar array as one item and a table as a sequence of rows."""
     if isinstance(value, list | Table):
         return value
@@ -23,7 +23,7 @@ def sequence(value: object) -> list | Table | np.ndarray:
     raise ValueError("Expected a list, array, or table.")
 
 
-def function(
+def build_function(
     kind_id: str,
     name: str,
     kind: ld.DataType,
@@ -31,8 +31,8 @@ def function(
     summary: str,
     *,
     accepts: ld.DataType = COLLECTION,
-    numeric: bool = False,
-    filled: bool = False,
+    is_numeric: bool = False,
+    should_skip_empty: bool = False,
 ) -> type[ld.Node]:
     """Builds a collection function. Numeric functions reduce all elements."""
 
@@ -42,22 +42,22 @@ def function(
         out = ld.Out(kind, like="array" if kind == ld.Any else None)
 
         def update(self, _ports: set[str]) -> None:
-            values = sequence(self.array)
-            if numeric and isinstance(values, list):
+            values = to_sequence(self.array)
+            if is_numeric and isinstance(values, list):
                 values = np.asarray(values)
                 if values.dtype.kind not in "biuf":
                     raise ValueError(f"{name} expects a list of numbers.")
-            if filled and isinstance(values, np.ndarray) and not values.size:
+            if should_skip_empty and isinstance(values, np.ndarray) and not values.size:
                 return
-            result = apply(values)
-            self.out = float(result) if kind == ld.Number else result
+            applied = apply(values)
+            self.out = float(applied) if kind == ld.Number else applied
 
     Function.__name__ = name
     Function.__doc__ = summary
     return Function
 
 
-Length = function(
+Length = build_function(
     "labdag.length",
     "Length",
     ld.Number,
@@ -76,7 +76,7 @@ class Iterator(ld.Node):
     """
 
     KIND = "labdag.iterator"
-    items = ld.In(SEQUENCE | ld.Record)
+    sequence = ld.In(SEQUENCE | ld.Record)
     enabled = ld.In(ld.Bool, default=True)
     loop = ld.In(ld.Bool)
     step = ld.In(ld.Bool)
@@ -90,7 +90,7 @@ class Iterator(ld.Node):
         self.index = 0
 
     def hidden_ports(self) -> set[str]:
-        hidden = {"out"} if isinstance(self.items, dict) else {"key", "value"}
+        hidden = {"out"} if isinstance(self.sequence, dict) else {"key", "value"}
         if not self.step:
             hidden.add("trigger")
         return hidden
@@ -99,29 +99,29 @@ class Iterator(ld.Node):
         self.touch()
 
     def update(self, ports: set[str]):
-        if "items" in ports:
+        if "sequence" in ports:
             self.index = 0
-        items = self.items
-        if not self.enabled or items is None:
+        sequence = self.sequence
+        if not self.enabled or sequence is None:
             return
         if "trigger" not in ports if self.step else ports == {"trigger"}:
             return
-        keys = list(items) if isinstance(items, dict) else None
-        rows = list(items.values()) if isinstance(items, dict) else sequence(items)
-        if self.index >= len(rows) and self.loop:
+        keys = list(sequence) if isinstance(sequence, dict) else None
+        values = list(sequence.values()) if isinstance(sequence, dict) else to_sequence(sequence)
+        if self.index >= len(values) and self.loop:
             self.index = 0
-        while self.index < len(rows):
-            item = rows[self.index]
+        while self.index < len(values):
+            value = values[self.index]
             if keys is not None:
-                self.value = item
+                self.value = value
                 self.key = keys[self.index]
             else:
-                self.out = item
+                self.out = value
             self.index += 1
             if self.step:
                 return
             yield
-        if self.loop and len(rows):
+        if self.loop and len(values):
             # The next pass starts in the next flush.
             self.graph.queue(self.touch, self, should_defer=True)
 
@@ -150,7 +150,7 @@ class Get(ld.Node):
                     raise ValueError(f"Unknown field {self.field!r}.")
                 self.out = self.array[self.field]
         elif self.array is not None and self.index is not None:
-            values = sequence(self.array)
+            values = to_sequence(self.array)
             if -len(values) <= self.index < len(values):
                 self.out = values[int(self.index)]
 
@@ -165,7 +165,7 @@ class Slice(ld.Node):
     out = ld.Out(ld.Any, like="array")
 
     def update(self, _ports: set[str]):
-        values = sequence(self.array)
+        values = to_sequence(self.array)
         first, _, _ = slice(int(self.first), None).indices(len(values))
         self.out = values[first : first + max(int(self.count), 0)]
 
@@ -175,13 +175,13 @@ class Pop(ld.Node):
 
     KIND = "labdag.pop"
     array = ld.In(COLLECTION, is_required=True)
-    item = ld.Out(ld.Any)
+    last = ld.Out(ld.Any)
     rest = ld.Out(ld.Any, like="array")
 
     def update(self, _ports: set[str]):
-        values = sequence(self.array)
+        values = to_sequence(self.array)
         if len(values):
-            self.item = values[-1]
+            self.last = values[-1]
             self.rest = values[:-1]
 
 
@@ -193,34 +193,34 @@ class Join(ld.Node):
     out = ld.Out(ld.Any)
 
     def update(self, _ports: set[str]):
-        blocks = [sequence(entry.array) for entry in self.arrays if entry.array is not None]
+        blocks = [to_sequence(entry.array) for entry in self.arrays if entry.array is not None]
         if any(isinstance(block, list) for block in blocks):
             self.out = list(chain.from_iterable(blocks))
         else:
             self.out = np.concatenate(blocks) if blocks else np.empty(0)
 
 
-Sort = function(
+Sort = build_function(
     "labdag.sort_array",
     "Sort",
     ld.Any,
     lambda values: sorted(values) if isinstance(values, list) else np.sort(values),
     "Sorts comparable list items or sorts an array along its last axis.",
 )
-Reverse = function(
+Reverse = build_function(
     "labdag.reverse",
     "Reverse",
     ld.Any,
     lambda values: values[::-1],
     "Reverses list items or array rows.",
 )
-Sum = function("labdag.sum", "Sum", ld.Number, np.sum, "Sums numeric elements.", numeric=True)
-Mean = function(
+Sum = build_function("labdag.sum", "Sum", ld.Number, np.sum, "Sums numeric elements.", is_numeric=True)
+Mean = build_function(
     "labdag.mean",
     "Mean",
     ld.Number,
     np.mean,
     "Averages numeric elements.",
-    numeric=True,
-    filled=True,
+    is_numeric=True,
+    should_skip_empty=True,
 )

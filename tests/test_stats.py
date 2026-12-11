@@ -27,9 +27,9 @@ def run(kind: type[NodeT], *, failed: Callable | None = None, **inputs: object) 
     return node
 
 
-def assert_test(node: Node, result: Outcome):
+def assert_test(node: Node, outcome: Outcome):
     assert not node.graph.failures()
-    assert node.sent == pytest.approx({"statistic": result.statistic, "p_value": result.pvalue})
+    assert node.sent == pytest.approx({"statistic": outcome.statistic, "p_value": outcome.pvalue})
 
 
 @pytest.mark.usefixtures("app")
@@ -100,13 +100,13 @@ THIRD_SAMPLE = [4, 8, 4, 5, 7, 12]
         ("Kendall", stats.kendalltau),
     ],
 )
-def test_correlation_coefficient_and_directional_p_value(method: str, reference: Callable):
+def test_correlation_sends_the_coefficient_and_a_directional_p_value(method: str, reference: Callable):
     node = run(nodes.Correlation, x=FIRST_SAMPLE, y=SECOND_SAMPLE, method=method, alternative="greater")
     assert_test(node, reference(FIRST_SAMPLE, SECOND_SAMPLE, alternative="greater"))
 
 
 @pytest.mark.parametrize(
-    ("kind", "inputs", "result"),
+    ("kind", "inputs", "outcome"),
     [
         (
             nodes.OneSampleTTest,
@@ -176,12 +176,12 @@ def test_correlation_coefficient_and_directional_p_value(method: str, reference:
         ),
     ],
 )
-def test_hypothesis_tests(kind: type[Node], inputs: dict, result: Outcome):
-    assert_test(run(kind, **inputs), result)
+def test_hypothesis_tests_match_scipy(kind: type[Node], inputs: dict, outcome: Outcome):
+    assert_test(run(kind, **inputs), outcome)
 
 
 @pytest.mark.parametrize(
-    ("kind", "settings", "result"),
+    ("kind", "settings", "outcome"),
     [
         (nodes.OneWayANOVA, {}, stats.f_oneway(FIRST_SAMPLE, SECOND_SAMPLE, THIRD_SAMPLE)),
         (
@@ -204,15 +204,17 @@ def test_hypothesis_tests(kind: type[Node], inputs: dict, result: Outcome):
     ],
 )
 def test_all_group_rows_contribute(
-    kind: type[nodes.OneWayANOVA | nodes.KruskalWallis | nodes.Friedman | nodes.Levene], settings: dict, result: Outcome
+    kind: type[nodes.OneWayANOVA | nodes.KruskalWallis | nodes.Friedman | nodes.Levene],
+    settings: dict,
+    outcome: Outcome,
 ):
     node = run(kind, **settings)
     if len(node.groups) == 2:
         node.graph.push(node, "groups")
-    for row, data in zip(node.groups, (FIRST_SAMPLE, SECOND_SAMPLE, THIRD_SAMPLE), strict=True):
-        row.sample = data
+    for row, observations in zip(node.groups, (FIRST_SAMPLE, SECOND_SAMPLE, THIRD_SAMPLE), strict=True):
+        row.sample = observations
     node.graph.flush()
-    assert_test(node, result)
+    assert_test(node, outcome)
     node.groups[-1].sample = None
     node.graph.flush()
     assert not node.graph.failures()

@@ -16,6 +16,7 @@ from typing import Generic, TypeVar, overload
 
 import numpy as np
 
+# The hex digits of a #rrggbb color.
 RGB_HEX_DIGITS = 6
 
 Value = TypeVar("Value")
@@ -23,8 +24,8 @@ Other = TypeVar("Other")
 Conversion = Callable[[typing.Any], typing.Any]
 
 
-def file_patterns(file_filter: str) -> list[str]:
-    """List the name patterns of a file dialog filter, except the one for all files."""
+def parse_file_patterns(file_filter: str) -> list[str]:
+    """Returns the name patterns of a file dialog filter and drops the all-files pattern `*`."""
     groups = re.findall(r"\(([^)]*)\)", file_filter)
     return [pattern for group in groups for pattern in group.split() if pattern != "*"]
 
@@ -73,7 +74,7 @@ class DataType(Generic[Value]):
         def load(path: str) -> object:
             name = PurePath(path).name.lower()
             for file_filter, read in loaders:
-                if any(fnmatch(name, pattern.lower()) for pattern in file_patterns(file_filter)):
+                if any(fnmatch(name, pattern.lower()) for pattern in parse_file_patterns(file_filter)):
                     return read(path)
             return loaders[0][1](path)
 
@@ -87,17 +88,17 @@ class DataType(Generic[Value]):
                 return {"type": None, "value": value}
             return value
 
-        def decode(data: object) -> object:
-            if isinstance(data, dict) and data.keys() == {"type", "value"}:
-                payload = data["value"]
-                if data["type"] is None:
-                    return payload
+        def decode(stored: object) -> object:
+            if isinstance(stored, dict) and stored.keys() == {"type", "value"}:
+                value = stored["value"]
+                if stored["type"] is None:
+                    return value
                 candidates = _types.values() if Any in accepted else accepted
                 for kind in candidates:
-                    if kind.name == data["type"]:
-                        read = kind.decode or (kind.parse if isinstance(payload, str) else None)
-                        return read(payload) if read else payload
-            return data
+                    if kind.name == stored["type"]:
+                        read = kind.decode or (kind.parse if isinstance(value, str) else None)
+                        return read(value) if read else value
+            return stored
 
         filters = dict.fromkeys(
             part for file_filter, _ in loaders for part in file_filter.split(";;") if part and part != "All files (*)"
@@ -173,7 +174,7 @@ def cast(source: DataType, target: DataType, value: object) -> object:
     return _casts[source, target](value)
 
 
-def converters(source: DataType | None = None) -> dict[str, Conversion]:
+def find_converters(source: DataType | None = None) -> dict[str, Conversion]:
     """Return available Convert operations. A source-specific conversion takes precedence."""
     choices = {}
     for (origin, target), func in _converters.items():
@@ -207,12 +208,12 @@ def registration_scope() -> AbstractContextManager[None]:
     return rollback(_types, _casts, _converters, _python_types)
 
 
-def number_text(value: object) -> str:
+def format_number(value: object) -> str:
     """Writes a number as text. A whole number has no fraction."""
     return str(value).removesuffix(".0")
 
 
-def color_text(text: str) -> str:
+def parse_color(text: str) -> str:
     """Reads a color as #rrggbb in lower case."""
     digits = text.strip().removeprefix("#").lower()
     if len(digits) != RGB_HEX_DIGITS or set(digits) - set("0123456789abcdef"):
@@ -248,7 +249,7 @@ Record: DataType[dict[str, typing.Any]] = register_type(
         file_filter="JSON objects (*.json);;All files (*)",
     )
 )
-Color: DataType[str] = register_type(DataType("Color", "#000000", "#d98cb3", parse=color_text))
+Color: DataType[str] = register_type(DataType("Color", "#000000", "#d98cb3", parse=parse_color))
 Trigger: DataType[bool] = register_type(DataType("Trigger", color="#e0556a"))
 
 
@@ -261,7 +262,7 @@ _register_takes(Path, Text)
 _register_takes(Bool, Trigger)
 _register_takes(Trigger, Bool)
 _register_takes(List, Array)
-register_cast(Number, Text, number_text)
+register_cast(Number, Text, format_number)
 for cls, kind in (
     (bool, Bool),
     (np.bool_, Bool),

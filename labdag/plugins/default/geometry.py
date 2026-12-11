@@ -17,7 +17,7 @@ class Shape(GeometryNode):
     """
 
     KIND = "labdag.shape"
-    geometry_class = geo.Shape
+    shape_class = geo.Shape
     editor_type = VertexEditor
     value = geo.VertexInput(geo.Shape)
     vertices = ld.Stack(point=geo.GeometryInput(geo.PointType, None))
@@ -26,35 +26,35 @@ class Shape(GeometryNode):
 
     def construct(self) -> geo.Shape:
         points = tuple(point for row in self.vertices if isinstance(point := row.point, geo.Point))
-        return self.geometry_class(points)
+        return self.shape_class(points)
 
     def send_components(self, value: object):
         self.points = value.to_list() if isinstance(value, geo.Point | geo.Shape) else None
 
 
-def bounded(kind_id: str, shape: type[geo.Shape]) -> type[GeometryNode]:
-    """Constructs a shape from opposite corners of its bounding box."""
+def bounded(kind_id: str, shape_class: type[geo.Shape]) -> type[GeometryNode]:
+    """Returns a node class that accepts the shape or constructs it from opposite corners of its bounding box."""
 
     class Bounded(GeometryNode):
         KIND = kind_id
         editor_type = BoundsEditor
-        value = geo.GeometryInput(shape.wire_type)
+        value = geo.GeometryInput(shape_class.wire_type)
         top_corner = geo.GeometryInput(geo.PointType)
         bottom_corner = geo.GeometryInput(geo.PointType, geo.Point(100, 100))
-        out = ld.Out(shape.wire_type, like="value")
+        out = ld.Out(shape_class.wire_type, like="value")
         top_corner_out = ld.Out(geo.PointType, beside="top_corner")
         bottom_corner_out = ld.Out(geo.PointType, beside="bottom_corner")
 
         def construct(self) -> geo.Shape | None:
             if self.top_corner is None or self.bottom_corner is None:
                 return None
-            return shape((self.top_corner, self.bottom_corner))
+            return shape_class((self.top_corner, self.bottom_corner))
 
         def send_components(self, value: object) -> None:
             self.top_corner_out, self.bottom_corner_out = value.points if isinstance(value, geo.Shape) else (None, None)
 
-    Bounded.__name__ = shape.__name__
-    Bounded.__doc__ = f"Accepts {shape.__name__} values or constructs one from opposite corners."
+    Bounded.__name__ = shape_class.__name__
+    Bounded.__doc__ = f"Accepts {shape_class.__name__} values or constructs one from opposite corners."
     return Bounded
 
 
@@ -68,7 +68,7 @@ class Line(Shape):
     """
 
     KIND = "labdag.line"
-    geometry_class = geo.Line
+    shape_class = geo.Line
     value = geo.VertexInput(geo.Line)
     out = ld.Out(geo.LineType, like="value")
 

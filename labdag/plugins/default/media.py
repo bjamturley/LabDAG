@@ -7,8 +7,8 @@ from labdag.media.video import (
     GraphicsNode,
     ImageBufferType,
     VideoType,
-    animated_file,
     check_frame_rate,
+    is_animated_file,
 )
 
 MENU = "objects"
@@ -61,5 +61,5 @@ class Video(GraphicsNode):
     """
 
     KIND = "labdag.video"
-    value = ld.In(VideoType, drop_files=("video", animated_file))
+    value = ld.In(VideoType, drop_files=("video", is_animated_file))
     out = ld.Out(VideoType, like="value")

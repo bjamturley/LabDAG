@@ -32,6 +32,7 @@ class Microphone(CaptureSource[int], ld.Node[Chart]):
         super().__init__(graph)
         self.dropped = 0
         self.overflows = 0
+        # The values of dropped and overflows at the last report.
         self.reported = (0, 0)
         self.settings = None
         self.stream = None
@@ -53,8 +54,7 @@ class Microphone(CaptureSource[int], ld.Node[Chart]):
 
     def start(self):
         self.stop()
-        settings = self.samples, self.sample_rate, self.device
-        samples, rate, _ = settings
+        samples, rate = self.samples, self.sample_rate
         if samples is None or not float(samples).is_integer() or samples <= 0:
             raise ValueError("Samples must be a positive whole number.")
         if rate is None or not isfinite(rate) or rate <= 0:
@@ -73,19 +73,19 @@ class Microphone(CaptureSource[int], ld.Node[Chart]):
         except sd.PortAudioError as error:
             raise ValueError(f"Cannot capture at {rate:g} Hz: {error}") from error
 
-        def current() -> bool:
+        def is_current() -> bool:
             return self.stream is stream
 
-        def publish(block: np.ndarray) -> None:
+        def publish(channel: np.ndarray) -> None:
             self.report_loss()
-            self.out = Signal(block, rate)
+            self.out = Signal(channel, rate)
 
-        def record(data: np.ndarray, frames: int, _time: object, status: sd.CallbackFlags) -> None:
-            if not current():
+        def record(block: np.ndarray, frames: int, _time: object, status: sd.CallbackFlags) -> None:
+            if not is_current():
                 return
             if status and status.input_overflow:
                 self.overflows += 1
-            if not self.post(publish, data[:, 0].copy(), active=current, should_block=False):
+            if not self.post(publish, block[:, 0].copy(), active=is_current, should_block=False):
                 self.dropped += frames
 
         stream = sd.InputStream(
@@ -101,7 +101,7 @@ class Microphone(CaptureSource[int], ld.Node[Chart]):
         except Exception:
             self.stop()
             raise
-        self.settings = settings
+        self.settings = samples, rate, self.device
 
     def update(self, _ports: set[str]):
         if self.settings != (self.samples, self.sample_rate, self.device):

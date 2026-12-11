@@ -24,9 +24,10 @@ from labdag.ui import ui_registration_scope
 
 log = logging.getLogger(__name__)
 
+# The plugin folder that ships with LabDAG.
 BUNDLED = pathlib.Path(__file__).resolve().with_name("plugins")
 
-# The folder of a plugin folder that holds the built-in plugins, which always load. Each
+# The subfolder of a plugin folder that holds the built-in plugins, which always load. Each
 # module or package beside it is an optional plugin.
 DEFAULT = "default"
 
@@ -34,7 +35,7 @@ DEFAULT = "default"
 # of the entry point is the place of the plugin in the menu.
 GROUP = "labdag.plugins"
 
-# The menus of the built-in plugins, in order. The other menus follow by name.
+# The order of the built-in plugin menus. The other menus follow by name.
 ORDER = (
     "values",
     "objects",
@@ -72,12 +73,12 @@ class Plugin:
 
     @property
     def missing(self) -> list[str]:
-        """The packages of the plugin that are not installed."""
+        """The packages of the plugin that the environment lacks."""
         return [package for package in self.packages if not is_installed(package)]
 
 
 def is_installed(package: str) -> bool:
-    """Whether a distribution is installed."""
+    """Returns whether a distribution is installed."""
     try:
         distribution(package)
     except PackageNotFoundError:
@@ -85,14 +86,14 @@ def is_installed(package: str) -> bool:
     return True
 
 
-def extras() -> dict[str, tuple[str, ...]]:
-    """The extras of LabDAG, each with the distributions it requires."""
+def read_extras() -> dict[str, tuple[str, ...]]:
+    """Returns the extras of LabDAG, each with the distributions it requires."""
     try:
-        info = metadata(DISTRIBUTION)
+        labdag_metadata = metadata(DISTRIBUTION)
     except PackageNotFoundError:
         return {}
-    found = {name: [] for name in info.get_all("Provides-Extra") or ()}
-    for requirement in info.get_all("Requires-Dist") or ():
+    found = {name: [] for name in labdag_metadata.get_all("Provides-Extra") or ()}
+    for requirement in labdag_metadata.get_all("Requires-Dist") or ():
         # The name of the distribution, then the first extra in its environment marker.
         dependency = re.match(r"""\s*([A-Za-z0-9][A-Za-z0-9._-]*)[^;]*;.*?extra\s*==\s*['"]([^'"]+)['"]""", requirement)
         if dependency and dependency[2] in found:
@@ -100,13 +101,13 @@ def extras() -> dict[str, tuple[str, ...]]:
     return {name: tuple(packages) for name, packages in found.items()}
 
 
-def menu_title(name: str) -> str:
+def format_menu_title(name: str) -> str:
     """Capitalizes a lowercase plugin or module name for a menu. A name with a capital keeps its case."""
     return name.capitalize() if name.islower() else name
 
 
-def describe(path: pathlib.Path) -> tuple[str | None, str]:
-    """The MENU constant and the first line of the docstring of a module, without importing it."""
+def describe_module(path: pathlib.Path) -> tuple[str | None, str]:
+    """Reads the MENU constant and the first docstring line of a module from its source file."""
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
     except (OSError, SyntaxError):
@@ -121,27 +122,27 @@ def describe(path: pathlib.Path) -> tuple[str | None, str]:
     return menu, summary
 
 
-def package_name(folder: pathlib.Path) -> str:
-    """The import name of a plugin folder."""
+def find_package_name(folder: pathlib.Path) -> str:
+    """Returns the import name of a plugin folder."""
     return "labdag.plugins" if folder.resolve() == BUNDLED else folder.name
 
 
-def optional(folder: pathlib.Path = BUNDLED) -> list[Plugin]:
+def list_optional_plugins(folder: pathlib.Path = BUNDLED) -> list[Plugin]:
     """Lists the plugins that a user can turn on.
 
     The modules and packages beside the default folder come first, by name, then the plugins
     that installed distributions register.
     """
     found = []
-    package = package_name(folder)
-    available = extras() if folder.resolve() == BUNDLED else {}
+    package = find_package_name(folder)
+    available = read_extras() if folder.resolve() == BUNDLED else {}
     for module in sorted(pkgutil.iter_modules([str(folder)]), key=lambda module: module.name):
         name = module.name
         if name == DEFAULT or name.startswith("_"):
             continue
         path = folder / name / "__init__.py" if module.ispkg else folder / f"{name}.py"
-        menu, summary = describe(path)
-        title = menu or menu_title(name)
+        menu, summary = describe_module(path)
+        title = menu or format_menu_title(name)
         extra = name if name in available else None
         packages = available.get(name, ())
         found.append(Plugin(name, f"{package}.{name}", title, summary, extra, packages))
@@ -149,12 +150,12 @@ def optional(folder: pathlib.Path = BUNDLED) -> list[Plugin]:
         summary = ""
         if (dist := getattr(point, "dist", None)) is not None:
             summary = dist.metadata.get("Summary") or ""
-        found.append(Plugin(point.name, point.value, menu_title(point.name), summary))
+        found.append(Plugin(point.name, point.value, format_menu_title(point.name), summary))
     return found
 
 
-def install_command(extra: str) -> tuple[list[str], str | None]:
-    """The command that installs an extra of LabDAG, with the folder to run it in.
+def build_install_command(extra: str) -> tuple[list[str], str | None]:
+    """Returns the command that installs an extra of LabDAG and the folder to run it in.
 
     A checkout that uv manages syncs with the extra and every extra whose packages are already
     present, as a sync removes the packages of the extras it does not name. Any other
@@ -165,7 +166,7 @@ def install_command(extra: str) -> tuple[list[str], str | None]:
     if uv and (root / "pyproject.toml").is_file():
         present = [
             name
-            for name, packages in extras().items()
+            for name, packages in read_extras().items()
             if name == extra or all(is_installed(package) for package in packages)
         ]
         flags = chain.from_iterable(("--extra", name) for name in present)
@@ -173,24 +174,29 @@ def install_command(extra: str) -> tuple[list[str], str | None]:
     return [sys.executable, "-m", "pip", "install", f"{DISTRIBUTION}[{extra}]"], None
 
 
-def modules(folder: pathlib.Path, package: str, menu: str = "") -> Iterator[tuple[str, str]]:
+def walk_modules(folder: pathlib.Path, package: str, menu: str = "") -> Iterator[tuple[str, str]]:
     """Names each module and package under a folder, with its place in the menu.
 
     A package holds its modules as a menu below its own, so its place is "<package>.<module>".
-    A module whose name starts with an underscore stays out, for the base classes and helpers
-    of a plugin.
+    The walk yields a package before its modules. It skips each module whose name starts with an
+    underscore, as those hold the base classes and helpers of a plugin.
     """
-    for module in pkgutil.iter_modules([str(folder)]):
-        if module.name.startswith("_"):
-            continue
-        name = f"{package}.{module.name}"
-        place = menu + module.name
-        yield name, place
-        if module.ispkg:
-            yield from modules(folder / module.name, name, place + ".")
+    levels = [(folder, package, menu, pkgutil.iter_modules([str(folder)]))]
+    while levels:
+        parent, parent_name, parent_place, found = levels[-1]
+        module = next(found, None)
+        if module is None:
+            levels.pop()
+        elif not module.name.startswith("_"):
+            name = f"{parent_name}.{module.name}"
+            place = parent_place + module.name
+            yield name, place
+            if module.ispkg:
+                inner = parent / module.name
+                levels.append((inner, name, place + ".", pkgutil.iter_modules([str(inner)])))
 
 
-def claim(module: ModuleType, owners: dict[str, tuple[DataType, str]], plugin: str):
+def claim_types(module: ModuleType, owners: dict[str, tuple[DataType, str]], plugin: str):
     """Records the data types that a module defines, each under the plugin that owns its name.
 
     Raises ValueError for a type whose name another plugin gave to a type of its own, as two
@@ -208,24 +214,24 @@ def load(
     failed: dict[str, str] | None = None,
     enabled: Collection[str] | None = None,
 ) -> dict[str, list[type[Node]]]:
-    """Imports each plugin and returns the Node classes it defines, by menu place.
+    """Imports each plugin and returns the Node classes of each menu place.
 
     The `default` folder below `folder` holds the built-in plugins, which always load. An
-    optional plugin, as `optional` lists them, loads when `enabled` names it. Without
-    `enabled`, every plugin loads. A module or node class can set `MENU` to choose its menu
-    path. The menus follow `ORDER`. Given `failed`, records why a plugin did not load by menu
-    place.
+    optional plugin, as `list_optional_plugins` lists them, loads when `enabled` names it.
+    Without `enabled`, every plugin loads. A module or node class can set `MENU` to choose its
+    menu path. The menus follow `ORDER`. Given `failed`, records under each menu place why its
+    plugin did not load.
     """
     if folder.resolve() != BUNDLED:
         sys.path.insert(0, str(folder.parent))
     owners = {}
     for name, module in list(sys.modules.items()):
         if name.partition(".")[0] == "labdag" and not name.startswith("labdag.plugins.") and module is not None:
-            claim(module, owners, "labdag")
+            claim_types(module, owners, "labdag")
     plugins = {}
     kinds = {}
-    available = optional(folder)
-    package = package_name(folder)
+    available = list_optional_plugins(folder)
+    package = find_package_name(folder)
     plugin_roots = {"labdag", package.partition(".")[0]}
     plugin_roots.update(plugin.module.partition(".")[0] for plugin in available)
     local_root = folder.resolve()
@@ -247,19 +253,21 @@ def load(
                     if isinstance(cls, type) and issubclass(cls, Node) and cls.__module__ == name
                 ]
                 claimed = owners.copy()
-                claim(module, claimed, plugin)
+                claim_types(module, claimed, plugin)
                 kinds = node_kinds(classes, kinds)
                 owners = claimed
         except Exception as error:
-            # Retry imports whose type and widget registrations the scopes rolled back.
+            # Drop the plugin modules that this import added, so a later import runs them again
+            # and repeats the type and widget registrations that the scopes rolled back. Modules
+            # of installed libraries stay imported.
             imported = sys.modules.keys() - loaded
             spec = PathFinder.find_spec(plugin.partition(".")[0])
             package_dirs = [
                 pathlib.Path(path).resolve() for path in (spec.submodule_search_locations if spec else ()) or ()
             ]
-            for path in sorted(imported, key=len, reverse=True):
-                if path.partition(".")[0] not in plugin_roots:
-                    origin = getattr(sys.modules[path], "__file__", None)
+            for imported_name in sorted(imported, key=len, reverse=True):
+                if imported_name.partition(".")[0] not in plugin_roots:
+                    origin = getattr(sys.modules[imported_name], "__file__", None)
                     if not origin or not origin.endswith((".py", ".pyc")):
                         continue
                     file = pathlib.Path(origin).resolve()
@@ -268,10 +276,10 @@ def load(
                         or any(file.is_relative_to(library) for library in libraries)
                     ):
                         continue
-                module = sys.modules.pop(path)
-                parent_name, _, attr = path.rpartition(".")
+                dropped = sys.modules.pop(imported_name)
+                parent_name, _, attr = imported_name.rpartition(".")
                 package_module = sys.modules.get(parent_name)
-                if package_module and vars(package_module).get(attr) is module:
+                if package_module and vars(package_module).get(attr) is dropped:
                     delattr(package_module, attr)
             message = str(error)
             if isinstance(error, TypeNameConflictError) and error.name in owners:
@@ -290,18 +298,18 @@ def load(
         return module
 
     built_in = f"{package}.{DEFAULT}"
-    for name, place in modules(folder / DEFAULT, built_in):
+    for name, place in walk_modules(folder / DEFAULT, built_in):
         add_module(name, place, built_in)
     for plugin in available:
         if enabled is not None and plugin.name not in enabled:
             continue
         module = add_module(plugin.module, plugin.name, plugin.module)
         for path in getattr(module, "__path__", ()):
-            for name, place in modules(pathlib.Path(path), plugin.module, plugin.name + "."):
+            for name, place in walk_modules(pathlib.Path(path), plugin.module, plugin.name + "."):
                 add_module(name, place, plugin.module)
 
-    def rank(plugin: tuple[str, list[type[Node]]]) -> tuple:
-        top = plugin[0].partition(".")[0]
-        return (*ORDER, top).index(top), plugin[0].casefold()
+    def rank(menu: str) -> tuple[int, str]:
+        top = menu.partition(".")[0]
+        return (*ORDER, top).index(top), menu.casefold()
 
-    return dict(sorted(plugins.items(), key=rank))
+    return {menu: plugins[menu] for menu in sorted(plugins, key=rank)}

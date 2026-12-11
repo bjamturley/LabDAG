@@ -10,10 +10,15 @@ import numpy as np
 
 import labdag as ld
 
+# The default sample rate in hertz. 48 kHz is the standard rate of professional audio and video.
 SAMPLE_RATE = 48000
+# A mono signal holds a 1-D array of samples, and a multichannel signal a frames-by-channels array.
+MONO_DIMENSIONS = 1
+MULTICHANNEL_DIMENSIONS = 2
 
 
-def rate(value: float) -> float:
+def check_sample_rate(value: float) -> float:
+    """Returns a positive, finite sample rate and raises ValueError for any other value."""
     if not math.isfinite(value) or value <= 0:
         raise ValueError("Sample rate must be positive and finite.")
     return value
@@ -32,11 +37,15 @@ class Signal:
     channels: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        data = np.asarray(self.samples)
-        if data.ndim not in (1, 2) or data.dtype.kind not in "fiu" or data.shape[1:] == (0,):
+        samples = np.asarray(self.samples)
+        if (
+            samples.ndim not in (MONO_DIMENSIONS, MULTICHANNEL_DIMENSIONS)
+            or samples.dtype.kind not in "fiu"
+            or samples.shape[1:] == (0,)
+        ):
             raise ValueError("A signal requires real samples in a mono or frames-by-channels array.")
-        self.samples = np.asarray(data, dtype=np.float32)
-        self.sample_rate = rate(self.sample_rate)
+        self.samples = np.asarray(samples, dtype=np.float32)
+        self.sample_rate = check_sample_rate(self.sample_rate)
         self.channels = tuple(self.channels)
         if self.channels and len(self.channels) != self.width:
             raise ValueError(f"{len(self.channels)} names label {self.width} channels.")
@@ -44,7 +53,7 @@ class Signal:
     @property
     def width(self) -> int:
         """The number of channels."""
-        return 1 if self.samples.ndim == 1 else self.samples.shape[1]
+        return 1 if self.samples.ndim == MONO_DIMENSIONS else self.samples.shape[1]
 
     def __str__(self) -> str:
         names = f" ({', '.join(self.channels)})" if self.channels else ""
@@ -60,11 +69,10 @@ class Signal:
     def read(cls, path: str) -> Signal:
         import soundfile as sf
 
-        data, sample_rate = sf.read(path, dtype="float32")
-        return cls(data, sample_rate)
+        samples, sample_rate = sf.read(path, dtype="float32")
+        return cls(samples, sample_rate)
 
 
-# An Array input on a Signal wire receives the samples.
 SignalType = Signal.wire_type = ld.register_type(
     ld.DataType(
         "Signal",
@@ -74,4 +82,5 @@ SignalType = Signal.wire_type = ld.register_type(
         file_filter="Audio files (*.wav *.flac *.ogg *.aif *.aiff *.mp3 *.au *.caf);;All files (*)",
     )
 )
+# An Array input on a Signal wire receives the samples.
 ld.register_cast(SignalType, ld.Array, lambda signal: signal.samples)

@@ -37,13 +37,13 @@ def until(graph: Graph, condition: Callable[[], object]):
 
 def collected(node: ld.Node) -> list:
     """Returns the list that a List node sends."""
-    items = node.sent.get("out", [])
-    assert isinstance(items, list)
-    return items
+    values = node.sent.get("out", [])
+    assert isinstance(values, list)
+    return values
 
 
-def send(graph: Graph, node: TCP | UDP, payload: str | bytes):
-    node.payload = payload
+def send(graph: Graph, node: TCP | UDP, message: str):
+    node.message = message
     node.send = False
     node.send = True
     graph.flush()
@@ -79,11 +79,11 @@ def test_tcp_listens_again_after_peer_disconnect_and_graph_pause(graph: Graph):
     until(graph, lambda: node.sent.get("bound_port"))
     port = node.sent["bound_port"]
     assert isinstance(port, int)
-    for data in (b"\xff", b"\x00"):
+    for chunk in (b"\xff", b"\x00"):
         with socket.create_connection(("127.0.0.1", port), timeout=5) as peer:
             until(graph, lambda: node.sent.get("connected"))
-            peer.sendall(data)
-            until(graph, lambda data=data: node.sent.get("out") == data.hex(" "))
+            peer.sendall(chunk)
+            until(graph, lambda chunk=chunk: node.sent.get("out") == chunk.hex(" "))
             send(graph, node, "0a ff")
             with peer.makefile("rb") as wire:
                 assert wire.read(2) == b"\x0a\xff"
@@ -129,13 +129,13 @@ def test_graph_can_pause_while_socket_worker_starts(graph: Graph, monkeypatch: p
 
 
 @pytest.mark.parametrize(
-    ("fmt", "payload", "wire_data"),
+    ("fmt", "message", "encoded"),
     [
         ("Text", "ready °", "ready °".encode()),
         ("Hex", "00 ff", b"\x00\xff"),
     ],
 )
-def test_udp_preserves_datagrams_and_sender(graph: Graph, fmt: str, payload: str | bytes, wire_data: bytes):
+def test_udp_preserves_datagrams_and_sender(graph: Graph, fmt: str, message: str, encoded: bytes):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
         peer.bind(("127.0.0.1", 0))
         peer.settimeout(5)
@@ -144,13 +144,13 @@ def test_udp_preserves_datagrams_and_sender(graph: Graph, fmt: str, payload: str
         packets = graph.add(List)
         graph.connect(node, "out", packets, "append")
         graph.play()
-        send(graph, node, payload)
-        data, address = peer.recvfrom(65535)
-        assert data == wire_data
-        peer.sendto(data, address)
+        send(graph, node, message)
+        datagram, address = peer.recvfrom(65535)
+        assert datagram == encoded
+        peer.sendto(datagram, address)
         peer.sendto(b"", address)
         until(graph, lambda: len(collected(packets)) == 2)
-        assert collected(packets) == [payload, ""]
+        assert collected(packets) == [message, ""]
         assert node.sent["bound_port"] == address[1]
         assert (node.sent["sender_host"], node.sent["sender_port"]) == peer.getsockname()
 
@@ -199,13 +199,13 @@ def test_http_sends_command_snapshots_in_order(graph: Graph):
         def respond(self) -> None:
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             requests.append((self.command, self.path, body))
-            data = (self.command + " °").encode("latin-1")
+            reply = (self.command + " °").encode("latin-1")
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=iso-8859-1")
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Length", str(len(reply)))
             self.end_headers()
             if self.command != "HEAD":
-                self.wfile.write(data)
+                self.wfile.write(reply)
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = respond
 
@@ -224,9 +224,10 @@ def test_http_sends_command_snapshots_in_order(graph: Graph):
                 request.send = True
             until(graph, lambda: len(collected(responses)) == len(commands))
             assert requests == [
-                (cmd, "/" + cmd, cmd.encode() if cmd in ("POST", "PUT", "PATCH") else b"") for cmd in commands
+                (command, "/" + command, command.encode() if command in ("POST", "PUT", "PATCH") else b"")
+                for command in commands
             ]
-            assert collected(responses) == ["" if cmd == "HEAD" else cmd + " °" for cmd in commands]
+            assert collected(responses) == ["" if command == "HEAD" else command + " °" for command in commands]
         finally:
             server.shutdown()
             thread.join()

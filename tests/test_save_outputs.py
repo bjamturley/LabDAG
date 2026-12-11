@@ -68,12 +68,12 @@ def test_email_sends_the_message_from_each_trigger(monkeypatch: pytest.MonkeyPat
         graph.flush()
 
         messages = [deliveries.get(timeout=5) for _ in range(2)]
-        assert [(str(m["To"]), str(m["Subject"]), m.get_content()) for m in messages] == [
+        assert [(str(message["To"]), str(message["Subject"]), message.get_content()) for message in messages] == [
             ("one@example.org", "Trial 1", "Ready\n"),
             ("two@example.org", "Trial 2", "Done\n24 °C\n"),
         ]
-        assert [str(m["From"]) for m in messages] == ["lab@example.org", "alerts@example.org"]
-        assert [c.args for c in connect.call_args_list] == [
+        assert [str(message["From"]) for message in messages] == ["lab@example.org", "alerts@example.org"]
+        assert [call.args for call in connect.call_args_list] == [
             ("mail.example.org", port),
             ("other.example.org", port),
         ]
@@ -82,7 +82,7 @@ def test_email_sends_the_message_from_each_trigger(monkeypatch: pytest.MonkeyPat
             smtp.starttls.assert_not_called()
         else:
             assert smtp.starttls.call_args.kwargs["context"].verify_mode == ssl.CERT_REQUIRED
-        assert [c.args for c in smtp.login.call_args_list] == [
+        assert [call.args for call in smtp.login.call_args_list] == [
             ("lab", "first"),
             ("alerts", "second"),
         ]
@@ -211,8 +211,8 @@ def test_uploaded_audio_keeps_its_rate_and_channels_in_save_and_playback(
     driver.query_devices.return_value = [{"name": "Stereo", "hostapi": 0, "max_output_channels": 2}]
     monkeypatch.setitem(sys.modules, "sounddevice", driver)
     path = tmp_path / "stereo.wav"
-    data = np.array([[0.25, -0.25], [0.5, -0.5]], dtype=np.float32)
-    sf.write(path, data, 24000, subtype="FLOAT")
+    samples = np.array([[0.25, -0.25], [0.5, -0.5]], dtype=np.float32)
+    sf.write(path, samples, 24000, subtype="FLOAT")
     graph = Graph()
     save, speakers = graph.add(SaveAudio), graph.add(Speakers)
     copy = str(tmp_path / "copy.wav")
@@ -226,12 +226,12 @@ def test_uploaded_audio_keeps_its_rate_and_channels_in_save_and_playback(
     assert stream["samplerate"] == 48000
     played = np.empty((4, 2), np.float32)
     stream["callback"](played, len(played), None, None)
-    np.testing.assert_array_equal(played[::2], data)
-    np.testing.assert_array_equal(played[1::2], [data.mean(axis=0), data[-1]])
+    np.testing.assert_array_equal(played[::2], samples)
+    np.testing.assert_array_equal(played[1::2], [samples.mean(axis=0), samples[-1]])
     graph.pause()
     saved, hz = sf.read(copy)
     assert hz == 24000
-    np.testing.assert_array_equal(saved, data)
+    np.testing.assert_array_equal(saved, samples)
 
 
 def test_speaker_renders_slow_audio_in_device_blocks(monkeypatch: pytest.MonkeyPatch):
@@ -360,9 +360,9 @@ def test_plot_draws_both_series_on_one_scale(marks: dict, kind: type[SeriesPlot]
 
     # Both colors occur below the legend, inside the plot.
     colors = {image.pixelColor(x, y).name() for y in range(30, 196) for x in range(50, 290)}
-    for item in plot.read_series():
-        assert item.color.name() in colors
-    assert len({item.color.name() for item in plot.read_series()}) == 2
+    for series in plot.read_series():
+        assert series.color.name() in colors
+    assert len({series.color.name() for series in plot.read_series()}) == 2
     graph.pop(plot, "series", 0)
     marks.clear()
     graph.flush()
@@ -388,7 +388,7 @@ def test_histogram_counts_groups_with_shared_edges(marks: dict):
     plot.bins = 2
     graph.play()
     graph.flush()
-    axes, groups, *_, edges = plot.data()
+    axes, groups, *_, edges = plot.read_plot()
     np.testing.assert_array_equal(edges, [0, 1, 2])
     np.testing.assert_array_equal(axes[0][1], [0.5, 1.5])
     np.testing.assert_array_equal(groups[0].values, [2, 1])
@@ -407,7 +407,7 @@ def test_histogram_counts_groups_with_shared_edges(marks: dict):
     first.y, second.y = np.array([np.nan]), np.array([7, 7])
     plot.bins = 1
     graph.flush()
-    assert plot.data()[1][0].values.tolist() == [2]
+    assert plot.read_plot()[1][0].values.tolist() == [2]
     second.y = np.array([])
     graph.flush()
     assert plot.sent["image"] is None
@@ -562,8 +562,8 @@ def test_save_raw_appends_standalone_records_of_different_types(tmp_path: pathli
     image.setText("subject", "test")
     stamps = [Day.read("01.12.2026"), Hour.read("16:13"), Moment.read("12/01/2026 16:13")]
     array = np.arange(12, dtype=np.float32).reshape(4, 3)
-    for item in [False, 0, "", b"\x00\xff", None, stamps, [image, array]]:
-        save.value = item
+    for value in [False, 0, "", b"\x00\xff", None, stamps, [image, array]]:
+        save.value = value
         graph.flush()
     graph.pause()
     assert not errors

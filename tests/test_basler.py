@@ -34,7 +34,9 @@ def emulated(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("PYLON_CAMEMU", "1")
     pylon = pytest.importorskip("pypylon.pylon")
     devices = [
-        info for info in pylon.TlFactory.GetInstance().EnumerateDevices() if info.GetDeviceClass() == "BaslerCamEmu"
+        device
+        for device in pylon.TlFactory.GetInstance().EnumerateDevices()
+        if device.GetDeviceClass() == "BaslerCamEmu"
     ]
     assert devices, "The pylon installation needs camera emulation support."
     errors = []
@@ -87,7 +89,7 @@ def test_basler_reports_optional_sdk_only_on_play(monkeypatch: pytest.MonkeyPatc
 
 
 def test_automatic_discovery_selects_only_camera_or_matching_serial(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(sys.modules[BaslerCamera.__module__], "windows_basler_addresses", list)
+    monkeypatch.setattr(sys.modules[BaslerCamera.__module__], "read_cached_addresses", list)
     node = Graph().add(BaslerCamera)
     factory = Mock()
     first, second = Mock(), Mock()
@@ -161,7 +163,7 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
     devices = {"111": Mock(), "222": Mock()}
     for serial, device in devices.items():
         device.GetModelName.return_value = f"Model {serial}"
-    monkeypatch.setattr(module, "discover", lambda _factory: devices.copy())
+    monkeypatch.setattr(module, "discover_devices", lambda _factory: devices.copy())
     sdk = Mock()
     monkeypatch.setitem(sys.modules, "pypylon", SimpleNamespace(pylon=sdk))
     first = Features(
@@ -284,7 +286,7 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
 
 def test_cached_gige_discovery_ignores_stale_entries_and_verifies_serials(monkeypatch: pytest.MonkeyPatch):
     module = sys.modules[BaslerCamera.__module__]
-    monkeypatch.setattr(module, "windows_basler_addresses", lambda: ["192.0.2.1", "192.0.2.2", "192.0.2.3"])
+    monkeypatch.setattr(module, "read_cached_addresses", lambda: ["192.0.2.1", "192.0.2.2", "192.0.2.3"])
     node = Graph().add(BaslerCamera)
     factory = Mock()
     factory.EnumerateDevices.return_value = []
@@ -325,7 +327,7 @@ def test_direct_gige_lookup_retries_and_checks_serial():
     assert transport.RenounceRemoteDevice.call_count == 2
 
 
-def test_direct_gige_lookup_does_not_fall_back_to_another_camera():
+def test_direct_gige_lookup_fails_for_a_silent_address():
     node = Graph().add(BaslerCamera)
     node.ip_address = "192.0.2.2"
     node.graph.flush()
@@ -388,8 +390,12 @@ def test_continuous_frame_rate_changes_live_and_resets(emulated: tuple):
 def test_legacy_frame_rate_tracks_sensor_ceiling_and_restores_camera(monkeypatch: pytest.MonkeyPatch):
     control = SimpleNamespace(Value=50, Min=0.001, Max=1000000, HasInc=lambda: False)
     enable = SimpleNamespace(Value=False)
-    result = SimpleNamespace(Value=81.41)
-    nodes = {"AcquisitionFrameRateAbs": control, "AcquisitionFrameRateEnable": enable, "ResultingFrameRateAbs": result}
+    resulting_rate = SimpleNamespace(Value=81.41)
+    nodes = {
+        "AcquisitionFrameRateAbs": control,
+        "AcquisitionFrameRateEnable": enable,
+        "ResultingFrameRateAbs": resulting_rate,
+    }
     camera = Mock()
     camera.GetNodeMap.return_value.GetNode.side_effect = nodes.get
     monkeypatch.setitem(sys.modules, "pypylon", SimpleNamespace(genicam=SimpleNamespace(IsReadable=bool)))
@@ -403,7 +409,7 @@ def test_legacy_frame_rate_tracks_sensor_ceiling_and_restores_camera(monkeypatch
     rate.restore()
     assert not enable.Value
     assert control.Value == 50
-    result.Value = 19.97
+    resulting_rate.Value = 19.97
     lowered = rate.limits()
     assert lowered is not None
     assert lowered.high == pytest.approx(19.97)
@@ -544,11 +550,11 @@ def test_conversion_error_fails_only_its_frame(monkeypatch: pytest.MonkeyPatch):
     camera.IsGrabbing.return_value = True
     frames = []
     for block in range(3):
-        result = MagicMock()
-        result.GrabSucceeded.return_value = True
-        result.GetBlockID.return_value = block
-        result.Array = np.full((2, 2), block, dtype=np.uint8)
-        frames.append(result)
+        grab_result = MagicMock()
+        grab_result.GrabSucceeded.return_value = True
+        grab_result.GetBlockID.return_value = block
+        grab_result.Array = np.full((2, 2), block, dtype=np.uint8)
+        frames.append(grab_result)
     camera.RetrieveResult.side_effect = lambda *_args: frames.pop(0) if frames else None
     converted = SimpleNamespace(Array=np.zeros((2, 2), dtype=np.uint8))
     converter = Mock()
@@ -593,13 +599,15 @@ def test_chunk_values_come_from_the_grab_result(monkeypatch: pytest.MonkeyPatch)
         "ChunkLineStatusAll": 5,
     }
 
-    result = Mock()
-    result.__enter__ = Mock(return_value=result)
-    result.__exit__ = Mock(return_value=False)
-    result.GrabSucceeded.return_value = True
-    result.GetChunkNode.side_effect = lambda key: SimpleNamespace(Value=chunks[key])
-    result.Array = np.zeros((2, 2), dtype=np.uint8)
-    graph.queue(lambda: node.publish(result, convert_frame(result, Mock(Convert=lambda r: r))), node)
+    grab_result = Mock()
+    grab_result.__enter__ = Mock(return_value=grab_result)
+    grab_result.__exit__ = Mock(return_value=False)
+    grab_result.GrabSucceeded.return_value = True
+    grab_result.GetChunkNode.side_effect = lambda key: SimpleNamespace(Value=chunks[key])
+    grab_result.Array = np.zeros((2, 2), dtype=np.uint8)
+    graph.queue(
+        lambda: node.publish(grab_result, convert_frame(grab_result, Mock(Convert=lambda grabbed: grabbed))), node
+    )
     graph.flush()
     assert [node.sent[f"metadata.{i}.out"] for i in range(4)] == list(chunks.values())
     assert node.sent["frame_ready"]
@@ -613,14 +621,16 @@ def test_legacy_gige_frame_counter_gain_and_timestamp(monkeypatch: pytest.Monkey
         entry.field = field
     graph.play()
     node.chunk_names = {"FrameID": "Framecounter", "Gain": "GainAll", "Timestamp": "Timestamp"}
-    result = Mock()
-    result.__enter__ = Mock(return_value=result)
-    result.__exit__ = Mock(return_value=False)
-    result.GrabSucceeded.return_value = True
-    result.GetTimeStamp.return_value = 0
+    grab_result = Mock()
+    grab_result.__enter__ = Mock(return_value=grab_result)
+    grab_result.__exit__ = Mock(return_value=False)
+    grab_result.GrabSucceeded.return_value = True
+    grab_result.GetTimeStamp.return_value = 0
     chunks = {"ChunkFramecounter": 42, "ChunkGainAll": 150, "ChunkTimestamp": 12345}
-    result.GetChunkNode.side_effect = lambda key: SimpleNamespace(Value=chunks[key])
-    result.Array = np.zeros((2, 2), dtype=np.uint8)
-    graph.queue(lambda: node.publish(result, convert_frame(result, Mock(Convert=lambda r: r))), node)
+    grab_result.GetChunkNode.side_effect = lambda key: SimpleNamespace(Value=chunks[key])
+    grab_result.Array = np.zeros((2, 2), dtype=np.uint8)
+    graph.queue(
+        lambda: node.publish(grab_result, convert_frame(grab_result, Mock(Convert=lambda grabbed: grabbed))), node
+    )
     graph.flush()
     assert [node.sent[f"metadata.{i}.out"] for i in range(3)] == [42, 150, 12345]

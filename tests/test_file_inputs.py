@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import pathlib
 from collections.abc import Callable
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -31,7 +30,7 @@ from labdag.ui.view import View
 from labdag.ui.widgets import Viewer
 from labdag.ui.window import Window
 
-Binary = ld.DataType("Binary", load_file=lambda path: Path(path).read_bytes(), file_filter="Binary (*.bin)")
+Binary = ld.DataType("Binary", load_file=lambda path: pathlib.Path(path).read_bytes(), file_filter="Binary (*.bin)")
 
 
 class BinarySource(ld.Node):
@@ -85,8 +84,8 @@ def test_custom_editor_accepts_files_and_local_edits(tmp_path: pathlib.Path, mon
     scene.graph.close()
 
 
-@pytest.mark.parametrize("snap", [False, True])
-def test_desktop_files_preview_move_cancel_and_drop(*, app: QApplication, tmp_path: pathlib.Path, snap: bool):
+@pytest.mark.parametrize("should_snap", [False, True])
+def test_desktop_files_preview_move_cancel_and_drop(*, app: QApplication, tmp_path: pathlib.Path, should_snap: bool):
     csv = tmp_path / "two rows.CSV"
     csv.write_text("name\nmouse\n", encoding="utf-8")
     picture = tmp_path / "pixel.png"
@@ -109,7 +108,7 @@ def test_desktop_files_preview_move_cancel_and_drop(*, app: QApplication, tmp_pa
     view.show()
     view.scale(1.5, 1.5)
     view.centerOn(350, -210)
-    view.snap.setChecked(snap)
+    view.snap_button.setChecked(should_snap)
     scene.graph.play()
     edits = QSignalSpy(scene.edited)
 
@@ -141,7 +140,7 @@ def test_desktop_files_preview_move_cancel_and_drop(*, app: QApplication, tmp_pa
     assert previewed_mesh.files == {"value": str(model)}
     drag(QDragMoveEvent, end)
     first = previews[0]
-    assert first.pos() == scene.grid(view.mapToScene(end) - first.header.center())
+    assert first.pos() == scene.snap_to_grid(view.mapToScene(end) - first.header.center())
     assert previews[1].y() > first.sceneBoundingRect().bottom()
     assert not scene.dump()["nodes"]
     assert not scene.graph.nodes
@@ -433,12 +432,12 @@ def test_wired_signal_input_opens_the_array_viewer_until_disconnected():
     assert viewer.isEnabled()
     QTest.mouseClick(viewer, Qt.MouseButton.LeftButton)
     assert viewer.popup.isVisible()
-    np.testing.assert_array_equal(viewer.items.rows, values.ravel())
+    np.testing.assert_array_equal(viewer.values.rows, values.ravel())
     viewer.popup.hide()
     scene.graph.disconnect(source, "out", sink, "value")
     scene.rewire()
     assert field.currentWidget() is picker
-    assert viewer.items.rowCount() == 0
+    assert viewer.values.rowCount() == 0
     scene.graph.pause()
     window.close()
 
@@ -481,7 +480,7 @@ def test_path_input_takes_text_from_an_iterator(tmp_path: pathlib.Path):
         (tmp_path / f"{name}.json").write_text(json.dumps(name))
     graph = Graph(failed=pytest.fail)
     folder, each, load = graph.add(Directory), graph.add(Iterator), graph.add(ParseJSON)
-    graph.connect(folder, "out", each, "items")
+    graph.connect(folder, "out", each, "sequence")
     graph.connect(each, "out", load, "path")
     folder.path = str(tmp_path)
     graph.play()
@@ -500,7 +499,7 @@ def test_table_opens_each_wired_path_and_reloads_its_current_file(tmp_path: path
     graph = Graph(failed=pytest.fail)
     folder, each, table = graph.add(Directory), graph.add(Iterator), graph.add(Table)
     graph.set_file(table, "value", str(selected))
-    graph.connect(folder, "out", each, "items")
+    graph.connect(folder, "out", each, "sequence")
     graph.connect(each, "out", table, "value")
     each.step = True
     folder.path = str(trials)

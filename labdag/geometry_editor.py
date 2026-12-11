@@ -5,16 +5,60 @@ from __future__ import annotations
 from itertools import pairwise
 from typing import TYPE_CHECKING, ClassVar, Generic, TypeVar, cast
 
-from PyQt6.QtCore import QEvent, QLineF, QPointF, QRectF, Qt
+import shapely
+from PyQt6.QtCore import QEvent, QLineF, QPointF, QRectF, QSizeF, Qt
 from PyQt6.QtGui import QColor, QImage, QMouseEvent, QPainter, QPaintEvent, QPen, QTransform
 from PyQt6.QtWidgets import QWidget
 
 import labdag as ld
-from labdag.geometry import POLYGON_VERTICES, GeometryObject, Point, Shape, closest_point
+from labdag.geometry import POLYGON_VERTICES, GeometryObject, Point, Shape
 from labdag.media.images import ImageType
 from labdag.media.video import VideoType, still
 
+# The widget pixels within which a press grabs a vertex.
 VERTEX_HIT_RADIUS = 8
+# The widget pixels within which a click inserts a vertex into an edge.
+EDGE_HIT_DISTANCE = 6
+# The source rectangle from the origin that an editor without a reference always shows, in coordinate units.
+MIN_DOMAIN = QSizeF(320, 180)
+# The decimal places of a point placed in Cartesian units. A point placed on a reference rounds to whole pixels.
+CARTESIAN_DIGITS = 3
+# The widget pixels between the canvas edge and the source domain.
+CANVAS_PADDING = 6
+# The widget pixels that the footer adds to the height of the hint text.
+HINT_PADDING = 6
+# The widget pixels between the canvas bottom and the hint text.
+HINT_GAP = 4
+# The widget pixels between the dots that fill a domain without a reference.
+DOT_SPACING = 16
+# The widget pixels from the domain corner to the first dot.
+DOT_INSET = 12
+# The widget pixel width of the shape outline.
+OUTLINE_WIDTH = 2
+# The widget pixel width of the dark halo behind the shape outline.
+HALO_WIDTH = 4
+# The widget pixel radius of the dot that draws a single-point shape.
+POINT_RADIUS = 4
+# The widget pixel radius of a vertex handle.
+HANDLE_RADIUS = 4
+# The widget pixel radius of a hovered or dragged vertex handle.
+ACTIVE_HANDLE_RADIUS = 5
+# The widget pixel width of the edge of a vertex handle.
+HANDLE_EDGE_WIDTH = 1.5
+# The widget pixels that a vertex caption adds to the width and the height of its text.
+CAPTION_PADDING = QSizeF(12, 4)
+# The widget pixels from a handle right to its caption and up to the caption bottom.
+CAPTION_OFFSET = QPointF(9, 5)
+# The widget pixels that a vertex caption keeps from the canvas edges.
+CAPTION_MARGIN = 2
+# The widget pixel radius of the corners of a vertex caption.
+CAPTION_CORNER_RADIUS = 3
+# The red, green, blue, and alpha of the fill of a closed shape.
+SHAPE_FILL = (44, 194, 172, 49)
+# The red, green, blue, and alpha of the dark halo behind the shape outline.
+HALO_COLOR = (16, 43, 41, 185)
+# The red, green, blue, and alpha of the backing of a vertex caption.
+CAPTION_FILL = (27, 43, 44, 235)
 
 if TYPE_CHECKING:
     from labdag.ui.scene import Scene
@@ -43,7 +87,7 @@ class GeometryNode(GeometryObject["GeometryEditor"]):
 
 
 class GeometryEditor(QWidget, Generic[Key]):
-    """Display planar geometry. Subclasses expose editable points by key."""
+    """Displays planar geometry. Subclasses expose editable vertices by key."""
 
     instructions = "Geometry preview"
 
@@ -53,9 +97,9 @@ class GeometryEditor(QWidget, Generic[Key]):
         self.editor: Scene | None = None
         self.drag_offset = QPointF()
         self.last_position = QPointF()
-        self.drag: Key | None = None
+        self.dragged_key: Key | None = None
         self.drag_domain: QRectF | None = None
-        self.hover: Key | None = None
+        self.hovered_key: Key | None = None
         self.setMouseTracking(True)
         self.setAccessibleName(f"{type(node).__name__} editor")
         self.setAccessibleDescription(self.instructions)
@@ -77,19 +121,19 @@ class GeometryEditor(QWidget, Generic[Key]):
         return value if isinstance(value, Shape) else None
 
     def vertices(self) -> dict[Key, Point]:
-        """Return the handles for this editor in source coordinates."""
+        """Returns the editable vertices by key in source coordinates."""
         return {}
 
     def place_point(self, _position: QPointF, _transform: QTransform, /) -> Key | None:
-        """Place a handle and return its key to start a drag."""
+        """Places a vertex and returns its key to start a drag."""
         return None
 
     def layout_canvas(self) -> tuple[QRectF, QTransform, QRectF, QImage | None]:
         reference = still(self.node.reference)
         metrics = self.fontMetrics()
-        footer = metrics.boundingRect(0, 0, self.width(), 100, Qt.TextFlag.TextWordWrap, self.hint).height() + 6
-        canvas = QRectF(self.rect()).adjusted(0, 0, 0, -footer)
-        area = canvas.adjusted(6, 6, -6, -6)
+        hint_height = metrics.boundingRect(0, 0, self.width(), 0, Qt.TextFlag.TextWordWrap, self.hint).height()
+        canvas = QRectF(self.rect()).adjusted(0, 0, 0, -(hint_height + HINT_PADDING))
+        area = canvas.adjusted(CANVAS_PADDING, CANVAS_PADDING, -CANVAS_PADDING, -CANVAS_PADDING)
         if not isinstance(reference, QImage) or reference.isNull():
             reference = None
         if reference is not None:
@@ -103,8 +147,8 @@ class GeometryEditor(QWidget, Generic[Key]):
             bounds = shape.bounds if shape is not None else QRectF()
             left = min(0, bounds.left())
             top = min(0, bounds.top())
-            right = max(320, bounds.right())
-            bottom = max(180, bounds.bottom())
+            right = max(MIN_DOMAIN.width(), bounds.right())
+            bottom = max(MIN_DOMAIN.height(), bounds.bottom())
             domain = QRectF(left, top, right - left, bottom - top)
         scale = min(area.width() / domain.width(), area.height() / domain.height())
         transform = QTransform()
@@ -124,89 +168,93 @@ class GeometryEditor(QWidget, Generic[Key]):
         else:
             painter.fillRect(target, QColor("#2b363a"))
             painter.setPen(QColor("#414e51"))
-            for x in range(round(target.left()) + 12, round(target.right()), 16):
-                for y in range(round(target.top()) + 12, round(target.bottom()), 16):
+            for x in range(round(target.left()) + DOT_INSET, round(target.right()), DOT_SPACING):
+                for y in range(round(target.top()) + DOT_INSET, round(target.bottom()), DOT_SPACING):
                     painter.drawPoint(x, y)
 
         shape = self.preview()
         vertices = {} if self.node.uses_value else self.vertices()
-        points = {key: transform.map(QPointF(p.x, p.y)) for key, p in vertices.items()}
+        points = {key: transform.map(QPointF(vertex.x, vertex.y)) for key, vertex in vertices.items()}
         painter.save()
         painter.setClipRect(canvas)
         if shape is not None and shape.points:
             path = transform.map(shape.path())
-            if shape.closed:
-                painter.fillPath(path, QColor(44, 194, 172, 49))
-            painter.strokePath(path, QPen(QColor(16, 43, 41, 185), 4))
-            painter.strokePath(path, QPen(QColor("#7ce1ce"), 2))
+            if shape.is_closed:
+                painter.fillPath(path, QColor(*SHAPE_FILL))
+            painter.strokePath(path, QPen(QColor(*HALO_COLOR), HALO_WIDTH))
+            painter.strokePath(path, QPen(QColor("#7ce1ce"), OUTLINE_WIDTH))
             if not points and shape.bounds.size().isNull():
                 painter.setBrush(QColor("#7ce1ce"))
-                painter.drawEllipse(transform.map(shape.bounds.center()), 4, 4)
+                painter.drawEllipse(transform.map(shape.bounds.center()), POINT_RADIUS, POINT_RADIUS)
         if points:
             for key, point in points.items():
-                active = key in (self.drag, self.hover)
-                painter.setPen(QPen(QColor("#245951"), 1.5))
-                painter.setBrush(QColor("#7ce1ce" if active else "#f5fffd"))
-                radius = 5 if active else 4
+                is_active = key in (self.dragged_key, self.hovered_key)
+                painter.setPen(QPen(QColor("#245951"), HANDLE_EDGE_WIDTH))
+                painter.setBrush(QColor("#7ce1ce" if is_active else "#f5fffd"))
+                radius = ACTIVE_HANDLE_RADIUS if is_active else HANDLE_RADIUS
                 painter.drawEllipse(point, radius, radius)
-            key = self.drag if self.drag is not None else self.hover
+            key = self.dragged_key if self.dragged_key is not None else self.hovered_key
             if key in points:
                 point = points[key]
                 label = list(points).index(key) + 1 if isinstance(key, int) else key
                 caption = f"{label} · {vertices[key]}"
                 metrics = self.fontMetrics()
-                width = metrics.horizontalAdvance(caption) + 12
-                height = metrics.height() + 4
-                x = max(2, min(point.x() + 9, canvas.width() - width - 2))
-                y = max(2, min(point.y() - height - 5, canvas.height() - height - 2))
+                width = metrics.horizontalAdvance(caption) + CAPTION_PADDING.width()
+                height = metrics.height() + CAPTION_PADDING.height()
+                x = max(CAPTION_MARGIN, min(point.x() + CAPTION_OFFSET.x(), canvas.width() - width - CAPTION_MARGIN))
+                y = max(
+                    CAPTION_MARGIN,
+                    min(point.y() - height - CAPTION_OFFSET.y(), canvas.height() - height - CAPTION_MARGIN),
+                )
                 tag = QRectF(x, y, width, height)
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(27, 43, 44, 235))
-                painter.drawRoundedRect(tag, 3, 3)
+                painter.setBrush(QColor(*CAPTION_FILL))
+                painter.drawRoundedRect(tag, CAPTION_CORNER_RADIUS, CAPTION_CORNER_RADIUS)
                 painter.setPen(Qt.GlobalColor.white)
                 painter.drawText(tag, Qt.AlignmentFlag.AlignCenter, caption)
         painter.restore()
         painter.setPen(self.palette().text().color())
         painter.drawText(
-            QRectF(0, canvas.bottom() + 4, self.width(), self.height() - canvas.height() - 4),
+            QRectF(0, canvas.bottom() + HINT_GAP, self.width(), self.height() - canvas.height() - HINT_GAP),
             Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignLeft,
             self.hint,
         )
 
-    def hit(self, position: QPointF, transform: QTransform) -> Key | None:
-        hits = []
+    def find_vertex(self, position: QPointF, transform: QTransform) -> Key | None:
+        """Returns the key of the nearest vertex in reach of the position. A movable vertex wins a tie."""
+        candidates = []
         for key, point in self.vertices().items():
             distance = QLineF(position, transform.map(QPointF(point.x, point.y))).length()
             if distance <= VERTEX_HIT_RADIUS:
-                hits.append((distance, not self.can_move(key), key))
-        return min(hits)[2] if hits else None
+                candidates.append((distance, not self.can_move(key), key))
+        return min(candidates)[-1] if candidates else None
 
     def mousePressEvent(self, event: QMouseEvent | None) -> None:
         if event is None or self.editor is None or self.node.uses_value or event.button() != Qt.MouseButton.LeftButton:
             return
         _, transform, target, _ = self.layout_canvas()
-        pos = event.position()
-        key = self.hit(pos, transform)
+        position = event.position()
+        key = self.find_vertex(position, transform)
         if key is not None:
             if not self.can_move(key):
                 return
             point = self.vertices()[key]
-            self.drag_offset = transform.map(QPointF(point.x, point.y)) - pos
-        elif target.contains(pos):
-            key = self.place_point(pos, transform)
+            self.drag_offset = transform.map(QPointF(point.x, point.y)) - position
+        elif target.contains(position):
+            key = self.place_point(position, transform)
             if key is None:
                 return
             self.drag_offset = QPointF()
         else:
             return
-        self.drag = key
+        self.dragged_key = key
         self.drag_domain = transform.inverted()[0].mapRect(target)
-        self.last_position = pos
+        self.last_position = position
         self.setCursor(Qt.CursorShape.ClosedHandCursor)
 
-    def coordinate(self, position: QPointF, transform: QTransform) -> Point:
+    def map_to_source(self, position: QPointF, transform: QTransform) -> Point:
         point = transform.inverted()[0].map(position)
-        digits = 0 if self.node.reference is not None else 3
+        digits = 0 if self.node.reference is not None else CARTESIAN_DIGITS
         return Point(round(point.x(), digits), round(point.y(), digits))
 
     def port(self, key: Key) -> str:
@@ -220,7 +268,7 @@ class GeometryEditor(QWidget, Generic[Key]):
             self.editor.send(self.node, self.port(key), point)
 
     def send_together(self, values: dict[str, object]) -> None:
-        """Apply both coordinates or corners before the graph runs downstream nodes."""
+        """Queues one action that sends both coordinates or corners before the graph runs downstream nodes."""
         editor = self.editor
         if editor is None:
             return
@@ -236,41 +284,42 @@ class GeometryEditor(QWidget, Generic[Key]):
         if event is None:
             return
         if self.node.uses_value:
-            self.drag = self.drag_domain = self.hover = None
+            self.dragged_key = self.drag_domain = self.hovered_key = None
             self.unsetCursor()
             return
         _, transform, target, _ = self.layout_canvas()
-        pos = event.position()
-        if self.drag is not None:
-            if pos == self.last_position:
+        position = event.position()
+        if self.dragged_key is not None:
+            if position == self.last_position:
                 return
-            self.last_position = pos
-            pos = pos + self.drag_offset
-            pos = QPointF(
-                max(target.left(), min(pos.x(), target.right())),
-                max(target.top(), min(pos.y(), target.bottom())),
+            self.last_position = position
+            position = position + self.drag_offset
+            position = QPointF(
+                max(target.left(), min(position.x(), target.right())),
+                max(target.top(), min(position.y(), target.bottom())),
             )
-            if self.can_move(self.drag):
-                self.set_point(self.drag, self.coordinate(pos, transform))
+            if self.can_move(self.dragged_key):
+                self.set_point(self.dragged_key, self.map_to_source(position, transform))
             return
-        self.hover = self.hit(pos, transform)
+        self.hovered_key = self.find_vertex(position, transform)
         cursor = Qt.CursorShape.ArrowCursor
-        if self.hover is not None:
-            cursor = Qt.CursorShape.OpenHandCursor if self.can_move(self.hover) else Qt.CursorShape.ForbiddenCursor
-        elif target.contains(pos):
+        if self.hovered_key is not None:
+            is_movable = self.can_move(self.hovered_key)
+            cursor = Qt.CursorShape.OpenHandCursor if is_movable else Qt.CursorShape.ForbiddenCursor
+        elif target.contains(position):
             cursor = Qt.CursorShape.CrossCursor
         self.setCursor(cursor)
         self.update()
 
     def mouseReleaseEvent(self, event: QMouseEvent | None) -> None:
-        if self.drag is not None:
+        if self.dragged_key is not None:
             self.mouseMoveEvent(event)
-        self.drag = None
+        self.dragged_key = None
         self.drag_domain = None
         self.mouseMoveEvent(event)
 
     def leaveEvent(self, _event: QEvent | None) -> None:
-        self.hover = None
+        self.hovered_key = None
         self.update()
 
 
@@ -292,7 +341,7 @@ class VertexEditor(GeometryEditor[int]):
             return
         if not self.node.uses_value and event.button() == Qt.MouseButton.RightButton:
             _, transform, _, _ = self.layout_canvas()
-            key = self.hit(event.position(), transform)
+            key = self.find_vertex(event.position(), transform)
             if key is not None:
                 self.editor.pop(self.node, "vertices", key)
         else:
@@ -302,19 +351,20 @@ class VertexEditor(GeometryEditor[int]):
         if self.editor is None:
             return
         vertices = self.vertices()
-        keys = list(vertices)
+        outline_keys = list(vertices)
         shape = self.preview()
-        if len(keys) >= POLYGON_VERTICES and shape is not None and shape.closed:
-            keys.append(keys[0])
-        nearest = 6
+        if len(outline_keys) >= POLYGON_VERTICES and shape is not None and shape.is_closed:
+            outline_keys.append(outline_keys[0])
+        pointer = shapely.Point(position.x(), position.y())
+        nearest = EDGE_HIT_DISTANCE
         before = None
-        for a, b in pairwise(keys):
-            start = transform.map(QPointF(vertices[a].x, vertices[a].y))
-            end = transform.map(QPointF(vertices[b].x, vertices[b].y))
-            distance = QLineF(position, closest_point(position, start, end)).length()
+        for start_key, end_key in pairwise(outline_keys):
+            start = transform.map(QPointF(vertices[start_key].x, vertices[start_key].y))
+            end = transform.map(QPointF(vertices[end_key].x, vertices[end_key].y))
+            distance = shapely.LineString([(start.x(), start.y()), (end.x(), end.y())]).distance(pointer)
             if distance < nearest:
                 nearest = distance
-                before = b if b != keys[0] else None
+                before = end_key if end_key != outline_keys[0] else None
 
         keys = self.node.stacks["vertices"]
         if not keys or keys[-1] in vertices or not self.can_move(keys[-1]):
@@ -322,7 +372,7 @@ class VertexEditor(GeometryEditor[int]):
         key = keys[-1]
         if before is not None:
             self.editor.move(self.node, "vertices", key, keys.index(before))
-        self.set_point(key, self.coordinate(position, transform))
+        self.set_point(key, self.map_to_source(position, transform))
 
 
 class BoundsEditor(GeometryEditor[str]):
@@ -333,18 +383,18 @@ class BoundsEditor(GeometryEditor[str]):
         return {key: cast("Point", point) for key in self.corners if (point := self.node.values[key]) is not None}
 
     def place_point(self, position: QPointF, transform: QTransform) -> str | None:
-        point = self.coordinate(position, transform)
-        free = [key for key in self.corners if self.can_move(key)]
-        if not free:
+        point = self.map_to_source(position, transform)
+        free_corners = [key for key in self.corners if self.can_move(key)]
+        if not free_corners:
             return None
-        if len(free) == len(self.corners):
+        if len(free_corners) == len(self.corners):
             top, bottom = (self.node.values[key] for key in self.corners)
             if top is None and bottom is not None:
-                free = ["top_corner"]
+                free_corners = ["top_corner"]
             elif top is not None and bottom in (None, top):
-                free = ["bottom_corner"]
-        self.send_together(dict.fromkeys(free, point))
-        return free[-1]
+                free_corners = ["bottom_corner"]
+        self.send_together(dict.fromkeys(free_corners, point))
+        return free_corners[-1]
 
 
 class PointEditor(GeometryEditor[str]):
@@ -369,6 +419,6 @@ class PointEditor(GeometryEditor[str]):
 
     def place_point(self, position: QPointF, transform: QTransform) -> str | None:
         if self.can_move("point"):
-            self.set_point("point", self.coordinate(position, transform))
+            self.set_point("point", self.map_to_source(position, transform))
             return "point"
         return None

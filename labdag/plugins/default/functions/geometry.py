@@ -10,8 +10,8 @@ from labdag.geometry import (
     Point,
     PointType,
     ShapeType,
-    contains,
-    intersects,
+    is_covering,
+    is_intersecting,
     offset,
 )
 from labdag.mesh import CubeType, MeshType, Point3D, Point3DType, SphereType
@@ -28,14 +28,13 @@ class Distance(ld.Node):
     out = ld.Out(ld.Number)
 
     def update(self, _ports: set[str]):
-        a, b = self.a, self.b
-        match a, b:
+        match self.a, self.b:
             case (None, _) | (_, None):
                 self.out = None
-            case Point(), Point():
-                self.out = a.distance(b)
-            case Point3D(), Point3D():
-                self.out = a.distance(b)
+            case Point() as first, Point() as second:
+                self.out = first.distance(second)
+            case Point3D() as first, Point3D() as second:
+                self.out = first.distance(second)
             case _:
                 raise ValueError("Distance requires two points of the same dimension.")
 
@@ -71,7 +70,7 @@ class Contains(ld.Node):
     out = ld.Out(ld.Bool)
 
     def update(self, _ports: set[str]):
-        self.out = contains(self.outer, self.inner)
+        self.out = is_covering(self.outer, self.inner)
 
 
 class Intersects(ld.Node):
@@ -83,7 +82,7 @@ class Intersects(ld.Node):
     out = ld.Out(ld.Bool)
 
     def update(self, _ports: set[str]):
-        self.out = intersects(self.a, self.b)
+        self.out = is_intersecting(self.a, self.b)
 
 
 class Project(ld.Node):

@@ -31,12 +31,15 @@ from labdag.table_export import TableExport
 from labdag.tables import TableType
 
 from ._devices import Device
-from .networking import port_number
+from .networking import to_port_number
 
 if TYPE_CHECKING:
     import soundfile as sf
 
-SMTP_TIMEOUT = 15  # Seconds for SMTP socket operations.
+# Seconds that an SMTP connection waits on the server before it raises a timeout.
+SMTP_TIMEOUT_SECONDS = 15
+# The most output channels that Speakers opens on a device: stereo.
+SPEAKER_CHANNELS = 2
 
 
 class Speaker:
@@ -64,16 +67,16 @@ class Speaker:
 
     def queue(self, sound: Signal | np.ndarray):
         source = Signal.of(sound)
-        data = source.samples
-        if not len(data):
+        samples = source.samples
+        if not len(samples):
             return
-        frames = data[:, None] if data.ndim == 1 else data
+        frames = samples[:, None] if samples.ndim == 1 else samples
         if frames.shape[1] != self.channels:
             mono = frames.mean(axis=1, keepdims=True) if frames.shape[1] > 1 else frames
             frames = np.broadcast_to(mono, (len(mono), self.channels))
         rate = source.sample_rate
-        count = max(1, round(len(frames) * SAMPLE_RATE / rate))
-        clip = frames.copy(), rate, count
+        length = max(1, round(len(frames) * SAMPLE_RATE / rate))
+        clip = frames.copy(), rate, length
         with self.lock:
             self.queued.append(clip)
 
@@ -82,19 +85,19 @@ class Speaker:
         filled = 0
         with self.lock:
             while filled < frames and self.queued:
-                data, rate, length = self.queued[0]
+                samples, rate, length = self.queued[0]
                 size = min(frames - filled, length - self.offset)
                 target = out[filled : filled + size]
                 if rate == SAMPLE_RATE:
-                    target[:] = data[self.offset : self.offset + size]
+                    target[:] = samples[self.offset : self.offset + size]
                 else:
                     # Interpolate only the frames that the output device requests.
                     positions = (self.offset + np.arange(size)) * (rate / SAMPLE_RATE)
-                    positions = np.minimum(positions, len(data) - 1)
+                    positions = np.minimum(positions, len(samples) - 1)
                     left = positions.astype(np.intp)
-                    right = np.minimum(left + 1, len(data) - 1)
-                    start = data[left]
-                    target[:] = start + (data[right] - start) * (positions - left)[:, None]
+                    right = np.minimum(left + 1, len(samples) - 1)
+                    start = samples[left]
+                    target[:] = start + (samples[right] - start) * (positions - left)[:, None]
                 filled += size
                 self.offset += size
                 if self.offset == length:
@@ -122,41 +125,41 @@ class Speakers(ld.Node):
 
             host = sd.default.hostapi
             self.devices = {
-                device["name"]: (index, min(2, device["max_output_channels"]))
+                device["name"]: (index, min(SPEAKER_CHANNELS, device["max_output_channels"]))
                 for index, device in enumerate(sd.query_devices())
                 if device["hostapi"] == host and device["max_output_channels"]
             }
             default_index = sd.default.device[1]
-            default = next((name for name, (i, _) in self.devices.items() if i == default_index), "")
+            default = next((name for name, (index, _) in self.devices.items() if index == default_index), "")
         except Exception as error:  # noqa: BLE001 - Device discovery can fail in the native audio driver.
             logging.getLogger(__name__).warning("Audio device discovery failed: %s", error)
         choices = tuple(self.devices)
         if not default:
             choices = ("", *choices)
         self.set_stack_choices("speakers", "device", choices, default)
-        self.open = {}
+        self.open_speakers = {}
 
     def start(self):
-        chosen = {speaker.device for speaker in self.speakers}
-        for device in self.open.keys() - chosen:
-            self.open.pop(device).stream.close()
-        for device in chosen - self.open.keys():
+        chosen = {row.device for row in self.speakers}
+        for device in self.open_speakers.keys() - chosen:
+            self.open_speakers.pop(device).stream.close()
+        for device in chosen - self.open_speakers.keys():
             if device not in self.devices:
                 raise ValueError(f"No available audio output for {device!r}.")
-            self.open[device] = Speaker(*self.devices[device])
+            self.open_speakers[device] = Speaker(*self.devices[device])
 
     def update(self, ports: set[str]):
         if "speakers" in ports or any(row.has_changed(ports, "device") for row in self.speakers):
             self.graph.call(self.start)
         if "sound" not in ports or self.sound is None:
             return
-        for speaker in self.open.values():
+        for speaker in self.open_speakers.values():
             speaker.queue(self.sound)
 
     def stop(self):
-        for speaker in self.open.values():
+        for speaker in self.open_speakers.values():
             speaker.stream.close()
-        self.open.clear()
+        self.open_speakers.clear()
 
 
 class Notification(ld.Node):
@@ -217,7 +220,7 @@ class Email(ld.Node):
             raise ValueError("Enter the SMTP host.")
         if not sender:
             raise ValueError("Enter the sender address.")
-        port = port_number(self.port)
+        port = to_port_number(self.port)
         username, password = self.username or "", self.password or ""
         if bool(username) != bool(password):
             raise ValueError("Enter both a username and a password for SMTP login.")
@@ -234,9 +237,9 @@ class Email(ld.Node):
     def deliver(message: EmailMessage, host: str, port: int, username: str, password: str) -> None:
         context = ssl.create_default_context()
         if port == smtplib.SMTP_SSL_PORT:
-            connection = smtplib.SMTP_SSL(host, port, timeout=SMTP_TIMEOUT, context=context)
+            connection = smtplib.SMTP_SSL(host, port, timeout=SMTP_TIMEOUT_SECONDS, context=context)
         else:
-            connection = smtplib.SMTP(host, port, timeout=SMTP_TIMEOUT)
+            connection = smtplib.SMTP(host, port, timeout=SMTP_TIMEOUT_SECONDS)
         with connection as smtp:
             if port != smtplib.SMTP_SSL_PORT:
                 smtp.starttls(context=context)
@@ -266,15 +269,17 @@ class SaveTable(ld.Node):
         self.export = TableExport()
 
     def update(self, ports: set[str]):
-        replace = self.overwrite and "overwrite" in ports
-        if self.table is None or ("table" not in ports and not replace):
+        should_replace = self.overwrite and "overwrite" in ports
+        if self.table is None or ("table" not in ports and not should_replace):
             return
         if not self.path:
             raise ValueError("Missing file path.")
-        overwrite = bool(self.overwrite)
+        should_overwrite = bool(self.overwrite)
         # A later snapshot of a batch holds the rows of an earlier one, and takes its place.
-        batch = self.path, self.format, overwrite, self.table.log_position
-        self.saves.add(batch, partial(self.export.save, self.table, self.path, self.format, overwrite=overwrite))
+        batch = self.path, self.format, should_overwrite, self.table.log_position
+        self.saves.add(
+            batch, partial(self.export.save, self.table, self.path, self.format, should_overwrite=should_overwrite)
+        )
 
     def stop(self):
         try:
@@ -340,10 +345,10 @@ class SaveAudio(ld.Node):
         sample_rate = source.sample_rate
         if not float(sample_rate).is_integer():
             raise ValueError("Sample rate must be a positive whole number.")
-        data = source.samples
-        if not np.isfinite(data).all():
+        samples = source.samples
+        if not np.isfinite(samples).all():
             raise ValueError("Audio samples must be finite real numbers.")
-        if not len(data):
+        if not len(samples):
             return
         if self.file is None or self.encoder is None:
             file, encoder = self.open_recording(path, source)
@@ -352,7 +357,7 @@ class SaveAudio(ld.Node):
             if (self.format, sample_rate, source.width) != (encoder.format, encoder.samplerate, encoder.channels):
                 raise ValueError("Choose a new path for a different format, sample rate, or channel count.")
         try:
-            encoder.write(np.clip(data, -1, 1))
+            encoder.write(np.clip(samples, -1, 1))
         except Exception:
             self.file = self.encoder = None
             file.cancelWriting()
@@ -421,7 +426,7 @@ class SaveVideo(ld.Node):
 
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
-        self.last = None
+        self.last_frame = None
         self.recording = None
 
     def hidden_ports(self) -> set[str]:
@@ -431,16 +436,16 @@ class SaveVideo(ld.Node):
         clip = self.frames
         if self.recording and (self.recording.path != self.path or clip is None):
             self.stop()
-        restart = self.overwrite and "overwrite" in ports
-        if clip is None or ("frames" not in ports and not restart):
+        should_restart = self.overwrite and "overwrite" in ports
+        if clip is None or ("frames" not in ports and not should_restart):
             return
         if isinstance(clip, ImageBuffer):
             fps, frames = clip.fps, clip.frames
-            if not restart:
-                frames = frames[clip.position(self.last) + 1 :]
+            if not should_restart:
+                frames = frames[clip.find_frame(self.last_frame) + 1 :]
         else:
             fps, frames = self.fps, (clip.copy(),)
-        if restart:
+        if should_restart:
             if not frames:
                 raise ValueError("The image buffer is empty.")
             self.stop()
@@ -458,7 +463,7 @@ class SaveVideo(ld.Node):
         else:
             for image in frames:
                 self.recording.send(image)
-        self.last = frames[-1]
+        self.last_frame = frames[-1]
 
     def stop(self):
         if self.recording is not None:

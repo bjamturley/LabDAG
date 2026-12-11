@@ -9,11 +9,15 @@ from functools import partial
 
 import labdag as ld
 
-from . import CLIENT_TIMEOUT_SECONDS, port_number
+from . import CLIENT_TIMEOUT_SECONDS, to_port_number
 from ._sessions import Packet, SocketNode, SocketSession
 
 MENU = "networking"
 FORMATS = ("Text", "Hex")
+# The most bytes that a Hex TCP node reads into one received value.
+TCP_CHUNK_BYTES = 65536
+# Bytes in the receive buffer of a UDP node. Every datagram fits, because the UDP length field holds 16 bits.
+MAX_DATAGRAM_BYTES = 65535
 
 
 class TCP(SocketNode[asyncio.StreamWriter]):
@@ -31,7 +35,7 @@ class TCP(SocketNode[asyncio.StreamWriter]):
     port = ld.In(ld.Number, 9000)
     tls = ld.In(ld.Bool)
     format = ld.In(ld.Text, "Text", choices=FORMATS, is_required=True)
-    payload = ld.In(ld.Text)
+    message = ld.In(ld.Text)
     send = ld.In(ld.Trigger)
     connected = ld.Out(ld.Bool)
     bound_port = ld.Out(ld.Number)
@@ -48,26 +52,26 @@ class TCP(SocketNode[asyncio.StreamWriter]):
     def socket_settings(self) -> tuple:
         return self.mode, self.host, self.port, self.tls and self.mode == "Client", self.format
 
-    def packet(self, session: SocketSession[asyncio.StreamWriter], data: bytes) -> Packet:
+    def packet(self, session: SocketSession[asyncio.StreamWriter], message: bytes) -> Packet:
         peer = session.link
         if peer is None:
             raise ValueError("Connect to a peer before sending.")
-        return partial(self.write, peer, data + b"\n" if self.format == "Text" else data)
+        return partial(self.write, peer, message + b"\n" if self.format == "Text" else message)
 
-    async def write(self, peer: asyncio.StreamWriter, data: bytes):
-        peer.write(data)
+    async def write(self, peer: asyncio.StreamWriter, message: bytes):
+        peer.write(message)
         await peer.drain()
 
     async def receive(self, session: SocketSession[asyncio.StreamWriter], settings: tuple) -> None:
         mode, host, port, tls, fmt = settings
         if mode == "Client":
             reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(host, port_number(port), ssl=ssl.create_default_context() if tls else None),
+                asyncio.open_connection(host, to_port_number(port), ssl=ssl.create_default_context() if tls else None),
                 timeout=CLIENT_TIMEOUT_SECONDS,
             )
             await self.exchange(session, reader, writer, fmt)
             return
-        with socket.create_server((host, port_number(port, local=True))) as listener:
+        with socket.create_server((host, to_port_number(port, is_local=True))) as listener:
             listener.setblocking(False)
             listen_port = listener.getsockname()[1]
             session.emit(bound_port=listen_port)
@@ -80,12 +84,12 @@ class TCP(SocketNode[asyncio.StreamWriter]):
                 except (OSError, ValueError) as error:
                     session.fail(error)
 
-    def connection(
-        self, session: SocketSession[asyncio.StreamWriter], writer: asyncio.StreamWriter | None, port: int | None
+    def select_peer(
+        self, session: SocketSession[asyncio.StreamWriter], writer: asyncio.StreamWriter | None, bound_port: int | None
     ):
-        """Select the peer for sends on the graph turn that reports the connection."""
+        """Selects the peer for sends on the graph turn that reports the connection."""
         session.link = writer
-        self.bound_port = port
+        self.bound_port = bound_port
         self.connected = writer is not None
 
     async def exchange(
@@ -97,13 +101,13 @@ class TCP(SocketNode[asyncio.StreamWriter]):
         listen_port: int | None = None,
     ):
         try:
-            port = writer.get_extra_info("sockname")[1]
-            session.queue(partial(self.connection, session, writer, port))
-            while data := await (reader.readline() if fmt == "Text" else reader.read(65536)):
-                value = data.removesuffix(b"\n").removesuffix(b"\r").decode() if fmt == "Text" else data.hex(" ")
+            bound_port = writer.get_extra_info("sockname")[1]
+            session.post(partial(self.select_peer, session, writer, bound_port))
+            while chunk := await (reader.readline() if fmt == "Text" else reader.read(TCP_CHUNK_BYTES)):
+                value = chunk.removesuffix(b"\n").removesuffix(b"\r").decode() if fmt == "Text" else chunk.hex(" ")
                 session.emit(out=value, received=True)
         finally:
-            session.queue(partial(self.connection, session, None, listen_port))
+            session.post(partial(self.select_peer, session, None, listen_port))
             writer.close()
             if self.session is not session:
                 writer.transport.abort()
@@ -119,12 +123,12 @@ class UDP(SocketNode[socket.socket]):
 
     KIND = "labdag.udp"
     enabled = ld.In(ld.Bool)
-    local_host = ld.In(ld.Text, "0.0.0.0")  # noqa: S104 - The UDP input listens on the configured interfaces.
+    local_host = ld.In(ld.Text, "0.0.0.0")  # noqa: S104 - UDP binds every interface by default.
     local_port = ld.In(ld.Number, 0)
     host = ld.In(ld.Text, "127.0.0.1")
     port = ld.In(ld.Number, 9000)
     format = ld.In(ld.Text, "Text", choices=FORMATS, is_required=True)
-    payload = ld.In(ld.Text)
+    message = ld.In(ld.Text)
     send = ld.In(ld.Trigger)
     bound_port = ld.Out(ld.Number)
     sender_host = ld.Out(ld.Text)
@@ -135,34 +139,35 @@ class UDP(SocketNode[socket.socket]):
     def socket_settings(self) -> tuple:
         return self.local_host, self.local_port, self.format
 
-    def packet(self, session: SocketSession[socket.socket], data: bytes) -> Packet:
-        return partial(self.write, session, (self.host, port_number(self.port)), data)
+    def packet(self, session: SocketSession[socket.socket], message: bytes) -> Packet:
+        return partial(self.write, session, (self.host, to_port_number(self.port)), message)
 
-    async def write(self, session: SocketSession[socket.socket], address: tuple[str | None, int], data: bytes):
+    async def write(self, session: SocketSession[socket.socket], address: tuple[str | None, int], message: bytes):
         link = session.link
         if link is None:
             raise ValueError("Bind a local UDP socket before sending.")
         loop = asyncio.get_running_loop()
         addresses = await loop.getaddrinfo(*address, family=socket.AF_INET, type=socket.SOCK_DGRAM)
-        await loop.sock_sendto(link, data, addresses[0][4])
+        *_, destination = addresses[0]
+        await loop.sock_sendto(link, message, destination)
 
     async def receive(self, session: SocketSession[socket.socket], settings: tuple) -> None:
         host, port, fmt = settings
         loop = asyncio.get_running_loop()
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as link:
-            link.bind((host, port_number(port, local=True)))
+            link.bind((host, to_port_number(port, is_local=True)))
             link.setblocking(False)
             session.link = link
             try:
                 session.emit(bound_port=link.getsockname()[1])
                 while True:
-                    data, (sender, port) = await loop.sock_recvfrom(link, 65535)
+                    datagram, (sender_host, sender_port) = await loop.sock_recvfrom(link, MAX_DATAGRAM_BYTES)
                     try:
-                        value = data.decode() if fmt == "Text" else data.hex(" ")
+                        value = datagram.decode() if fmt == "Text" else datagram.hex(" ")
                     except UnicodeDecodeError as error:
                         session.fail(error)
                         continue
-                    session.emit(sender_host=sender, sender_port=port, out=value, received=True)
+                    session.emit(sender_host=sender_host, sender_port=sender_port, out=value, received=True)
             finally:
                 session.link = None
                 session.emit(bound_port=None)

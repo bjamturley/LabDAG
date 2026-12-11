@@ -97,6 +97,8 @@ class Tracker:
     def track(self, frame: Frame, status: Callable[[str], None]) -> tuple[Image, list[TrackRecord]]:
         if self.pipeline is None or (frame.model, frame.tracker) != (self.model, self.tracker):
             model = self.pipeline.model if self.pipeline and self.model == frame.model else None
+            # Releases the old pipeline before the new one loads. A failed load leaves None, and
+            # the next frame loads again.
             self.pipeline = None
             self.pipeline = load_pipeline(frame, model, status)
             self.model, self.tracker = frame.model, frame.tracker
@@ -112,27 +114,29 @@ class Tracker:
 
 
 def main() -> None:
-    # Reserve the result pipe for frames. Model libraries can write diagnostics to stdout.
-    with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as results:
+    # Sends replies on a copy of stdout and points stdout at stderr, as model libraries can write
+    # diagnostics to stdout.
+    with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as replies:
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
 
         def send(message: object) -> None:
-            pickle.dump(message, results, protocol=pickle.HIGHEST_PROTOCOL)
-            results.flush()
+            pickle.dump(message, replies, protocol=pickle.HIGHEST_PROTOCOL)
+            replies.flush()
 
         tracker = Tracker()
         while True:
             try:
-                frame = pickle.load(sys.stdin.buffer)  # noqa: S301 - Read the record from the private worker pipe.
+                frame = pickle.load(sys.stdin.buffer)  # noqa: S301 - The parent process writes this pipe.
             except EOFError:
                 return
-            # The worker answers a frame with its statuses as text, then its result or its error.
+            # The worker answers a frame with its statuses as text, then its annotated image and its
+            # records, or its error.
             try:
-                result = tracker.track(frame, send)
+                reply = tracker.track(frame, send)
             except Exception as error:
                 logging.getLogger(__name__).exception("MouseLite inference failed")
-                result = RuntimeError(str(error) or type(error).__name__)
-            send(result)
+                reply = RuntimeError(str(error) or type(error).__name__)
+            send(reply)
 
 
 if __name__ == "__main__":

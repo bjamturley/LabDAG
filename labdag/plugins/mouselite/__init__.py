@@ -55,21 +55,21 @@ class InferenceWorker:
         )
         # Popen opens a pipe for each stream that takes PIPE.
         self.frames = cast("IO[bytes]", self.process.stdin)
-        self.results = cast("IO[bytes]", self.process.stdout)
+        self.replies = cast("IO[bytes]", self.process.stdout)
 
     def track(self, frame: Frame, status: Callable[[str], None]) -> tuple[Image, list[TrackRecord]]:
         try:
             pickle.dump(frame, self.frames, protocol=pickle.HIGHEST_PROTOCOL)
             self.frames.flush()
-            while isinstance(result := pickle.load(self.results), str):  # noqa: S301 - Read the record from the private worker pipe.
-                status(result)
+            while isinstance(reply := pickle.load(self.replies), str):  # noqa: S301 - The private worker process writes this pipe.
+                status(reply)
         except (OSError, EOFError) as error:
             code = self.process.poll()
             detail = f" (exit code {code})" if code is not None else ""
             raise RuntimeError(f"MouseLite worker disconnected{detail}. Pause and play the graph to retry.") from error
-        if isinstance(result, RuntimeError):
-            raise result
-        return result
+        if isinstance(reply, RuntimeError):
+            raise reply
+        return reply
 
     def stop(self):
         self.process.kill()
@@ -77,7 +77,7 @@ class InferenceWorker:
     def close(self):
         self.process.wait()
         self.frames.close()
-        self.results.close()
+        self.replies.close()
 
 
 class MouseLite(ImagePreview, ld.Node[ImageView]):
@@ -89,10 +89,10 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
     Detection score measures the detector's confidence. Crossings can cause identity swaps.
     In Segmentation mode, each mouse's mask output supplies its shape in frame pixels.
 
-    Each new image starts tracking. If the worker is busy, it keeps the newest waiting
+    Each new image starts tracking. While the worker is busy, it keeps the newest waiting
     image. For each processed frame, out sends the original image and annotated shows
-    the tracks. A saved canvas keeps the wire or file path that supplies images.
-    Live frames belong to the current run. Install with 'uv sync --extra mouselite'.
+    the tracks. A saved canvas keeps the wire or file path that supplies images, and live
+    frames stay in the current run. Install with 'uv sync --extra mouselite'.
     """
 
     KIND = "labdag.mouselite.tracker"
@@ -138,22 +138,24 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
 
     def __init__(self, graph: ld.Graph):
         super().__init__(graph)
-        self.dropped = 0
+        self.skip_count = 0
         # Runs the reads of the current worker.
         self.executor: ThreadPoolExecutor | None = None
         self.next_index = 0
-        self.saw_multiple_mice = False
+        self.has_seen_multiple_mice = False
         self.settings = None
-        self.started = 0.0
+        # The monotonic time of the latest start, in seconds.
+        self.start_time = 0.0
         self.worker: InferenceWorker | None = None
         self.pending: Frame | None = None
-        self.busy = False
-        self.epoch = 0
+        self.is_busy = False
+        # The number of the current tracking session. New settings start a new session.
+        self.current_session = 0
         self.visible_ids: tuple[str, ...] = ()
-        self.failed_session = False
+        self.is_session_failed = False
 
     def draw(self, figure: ImageView, /) -> None:
-        figure.set_image(self.annotated if self.session == self.epoch else None)
+        figure.set_image(self.annotated if self.session == self.current_session else None)
 
     def hidden_ports(self) -> set[str]:
         hidden = {"size"} if self.model == "Keypoints" else set()
@@ -165,10 +167,10 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
         return hidden
 
     def start(self):
-        self.started = time.monotonic()
+        self.start_time = time.monotonic()
         self.settings = None
         self.touch()
-        if self.image is not None and (self.failed_session or self.status in STARTING or not self.is_wired("image")):
+        if self.image is not None and (self.is_session_failed or self.status in STARTING or not self.is_wired("image")):
             # A new frame queued before the first flush takes precedence over the retained image.
             self.graph.queue(
                 partial(self.touch, "image"),
@@ -183,7 +185,7 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
 
     def stop_worker(self):
         self.pending = None
-        self.busy = False
+        self.is_busy = False
         worker, executor = self.worker, self.executor
         if worker is not None and executor is not None:
             self.worker = self.executor = None
@@ -197,7 +199,7 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
         for row in self.mice:
             self.set_choices(row.port("track"), (UNBOUND,), UNBOUND)
 
-    def track_choices(self):
+    def set_track_choices(self):
         selected = {row.track for row in self.mice}
         for row in self.mice:
             track = row.track
@@ -213,35 +215,35 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
         limit = self.max_mice
         settings = model, tracker, limit, self.graph.sources(self, "image")
         if self.settings != settings:
-            if self.busy and self.status in STARTING:
+            if self.is_busy and self.status in STARTING:
                 self.stop_worker()
-            self.epoch += 1
+            self.current_session += 1
             self.pending = None
             self.settings = settings
             self.clear_bindings()
-            self.next_index = self.dropped = 0
-            self.failed_session = False
-            self.saw_multiple_mice = False
+            self.next_index = self.skip_count = 0
+            self.is_session_failed = False
+            self.has_seen_multiple_mice = False
             self.status = "Waiting for image"
             for row in self.mice:
                 self.send_mouse(row, None)
         if "mice" in ports or any(row.has_changed(ports, "track") for row in self.mice):
-            self.track_choices()
+            self.set_track_choices()
 
-        if "image" not in ports or self.failed_session or self.image is None or self.image.isNull():
+        if "image" not in ports or self.is_session_failed or self.image is None or self.image.isNull():
             return
         if limit is not None:
             if not isinstance(limit, Real) or not (float(limit).is_integer() and limit >= 1):
                 raise ValueError("Max mice must be blank or a positive whole number.")
             limit = int(limit)
         if self.pending is not None:
-            self.dropped += 1
+            self.skip_count += 1
         frame = Frame(
             image=Image(self.image),
             index=self.next_index,
-            time_s=time.monotonic() - self.started,
-            skipped=self.dropped,
-            session=self.epoch,
+            time_s=time.monotonic() - self.start_time,
+            skipped=self.skip_count,
+            session=self.current_session,
             model=model,
             tracker=tracker,
             threshold=self.threshold,
@@ -251,7 +253,7 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
         self.next_index += 1
         if self.status == "Waiting for image":
             self.status = "Starting tracker"
-        if self.busy:
+        if self.is_busy:
             self.pending = frame
         else:
             self.submit(frame)
@@ -264,34 +266,34 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
             except OSError as error:
                 self.fail(error)
             executor = self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="MouseLite")
-        self.busy = True
-        status = partial(self.show, worker)
+        self.is_busy = True
+        status = partial(self.post_status, worker)
         future = executor.submit(worker.track, frame, status)
-        future.add_done_callback(partial(self.completed, worker, frame))
+        future.add_done_callback(partial(self.post_completion, worker, frame))
 
-    def show(self, worker: InferenceWorker, status: str):
+    def post_status(self, worker: InferenceWorker, status: str):
         self.post(setattr, self, "status", status, active=lambda: self.worker is worker)
 
-    def completed(self, worker: InferenceWorker, frame: Frame, future: Future[tuple[Image, list[TrackRecord]]]):
+    def post_completion(self, worker: InferenceWorker, frame: Frame, future: Future[tuple[Image, list[TrackRecord]]]):
         self.post(self.receive, frame, future, active=lambda: self.worker is worker)
 
     def receive(self, frame: Frame, future: Future[tuple[Image, list[TrackRecord]]]):
-        self.busy = False
+        self.is_busy = False
         pending, self.pending = self.pending, None
         try:
             annotated, records = future.result()
         except Exception as error:  # noqa: BLE001 - Report backend failures to the graph thread.
             self.stop_worker()
-            if frame.session == self.epoch:
+            if frame.session == self.current_session:
                 self.fail(error)
         else:
-            if frame.session == self.epoch:
+            if frame.session == self.current_session:
                 self.publish(frame, annotated, records)
         if pending is not None:
             self.submit(pending)
 
     def fail(self, error: Exception) -> NoReturn:
-        self.failed_session = True
+        self.is_session_failed = True
         self.status = f"Error: {error}"
         self.clear_bindings()
         for row in self.mice:
@@ -306,19 +308,25 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
             setattr(row, key, record.get(key) if record is not None else None)
 
     def publish(self, frame: Frame, annotated: Image, records: list[TrackRecord]):
+        # The tracker gives an unconfirmed detection a negative ID.
         confirmed = {
-            f"#{r['track_id']}": r for r in sorted(records, key=lambda record: record["track_id"]) if r["track_id"] >= 0
+            f"#{record['track_id']}": record
+            for record in sorted(records, key=lambda record: record["track_id"])
+            if record["track_id"] >= 0
         }
         self.visible_ids = tuple(confirmed)
-        self.track_choices()
-        self.saw_multiple_mice |= len(records) > 1
+        self.set_track_choices()
+        self.has_seen_multiple_mice |= len(records) > 1
         rows = self.mice
-        if frame.limit is None and len(rows) == 1 and not self.saw_multiple_mice and confirmed:
+        if frame.limit is None and len(rows) == 1 and not self.has_seen_multiple_mice and confirmed:
             (track,) = confirmed
             (row,) = rows
             if row.track not in (UNBOUND, track):
                 row.track = track
-        matches = [(row, confirmed.get(track) if isinstance(track := row.track, str) else None) for row in rows]
+        matches = []
+        for row in rows:
+            track = row.track
+            matches.append((row, confirmed.get(track) if isinstance(track, str) else None))
         labels = [
             (label, record["box"].bounds)
             for row, record in matches

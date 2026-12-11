@@ -16,7 +16,7 @@ from labdag.tables import Table, TableType
 from labdag.types import DataType
 
 
-def converted(value: object, to: str) -> object:
+def convert_value(value: object, to: str) -> object:
     graph = Graph(failed=pytest.fail)
     node = graph.add(Convert)
     node.to, node.value = to, value
@@ -28,8 +28,8 @@ def converted(value: object, to: str) -> object:
 
 def test_convert_reads_table_rows_and_cells():
     table = Table({"trial": [1, 2], "score": [0.5, 1.5]})
-    assert converted(table, "List") == [{"trial": 1, "score": 0.5}, {"trial": 2, "score": 1.5}]
-    cells = converted(table, "Array")
+    assert convert_value(table, "List") == [{"trial": 1, "score": 0.5}, {"trial": 2, "score": 1.5}]
+    cells = convert_value(table, "Array")
     np.testing.assert_array_equal(cells, [[1, 0.5], [2, 1.5]], strict=True)
 
 
@@ -43,7 +43,7 @@ def test_convert_reads_table_rows_and_cells():
     ],
 )
 def test_convert_builds_a_table_from_records_or_array_columns(value: dict | list | np.ndarray, columns: dict):
-    table = converted(value, "Table")
+    table = convert_value(value, "Table")
     assert isinstance(table, Table)
     assert {name: cells.tolist() for name, cells in table.columns.items()} == columns
 
@@ -73,16 +73,16 @@ def test_convert_reads_a_point_and_feeds_geometry(value: list | str | np.ndarray
 
 
 def test_convert_exchanges_geometry_and_arrays():
-    np.testing.assert_array_equal(converted(geo.Point(3, 4), "Array"), [3, 4], strict=True)
+    np.testing.assert_array_equal(convert_value(geo.Point(3, 4), "Array"), [3, 4], strict=True)
     corners = np.array([[0.0, 0], [4, 0], [4, 2]])
-    triangle = converted(corners, "Shape")
+    triangle = convert_value(corners, "Shape")
     assert triangle == geo.Shape(tuple(geo.Point(x, y) for x, y in corners))
-    np.testing.assert_array_equal(converted(triangle, "Array"), corners, strict=True)
+    np.testing.assert_array_equal(convert_value(triangle, "Array"), corners, strict=True)
     box = geo.Box((geo.Point(0, 0), geo.Point(2, 1)))
-    vertices = converted(box, "Array")
+    vertices = convert_value(box, "Array")
     assert isinstance(vertices, np.ndarray)
     assert vertices.tolist() == [[0, 0], [2, 0], [2, 1], [0, 1]]
-    empty = converted(geo.Shape(()), "Array")
+    empty = convert_value(geo.Shape(()), "Array")
     assert isinstance(empty, np.ndarray)
     assert empty.shape == (0, 2)
 
@@ -117,9 +117,9 @@ def test_selected_strict_target_reports_a_value_that_fails(
 
 
 def test_convert_lists_signal_samples_and_writes_whole_numbers_as_wires_do():
-    assert converted(Signal(np.array([[1, 0.5], [0, -1]]), 8000), "List") == [[1, 0.5], [0, -1]]
-    assert converted(3.0, "Text") == "3"
-    assert converted(2.5, "Text") == "2.5"
+    assert convert_value(Signal(np.array([[1, 0.5], [0, -1]]), 8000), "List") == [[1, 0.5], [0, -1]]
+    assert convert_value(3.0, "Text") == "3"
+    assert convert_value(2.5, "Text") == "2.5"
 
 
 @pytest.mark.parametrize(
@@ -155,7 +155,7 @@ def test_conversion_choices_follow_the_source(kind: DataType, value: object, exp
         ("ceil", -1.5, -1.0),
     ],
 )
-def test_unary_operations(operation: str, value: float, expected: float):
+def test_unary_operation_maps_numbers_and_arrays(operation: str, value: float, expected: float):
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(Operation)
@@ -195,11 +195,11 @@ def test_operation_keeps_a_signal_through_arithmetic():
     node.operation, node.numbers[1].value = "×", 2.0
     graph.play()
     graph.flush()
-    result = node.sent["out"]
-    assert isinstance(result, Signal)
+    doubled = node.sent["out"]
+    assert isinstance(doubled, Signal)
     assert node.sent_types["out"] == SignalType
-    assert (result.sample_rate, result.channels) == (8000, ("left", "right"))
-    np.testing.assert_array_equal(result.samples, stereo.samples * 2)
+    assert (doubled.sample_rate, doubled.channels) == (8000, ("left", "right"))
+    np.testing.assert_array_equal(doubled.samples, stereo.samples * 2)
     gained = gain.sent["out"]
     assert isinstance(gained, Signal)
     assert gained.sample_rate == 8000

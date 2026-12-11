@@ -34,7 +34,7 @@ from labdag.widgets import GeometryEditor
 
 
 def shape(kind: type[geo.Shape], *coordinates: tuple[float, float]) -> geo.Shape:
-    return kind(tuple(geo.Point(*p) for p in coordinates))
+    return kind(tuple(geo.Point(*pair) for pair in coordinates))
 
 
 @pytest.mark.usefixtures("app")
@@ -85,14 +85,14 @@ def test_convert_lists_preserve_ellipse_boundaries_and_compound_contours():
     hole = [(2, 2), (8, 2), (8, 8), (2, 8)]
     island = [(12, 0), (15, 0), (12, 3)]
     compound = geo.Shape.from_list([square, hole, island])
-    lists = compound.to_list()
-    assert lists == [[geo.Point(x, y) for x, y in ring] for ring in (square, hole, island)]
-    result = geo.Shape.from_list(lists)
-    assert result == compound
-    assert geo.contains(result, geo.Point(1, 1))
-    assert not geo.contains(result, geo.Point(5, 5))
-    assert not geo.contains(result, geo.Point(11, 1))
-    assert geo.contains(result, geo.Point(13, 1))
+    contours = compound.to_list()
+    assert contours == [[geo.Point(x, y) for x, y in ring] for ring in (square, hole, island)]
+    restored = geo.Shape.from_list(contours)
+    assert restored == compound
+    assert geo.is_covering(restored, geo.Point(1, 1))
+    assert not geo.is_covering(restored, geo.Point(5, 5))
+    assert not geo.is_covering(restored, geo.Point(11, 1))
+    assert geo.is_covering(restored, geo.Point(13, 1))
 
 
 def test_convert_reports_bad_point_lists_and_recovers():
@@ -377,31 +377,31 @@ def test_primitive_bounds_and_containment():
     assert isinstance(box, geo.Box)
     assert isinstance(oval, geo.Ellipse)
     assert isinstance(line, geo.Line)
-    assert all(s.center() == geo.Point(0, 0) for s in (box, oval, line))
-    assert geo.contains(box, oval)
-    assert geo.contains(oval, oval)
-    assert geo.contains(oval, line)
-    assert geo.contains(line, line)
-    assert geo.contains(line, geo.Point(8, 0))
-    assert not geo.contains(oval, box)
-    assert not geo.contains(line, geo.Point(0, 1))
-    assert not geo.contains(geo.Point(0, 0), line)
-    assert geo.contains(geo.Point(0, 0), geo.Point(0, 0))
+    assert all(primitive.center() == geo.Point(0, 0) for primitive in (box, oval, line))
+    assert geo.is_covering(box, oval)
+    assert geo.is_covering(oval, oval)
+    assert geo.is_covering(oval, line)
+    assert geo.is_covering(line, line)
+    assert geo.is_covering(line, geo.Point(8, 0))
+    assert not geo.is_covering(oval, box)
+    assert not geo.is_covering(line, geo.Point(0, 1))
+    assert not geo.is_covering(geo.Point(0, 0), line)
+    assert geo.is_covering(geo.Point(0, 0), geo.Point(0, 0))
     thin = shape(geo.Ellipse, (0, 3), (2, 3))
-    assert geo.contains(thin, geo.Point(1, 3))
-    assert not geo.contains(thin, geo.Point(1, 4))
+    assert geo.is_covering(thin, geo.Point(1, 3))
+    assert not geo.is_covering(thin, geo.Point(1, 4))
 
 
 def test_concave_shape_checks_edges_and_interior():
     outer = shape(geo.Shape, (0, 0), (6, 0), (6, 6), (4, 6), (4, 2), (2, 2), (2, 6), (0, 6))
-    assert geo.contains(outer, outer)
-    assert geo.contains(outer, shape(geo.Line, (1, 2), (5, 2)))
-    assert not geo.contains(outer, shape(geo.Line, (1, 4), (5, 4)))
-    assert not geo.contains(outer, shape(geo.Box, (1, 1), (5, 5)))
-    assert not geo.contains(outer, shape(geo.Ellipse, (1, 1), (5, 5)))
-    assert geo.contains(outer, shape(geo.Ellipse, (0, 0), (2, 2)))
-    assert geo.contains(outer, geo.Point(0, 3))
-    assert not geo.contains(outer, geo.Point(3, 3))
+    assert geo.is_covering(outer, outer)
+    assert geo.is_covering(outer, shape(geo.Line, (1, 2), (5, 2)))
+    assert not geo.is_covering(outer, shape(geo.Line, (1, 4), (5, 4)))
+    assert not geo.is_covering(outer, shape(geo.Box, (1, 1), (5, 5)))
+    assert not geo.is_covering(outer, shape(geo.Ellipse, (1, 1), (5, 5)))
+    assert geo.is_covering(outer, shape(geo.Ellipse, (0, 0), (2, 2)))
+    assert geo.is_covering(outer, geo.Point(0, 3))
+    assert not geo.is_covering(outer, geo.Point(3, 3))
 
 
 def test_center_uses_the_same_fill_as_the_preview():
@@ -425,20 +425,20 @@ def test_center_uses_the_same_fill_as_the_preview():
         (0, 0),
     )
     assert ring.center() == geo.Point(248 / 60, 248 / 60)
-    assert not geo.contains(ring, shape(geo.Box, (0, 0), (4, 4)))
-    assert not geo.contains(ring, shape(geo.Ellipse, (0, 0), (6, 6)))
+    assert not geo.is_covering(ring, shape(geo.Box, (0, 0), (4, 4)))
+    assert not geo.is_covering(ring, shape(geo.Ellipse, (0, 0), (6, 6)))
 
 
 def test_ellipses_touch_away_from_axis():
     outer = shape(geo.Ellipse, (-2, -2), (2, 2))
-    for delta, inside in ((0, True), (0.00001, False)):
+    for delta, is_covered in ((0, True), (0.00001, False)):
         offset = 0.5**0.5 + delta
         inner = shape(geo.Ellipse, (offset - 1, offset - 1), (offset + 1, offset + 1))
-        assert geo.contains(outer, inner) == inside
+        assert geo.is_covering(outer, inner) == is_covered
 
 
 @pytest.mark.parametrize(
-    ("a", "b", "expected"),
+    ("first", "second", "should_intersect"),
     [
         (shape(geo.Line, (0, 0), (2, 2)), shape(geo.Line, (0, 2), (2, 0)), True),
         (shape(geo.Line, (0, 0), (2, 0)), shape(geo.Line, (1, 0), (3, 0)), True),
@@ -452,10 +452,10 @@ def test_ellipses_touch_away_from_axis():
     ],
 )
 def test_intersects_in_both_orders(
-    *, a: geo.Point | geo.Shape, b: geo.Box | geo.Ellipse | geo.Line | geo.Point, expected: bool
+    *, first: geo.Point | geo.Shape, second: geo.Box | geo.Ellipse | geo.Line | geo.Point, should_intersect: bool
 ):
-    assert geo.intersects(a, b) == expected
-    assert geo.intersects(b, a) == expected
+    assert geo.is_intersecting(first, second) == should_intersect
+    assert geo.is_intersecting(second, first) == should_intersect
 
 
 def test_ellipse_intersection_includes_tangency_between_axes():
@@ -465,13 +465,13 @@ def test_ellipse_intersection_includes_tangency_between_axes():
     y = 4 / sqrt(13) + 16 / sqrt(17)
     for gap, expected in ((0, True), (0.001, False), (-0.001, True)):
         second = shape(geo.Ellipse, (x - 1 + gap, y - 4), (x + 1 + gap, y + 4))
-        assert geo.intersects(first, second) == geo.intersects(second, first) == expected
+        assert geo.is_intersecting(first, second) == geo.is_intersecting(second, first) == expected
 
 
 def test_line_meets_its_computed_midpoint():
     line = shape(geo.Line, (0.2, 0.3), (3.7, 0.4))
-    assert geo.contains(line, line.center())
-    assert geo.intersects(line, line.center())
+    assert geo.is_covering(line, line.center())
+    assert geo.is_intersecting(line, line.center())
 
 
 @pytest.mark.usefixtures("app")
@@ -513,9 +513,9 @@ def test_line_list_updates_follow_the_open_path():
     assert line.sent["points"] == relay.sent["points"] == list(path.points)
     assert path.center() == geo.Point(8, 0)
     assert path.path().currentPosition() == QPointF(9, 7)
-    assert geo.contains(path, geo.Point(9, 5))
-    assert not geo.contains(path, geo.Point(6, 2))
-    assert not geo.intersects(path, geo.Point(4.5, 3.5))
+    assert geo.is_covering(path, geo.Point(9, 5))
+    assert not geo.is_covering(path, geo.Point(6, 2))
+    assert not geo.is_intersecting(path, geo.Point(4.5, 3.5))
     graph.send(source, "value", [path.to_list(), path.to_list()])
     graph.flush()
     assert errors.pop().startswith("Line.value:")
@@ -551,9 +551,9 @@ def test_offsets_preserve_holes_and_disconnected_parts():
     assert center is not None
     assert len(parts.other_rings) == 1
     assert (center.x, center.y) == pytest.approx((6, 2))
-    assert geo.contains(parts, geo.Point(2, 2))
-    assert geo.contains(parts, geo.Point(10, 2))
-    assert not geo.intersects(parts, shape(geo.Line, (6, 0), (6, 4)))
+    assert geo.is_covering(parts, geo.Point(2, 2))
+    assert geo.is_covering(parts, geo.Point(10, 2))
+    assert not geo.is_intersecting(parts, shape(geo.Line, (6, 0), (6, 4)))
     assert geo.offset(parts, -10) == geo.Shape(())
 
     ring = shape(
@@ -573,24 +573,24 @@ def test_offsets_preserve_holes_and_disconnected_parts():
     grown = geo.offset(ring, 1)
     assert isinstance(grown, geo.Shape)
     assert len(grown.other_rings) == 1
-    assert geo.intersects(grown, geo.Point(4, 5))
-    assert not geo.intersects(grown, geo.Point(5, 5))
-    assert geo.contains(geo.offset(grown, 1.1), geo.Point(5, 5))
+    assert geo.is_intersecting(grown, geo.Point(4, 5))
+    assert not geo.is_intersecting(grown, geo.Point(5, 5))
+    assert geo.is_covering(geo.offset(grown, 1.1), geo.Point(5, 5))
 
 
 def test_offsets_measure_perpendicular_distance():
     line = shape(geo.Line, (0, 0), (10, 0))
     band = geo.offset(line, 2)
-    assert geo.contains(band, geo.Point(5, 2))
-    assert geo.contains(band, geo.Point(-2, 0))
-    assert not geo.contains(band, geo.Point(-2, 1))
+    assert geo.is_covering(band, geo.Point(5, 2))
+    assert geo.is_covering(band, geo.Point(-2, 0))
+    assert not geo.is_covering(band, geo.Point(-2, 1))
     assert geo.offset(line, -1) == geo.Shape(())
     assert geo.offset(line, 0) is line
     oval = shape(geo.Ellipse, (-10, -2), (10, 2))
     band = geo.offset(oval, 1)
-    for distance, inside in ((0.99, True), (1.01, False)):
-        p = geo.Point(10 / sqrt(2) + distance / sqrt(26), 2 / sqrt(2) + 5 * distance / sqrt(26))
-        assert geo.contains(band, p) == inside
+    for distance, is_covered in ((0.99, True), (1.01, False)):
+        point = geo.Point(10 / sqrt(2) + distance / sqrt(26), 2 / sqrt(2) + 5 * distance / sqrt(26))
+        assert geo.is_covering(band, point) == is_covered
 
 
 def test_offset_nodes_propagate_changes_and_reload():
@@ -613,7 +613,7 @@ def test_offset_nodes_propagate_changes_and_reload():
     nodes = loaded.load(saved, classes)
     loaded.play()
     loaded.flush()
-    assert [n.sent for n in nodes] == [n.sent for n in graph.nodes]
+    assert [node.sent for node in nodes] == [node.sent for node in graph.nodes]
     graph.send(shrink, "distance", 6)
     graph.flush()
     assert shrink.sent["out"] == geo.Shape(())
@@ -750,11 +750,11 @@ def test_editor_over_video_uses_source_pixels_while_paused(app: QApplication, ki
     second = Image(frame)
     second.fill(Qt.GlobalColor.darkRed)
     video.value = ImageBuffer((frame,), 30)
-    window.player.click()
+    window.play_button.click()
     scene.graph.flush()
     video.value = ImageBuffer((second,), 30)
     scene.graph.flush()
-    window.player.click()
+    window.play_button.click()
     window.view.centerOn(170, 230)
 
     def refresh() -> VertexEditor:
@@ -812,9 +812,9 @@ def test_editor_over_video_uses_source_pixels_while_paused(app: QApplication, ki
     assert node.stacks["vertices"] == [0, 3, 1, 2]
     scene.graph.connect(source, "out", node, "vertices.0.point")
     scene.rewire()
-    window.player.click()
+    window.play_button.click()
     scene.graph.flush()
-    window.player.click()
+    window.play_button.click()
     locked = node.vertices[0].point
     assert isinstance(locked, geo.Point)
     old = position(locked.x, locked.y)

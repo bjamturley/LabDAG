@@ -20,7 +20,7 @@ import socket
 import threading
 
 import labdag as ld
-from labdag.plugins.default.networking import port_number
+from labdag.plugins.default.networking import to_port_number
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +30,13 @@ CONNECT = 5
 POLL = 0.5
 # The seconds from the end of a connection to the next attempt.
 RETRY = 2
+# The most bytes that one read takes from the connection.
+RECEIVE_BYTES = 4096
+# The bytes before each message that hold its length. The module docstring describes the messages.
+LENGTH_BYTES = 2
+# The first field of a header and of a line, which names the kind of the message.
+HEADER = "1"
+LINE = "2"
 
 # The label of each parameter that a node offers, and the name that Ponemah gives it. They are
 # the parameters with a number in the lines of a pressure channel of Ponemah 6.70, in order.
@@ -63,6 +70,7 @@ PARAMETERS = {
 
 # The open stream of each address.
 STREAMS: dict[tuple[str, int], Stream] = {}
+# Guards STREAMS, and the nodes and the connection state of each stream.
 STREAM_LOCK = threading.Lock()
 
 
@@ -76,64 +84,64 @@ class Stream:
         self.address = address
         # Each event stays set for one subscription.
         self.nodes: dict[Ponemah, threading.Event] = {}
-        self.connected = False
+        self.is_connected = False
         self.closed = threading.Event()
 
     def run(self):
         """Connects and reads until the stream closes. Connects again when a connection ends."""
-        problem = None
+        logged_error = None
         while not self.closed.is_set():
             try:
                 with socket.create_connection(self.address, CONNECT) as link:
                     link.settimeout(POLL)
-                    problem = None
+                    logged_error = None
                     log.info("Ponemah at %s:%s connected", *self.address)
-                    self.tell(connected=True)
+                    self.tell(is_connected=True)
                     self.read(link)
             except (OSError, ValueError) as error:
-                if str(error) != problem:
-                    problem = str(error)
+                if str(error) != logged_error:
+                    logged_error = str(error)
                     log.warning("Ponemah at %s:%s: %s", *self.address, error)
-            self.tell(connected=False)
+            self.tell(is_connected=False)
             self.closed.wait(RETRY)
 
-    def tell(self, *, connected: bool):
+    def tell(self, *, is_connected: bool):
         """Records whether the connection is open and has each node show it."""
         with STREAM_LOCK:
-            self.connected = connected
+            self.is_connected = is_connected
             nodes = self.nodes
         for node, active in nodes.items():
-            node.post(node.emit, "connected", connected, active=active.is_set)
+            node.post(node.emit, "connected", is_connected, active=active.is_set)
 
-    def messages(self, link: socket.socket):
+    def receive_messages(self, link: socket.socket):
         """Yields each message that arrives on a connection, until the stream closes."""
-        data = b""
+        buffer = b""
         while not self.closed.is_set():
             try:
-                chunk = link.recv(4096)
+                chunk = link.recv(RECEIVE_BYTES)
             except TimeoutError:
                 continue
             if not chunk:
                 raise ConnectionError("Ponemah closed the connection.")
-            data += chunk
-            while len(data) >= 2 + (size := int.from_bytes(data[:2], "big")):
-                yield data[2 : 2 + size].decode("latin-1")
-                data = data[2 + size :]
+            buffer += chunk
+            while len(buffer) >= LENGTH_BYTES + (size := int.from_bytes(buffer[:LENGTH_BYTES], "big")):
+                yield buffer[LENGTH_BYTES : LENGTH_BYTES + size].decode("latin-1")
+                buffer = buffer[LENGTH_BYTES + size :]
 
     def read(self, link: socket.socket):
         """Has each node receive each line that arrives, on the thread of its graph."""
         # The subject, the label, and the parameters of each channel, by its number.
         channels = {}
-        for message in self.messages(link):
+        for message in self.receive_messages(link):
             kind, _, rest = message.partition(";")
-            if kind == "1":
+            if kind == HEADER:
                 channel, _, subject, _, label, _, parameters = rest.split(";")
                 channels[channel] = subject, label, parameters.split(",")
                 log.info("Ponemah at %s:%s sends %s of %s: %s", *self.address, label, subject, parameters)
-            elif kind == "2":
+            elif kind == LINE:
                 _, channel, values = rest.split(";", 2)
                 if channel not in channels:
-                    raise ValueError(f"A line names channel {channel}, which has no header.")
+                    raise ValueError(f"A line names channel {channel}, which lacks a header.")
                 line = *channels[channel], re.split("[;,]", values)
                 for node, active in self.nodes.items():
                     node.post(node.receive, *line, active=active.is_set)
@@ -142,7 +150,7 @@ class Stream:
 class Ponemah(ld.Node):
     """Sends the values that a channel of Ponemah logs, as they arrive.
 
-    Ponemah serves them at `host` and `port` while its Remote Connection is enabled. The node
+    Ponemah serves them at `host` and `port` when you enable its Remote Connection. The node
     reads the channel whose subject contains `subject` and whose label contains `channel`. Each
     parameter picks one value of the channel, such as Systolic Blood Pressure or Heart Rate, and
     sends that value of each line as a number. `connected` tells whether the
@@ -167,13 +175,13 @@ class Ponemah(ld.Node):
         self.address = None
 
     def start(self):
-        """Acquire the shared stream for this address."""
+        """Joins the shared stream of the address."""
         self.stop()
         self.address = self.host, self.port
         try:
             if self.host is None:
                 raise ValueError("Enter the host of the computer that runs Ponemah.")
-            address = self.host, port_number(self.port)
+            address = self.host, to_port_number(self.port)
         except ValueError:
             self.connected = False
             raise
@@ -183,7 +191,7 @@ class Ponemah(ld.Node):
             self.stream = stream = STREAMS[address]
             active = threading.Event()
             active.set()
-            self.post(self.emit, "connected", stream.connected, active=active.is_set)
+            self.post(self.emit, "connected", stream.is_connected, active=active.is_set)
             stream.nodes = {**stream.nodes, self: active}
             if len(stream.nodes) == 1:
                 threading.Thread(target=stream.run, daemon=True).start()

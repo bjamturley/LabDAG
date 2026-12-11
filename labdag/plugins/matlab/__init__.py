@@ -20,6 +20,9 @@ if TYPE_CHECKING:
 
 MENU = "MATLAB"
 SETUP = "https://www.mathworks.com/help/matlab/matlab_external/install-the-matlab-engine-for-python.html"
+# The seconds between the checks for a pause while MATLAB runs a call.
+CANCEL_POLL = 0.02
+# The MATLAB class that the array of each NumPy dtype becomes.
 ARRAY_CLASSES = {
     "bool": "logical",
     "int8": "int8",
@@ -38,7 +41,7 @@ ARRAY_CLASSES = {
 
 
 def snapshot(value: object, position: int) -> str | np.ndarray | int | float:
-    """Copy an argument on the graph thread before its source can reuse it."""
+    """Copies an argument on the graph thread before its source reuses it."""
     if value is None:
         raise ValueError(f"Connect a value to argument {position} or remove its row.")
     if isinstance(value, str):
@@ -52,7 +55,7 @@ def snapshot(value: object, position: int) -> str | np.ndarray | int | float:
         if array.ndim <= 1:
             array = array.reshape(array.size, 1)
         return np.array(array, dtype=array.dtype.newbyteorder("="), order="F", copy=True)
-    if isinstance(value, int) and not -(2**63) <= value < 2**63:
+    if isinstance(value, int) and not np.iinfo(np.int64).min <= value <= np.iinfo(np.int64).max:
         raise ValueError(f"Argument {position} exceeds the int64 range.")
     if isinstance(value, bool | int | float):
         return value
@@ -79,34 +82,34 @@ def call_function(
         return ()
     future = engine.feval(path.stem, *arguments, nargout=count, background=True)
     while not future.done():
-        if stopped.wait(0.02):
+        if stopped.wait(CANCEL_POLL):
             future.cancel()
             break
-    result = future.result()
+    returned = future.result()
     if not count or stopped.is_set():
         return ()
     # MATLAB returns a tuple for more than one output.
-    values = result if isinstance(result, tuple) else (result,)
+    returns = returned if isinstance(returned, tuple) else (returned,)
     array_types = tuple(getattr(matlab, name) for name in set(ARRAY_CLASSES.values()))
     converted = []
-    for position, returned in enumerate(values, 1):
-        value = returned
+    for position, value in enumerate(returns, 1):
         if isinstance(value, complex):
-            value = np.array([[value]])
+            converted.append(np.array([[value]]))
         elif isinstance(value, array_types):
             dtype = bool if isinstance(value, matlab.logical) else None
-            value = np.array(value.tomemoryview(), dtype=dtype)
-        elif not isinstance(value, bool | int | float | str):
-            raise TypeError(f"Result {position} has unsupported type {type(value).__name__}.")
-        converted.append(value)
+            converted.append(np.array(value.tomemoryview(), dtype=dtype))
+        elif isinstance(value, bool | int | float | str):
+            converted.append(value)
+        else:
+            raise TypeError(f"Return value {position} has unsupported type {type(value).__name__}.")
     return converted
 
 
 class MATLABFunction(ld.Node):
-    """Call a .m function on each accepted trigger. Rows set argument and result order.
+    """Calls a .m function on each accepted trigger. Rows set the order of arguments and returns.
 
-    An active call sets busy. All results arrive together before done fires.
-    The first call starts a private MATLAB session. Pause closes that session.
+    busy stays true during a call. All return values arrive together before done fires.
+    The first call starts a private MATLAB session, and a pause closes it.
     """
 
     KIND = "labdag.matlab.function"
@@ -114,20 +117,20 @@ class MATLABFunction(ld.Node):
     file = ld.FileInput(".m")
     args = ld.Stack(value=ld.In(ld.Any))
     trigger = ld.In(ld.Trigger, place="header")
-    results = ld.Stack(out=ld.Out(ld.Any))
+    returns = ld.Stack(out=ld.Out(ld.Any))
     busy = ld.Out(ld.Bool)
     done = ld.Out(ld.Trigger)
 
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
-        self.in_flight = False
+        self.is_calling = False
         self.requests = None
         self.stopped = threading.Event()
 
     def start(self):
         self.requests = None
         self.stopped = threading.Event()
-        self.in_flight = False
+        self.is_calling = False
         self.touch("busy")
 
     def update(self, ports: set[str]):
@@ -135,17 +138,17 @@ class MATLABFunction(ld.Node):
             self.busy = False
         if "trigger" not in ports:
             return
-        if self.in_flight:
+        if self.is_calling:
             raise ValueError("MATLAB Function is busy.")
         path = pathlib.Path(self.file or "").resolve()
         if path.suffix.lower() != ".m" or not path.is_file():
             raise ValueError(f"Select an existing .m function file. Received {self.file!r}.")
         args = tuple(snapshot(row.value, i) for i, row in enumerate(self.args, 1))
-        outputs = tuple(self.outputs[row.port("out")] for row in self.results)
+        outputs = tuple(self.outputs[row.port("out")] for row in self.returns)
         if self.requests is None:
             self.requests = SimpleQueue()
             threading.Thread(target=self.work, args=(self.requests, self.stopped), name=self.TITLE, daemon=True).start()
-        self.in_flight = True
+        self.is_calling = True
         self.busy = True
         self.requests.put((path, args, outputs))
 
@@ -179,12 +182,12 @@ class MATLABFunction(ld.Node):
                 engine.quit()
 
     def finish(self, path: pathlib.Path, outputs: Sequence, values: Sequence, error: Exception | None = None):
-        self.in_flight = False
+        self.is_calling = False
         try:
             if error is not None:
                 raise RuntimeError(f"{path.name}: {error}") from error
             if any(self.outputs.get(port.name) is not port for port in outputs):
-                raise ValueError(f"{path.name}: a result row disappeared during the call.")
+                raise ValueError(f"{path.name}: a return row disappeared during the call.")
             for port, value in zip(outputs, values, strict=True):
                 self.emit(port.name, value)
         finally:

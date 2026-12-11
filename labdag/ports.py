@@ -27,9 +27,9 @@ class In(Generic[Value]):
     Assigning to it on a node delivers the value to it. An omitted default uses the type's
     default. An explicit None starts the input empty. An input with choices takes one of those
     values. A choice dictionary maps each stored value to its display label. An input `beside`
-    another shares that input's row in the editor and takes values by
-    hand only. Trigger pulses belong to the current run. Set should_persist=False for other
-    inputs that hold run-specific values.
+    another shares that input's row in the editor and takes values by hand only. Trigger pulses
+    belong to the current run. Set should_persist=False for other inputs that hold run-specific
+    values.
     Set is_required=True to hold the node's updates while the input is empty. A required input
     reads as its type, and any other input as its type or None.
     Set is_multiline=True for a field of several lines.
@@ -263,7 +263,7 @@ class Stack:
 
 
 class Entry:
-    """Access a stack row by stable key, independent of its current position."""
+    """Access a stack row by its stable key. The key stays the same when the row moves."""
 
     node: Node
     stack: str

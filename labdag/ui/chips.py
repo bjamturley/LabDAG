@@ -13,12 +13,18 @@ from PyQt6.QtCore import QStandardPaths
 import labdag as ld
 from labdag.files import replacement
 
+# The chip configurations that come with LabDAG.
 BUNDLED = pathlib.Path(__file__).parents[1] / "chips"
+# The folder of the chip configurations of the user.
 CHIPS = (
     pathlib.Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation))
     / "LabDAG"
     / "chips"
 )
+# The characters that Windows forbids in a file name, and the control characters.
+RESERVED = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+# The spaces that indent each level of a chip file.
+JSON_INDENT = 2
 
 
 class Chip:
@@ -36,8 +42,8 @@ class Chip:
 Element = ld.Node | Chip
 
 
-def in_library(path: str | pathlib.Path) -> bool:
-    """Tells whether a file sits inside the folder of chip configurations."""
+def is_in_library(path: str | pathlib.Path) -> bool:
+    """Returns whether a file sits inside the folder of chip configurations."""
     return pathlib.Path(path).resolve().is_relative_to(CHIPS.resolve())
 
 
@@ -57,20 +63,20 @@ def configurations() -> dict[str, pathlib.Path]:
                 if not CHIPS.is_dir():
                     raise
     files = sorted(CHIPS.rglob("*.dag"), key=lambda file: file.stem.lower())
-    return {file.stem: file for file in files if in_library(file)}
+    return {file.stem: file for file in files if is_in_library(file)}
 
 
 def chip_file(name: str) -> pathlib.Path:
-    """Resolve a chip name to a file inside the chip library."""
-    if not name or name in {".", ".."} or re.search(r'[<>:"/\\|?*\x00-\x1f]', name):
+    """Returns the file of a chip name inside the chip library."""
+    if not name or name in {".", ".."} or RESERVED.search(name):
         raise ValueError("Use a filename without directory or reserved characters.")
     path = configurations().get(name, CHIPS / f"{name}.dag")
-    if not in_library(path):
+    if not is_in_library(path):
         raise ValueError("The chip file must stay inside the chips folder.")
     return path
 
 
-def store(path: str | pathlib.Path, data: dict):
-    """Write JSON to the chosen file atomically."""
+def store(path: str | pathlib.Path, saved: dict):
+    """Writes a saved canvas or chip to a file as JSON, atomically."""
     with replacement(path) as file:
-        file.write(json.dumps(data, indent=2).encode("utf-8"))
+        file.write(json.dumps(saved, indent=JSON_INDENT).encode("utf-8"))

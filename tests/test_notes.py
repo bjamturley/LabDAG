@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import QApplication, QColorDialog, QFileDialog, QLineEdit, 
 import labdag as ld
 from labdag.ui import chips as library
 from labdag.ui.chips import Chip
-from labdag.ui.items import NOTE, SIZES, NodeItem, Note
+from labdag.ui.items import NOTE, NOTE_SIZES, NodeItem, Note
 from labdag.ui.scene import Scene
 from labdag.ui.view import View
 from labdag.ui.window import Window
@@ -54,11 +54,11 @@ def write(window: Window, place: QPointF, text: str) -> Note:
     return note
 
 
-def click(window: Window, place: QPointF, *, double: bool = False):
+def click(window: Window, place: QPointF, *, is_double: bool = False):
     """Clicks a place of the scene, as the window system does."""
     view = window.view
     spot = view.viewport_widget.mapTo(window, view.mapFromScene(place))
-    (QTest.mouseDClick if double else QTest.mouseClick)(window.windowHandle(), LEFT, pos=spot)
+    (QTest.mouseDClick if is_double else QTest.mouseClick)(window.windowHandle(), LEFT, pos=spot)
 
 
 def drag(view: View, start: QPointF, end: QPointF):
@@ -75,7 +75,7 @@ def test_n_adds_a_note_at_the_pointer_that_takes_text_and_undo(window: Window):
     assert isinstance(note, Note)
     assert note.pos() == QPointF(100, 50)
     assert not scene.notes
-    assert not window.modified
+    assert not window.is_modified
     held = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_N, Qt.KeyboardModifier.NoModifier, "n", True)
     QCoreApplication.sendEvent(view, held)
     assert note.toPlainText() == ""
@@ -89,7 +89,7 @@ def test_n_adds_a_note_at_the_pointer_that_takes_text_and_undo(window: Window):
     QTest.keyClick(view, Qt.Key.Key_Escape)
     assert scene.notes == [note]
     assert scene.focusItem() is None
-    assert window.modified
+    assert window.is_modified
     assert scene.dump()["notes"] == [{**NOTE, "text": "zone\nn", "position": [100, 50]}]
     QTest.keyClick(view, Qt.Key.Key_Z, CTRL)
     assert not scene.notes
@@ -113,10 +113,10 @@ def test_note_without_text_leaves_the_canvas(window: Window):
     assert scene.focusItem() is None
     assert not scene.notes
     assert not scene.undos
-    assert not window.modified
+    assert not window.is_modified
 
     note = write(window, QPointF(100, 50), "Keep")
-    click(window, note.sceneBoundingRect().center(), double=True)
+    click(window, note.sceneBoundingRect().center(), is_double=True)
     assert scene.focusItem() is note
     assert note.textCursor().selectedText() == "Keep"
     QTest.keyClick(view, Qt.Key.Key_Delete)
@@ -154,7 +154,7 @@ def test_note_button_places_a_note_at_the_next_click(window: Window):
     QTest.keyClick(view, Qt.Key.Key_Escape)
     assert [note.look["text"] for note in scene.notes] == ["Here"]
 
-    QTest.mouseMove(window.player)
+    QTest.mouseMove(window.play_button)
     QTest.keyClick(view, Qt.Key.Key_N)
     assert view.note_button.isChecked()
     assert scene.focusItem() is None
@@ -199,7 +199,7 @@ def test_note_moves_scales_recolors_and_reopens(
     assert note.boundingRect().width() == pytest.approx(2 * box.width(), rel=0.1)
     grip = note.corner.mapToScene(QPointF(-5, -5))
     drag(view, grip, note.pos())
-    assert note.look["size"] == SIZES[0]
+    assert note.look["size"] == NOTE_SIZES[0]
     scene.undo()
     assert note.look["size"] == pytest.approx(2 * NOTE["size"], rel=0.1)
     assert note.font().pointSizeF() == note.look["size"]
@@ -207,12 +207,12 @@ def test_note_moves_scales_recolors_and_reopens(
     monkeypatch.setattr(QMenu, "exec", lambda menu, *_args: menu.actions()[0].trigger())
     monkeypatch.setattr(QColorDialog, "getColor", lambda *_args: QColor("#235789"))
     point = view.mapFromScene(note.sceneBoundingRect().center())
-    menu = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, view.viewport_widget.mapToGlobal(point))
-    QCoreApplication.sendEvent(view.viewport(), menu)
+    event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, view.viewport_widget.mapToGlobal(point))
+    QCoreApplication.sendEvent(view.viewport(), event)
     assert note.look["color"] == "#235789"
     assert note.defaultTextColor() == QColor("#235789")
 
-    click(window, note.sceneBoundingRect().center(), double=True)
+    click(window, note.sceneBoundingRect().center(), is_double=True)
     QTest.keyClicks(view, "Stage two")
     path = tmp_path / "notes.dag"
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args: (str(path), ""))
@@ -331,12 +331,12 @@ def test_notes_copy_with_the_selection_and_stay_at_their_level(window: Window):
 @pytest.mark.usefixtures("app")
 def test_canvas_file_requires_text_in_each_note():
     scene = Scene(PLUGINS)
-    data = {"nodes": [], "links": [], "chips": [], "notes": [{**NOTE, "position": [0, 0]}]}
+    description = {"nodes": [], "links": [], "chips": [], "notes": [{**NOTE, "position": [0, 0]}]}
     with pytest.raises(ValueError, match="A note requires text"):
-        scene.insert(data, QPointF())
-    data["notes"] = [{**NOTE, "text": "Kept", "position": [0, 0]}, {"text": "Bare"}]
+        scene.insert(description, QPointF())
+    description["notes"] = [{**NOTE, "text": "Kept", "position": [0, 0]}, {"text": "Bare"}]
     with pytest.raises(KeyError):
-        scene.insert(data, QPointF())
+        scene.insert(description, QPointF())
     assert not scene.notes
     assert not scene.items()
     assert not scene.undos

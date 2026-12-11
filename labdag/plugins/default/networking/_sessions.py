@@ -52,14 +52,14 @@ class SocketSession(Generic[Link]):
         except Exception as error:  # noqa: BLE001 - Report socket worker failures to the graph.
             self.fail(error)
 
-    def queue(self, action: Callable):
+    def post(self, action: Callable):
         self.node.post(action, active=lambda: self.node.session is self)
 
     def emit(self, **outputs: object):
-        self.queue(partial(publish, self.node, **outputs))
+        self.post(partial(publish, self.node, **outputs))
 
     def fail(self, error: Exception):
-        self.queue(partial(self.node.report, error))
+        self.post(partial(self.node.report, error))
 
     def enqueue(self, packet: Packet):
         try:
@@ -93,12 +93,12 @@ class SocketSession(Generic[Link]):
 class SocketNode(ld.Node, Generic[Link]):
     """Runs a socket session while enabled, and starts a new one when its settings change.
 
-    A subclass declares the enabled, format, and payload inputs and the bound_port output.
+    A subclass declares the enabled, format, and message inputs and the bound_port output.
     """
 
     enabled: ld.In[bool | None]
     format: ld.In[str]
-    payload: ld.In[str | None]
+    message: ld.In[str | None]
     bound_port: ld.Out[float]
 
     def __init__(self, graph: ld.Graph) -> None:
@@ -114,8 +114,8 @@ class SocketNode(ld.Node, Generic[Link]):
         """Receives on the network loop until the session closes."""
         raise NotImplementedError
 
-    def packet(self, session: SocketSession[Link], data: bytes) -> Packet:
-        """Returns the action that sends the data on the network loop."""
+    def packet(self, session: SocketSession[Link], message: bytes) -> Packet:
+        """Returns the action that sends the message on the network loop."""
         raise NotImplementedError
 
     def start(self):
@@ -135,9 +135,9 @@ class SocketNode(ld.Node, Generic[Link]):
             session = self.session
             if session is None:
                 raise ValueError("Enable the socket before sending.")
-            payload = self.payload or ""
-            data = bytes.fromhex(payload) if self.format == "Hex" else payload.encode()
-            session.enqueue(self.packet(session, data))
+            message = self.message or ""
+            encoded = bytes.fromhex(message) if self.format == "Hex" else message.encode()
+            session.enqueue(self.packet(session, encoded))
 
     def stop(self):
         if self.session is not None:

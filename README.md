@@ -40,7 +40,7 @@ A graph holds nodes and the wires between them. A node computes outputs from its
 
 ## Use the editor
 
-The graph runs when the play button is pressed. It is paused by default when a new graph is opened.
+The graph runs after you press the play button. A new graph opens paused.
 
 | Action | Control |
 | :--- | :--- |
@@ -111,7 +111,7 @@ MouseLite runs its model on an NVIDIA or Apple GPU when the machine has one and 
 
 A plugin is a Python module or package that defines node classes. Every built-in node uses the same API, so the modules in [labdag/plugins/default](labdag/plugins/default) show each pattern in use.
 
-LabDAG will automatically find your new plugin in `labdag/plugins`.
+LabDAG finds each new plugin in `labdag/plugins` and lists it in the **Plugins** dialog.
 
 ### Define a node
 
@@ -148,7 +148,7 @@ class Calibrate(ld.Node):
 
 ### Plugin packages
 
-If you want to register your plugin so that it can be installed separately, simply declare a `labdag.plugins` entry point in your package's `pyproject.toml`:
+To install a plugin as a separate package, declare a `labdag.plugins` entry point in the package's `pyproject.toml`:
 
 ```
 lab-sensors/
@@ -291,8 +291,8 @@ In a script, pass `row.port("value")` to `graph.connect` to wire a row.
 ### When `update` runs
 
 - The graph updates a node after every node upstream of it.
-- `ports` holds the names of changed inputs, the stack name when rows change, the port names of changed rows, and each name passed to `self.touch(name)`. A new node's first update can receive an empty set.
-- While a required input is empty, the graph skips the update and drops the port names and trigger pulses it would receive.
+- `ports` holds the names of changed inputs, the stack name when rows change, the port names of changed rows, and each name that the node passes to `self.touch(name)`. A new node's first update can receive an empty set.
+- While a required input is empty, the graph skips the update and drops its port names and trigger pulses.
 - When an update sends a second value on the same output, the second value waits until downstream nodes process the first.
 - An `update` that contains `yield` pauses at each `yield`. The graph resumes it after downstream updates and their background jobs finish. New input or a stopped node cancels it.
 - The graph calls `start()` on play and `stop()` on pause or removal. Open devices in `start()` and close them in `stop()`. Call `self.touch()` in `start()` to request an update on resume.

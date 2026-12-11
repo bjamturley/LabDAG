@@ -34,15 +34,15 @@ def test_convert_round_trips_pixels_and_handles_row_padding():
     source.value = original
     graph.play()
     graph.flush()
-    image, result = source.sent["out"], sink.sent["out"]
+    image, rgba = source.sent["out"], sink.sent["out"]
     assert isinstance(image, Image)
-    assert isinstance(result, np.ndarray)
+    assert isinstance(rgba, np.ndarray)
     assert image.width() == 5
     assert image.height() == 3
-    np.testing.assert_array_equal(result[..., :3], original)
-    assert np.all(result[..., 3] == 255)
+    np.testing.assert_array_equal(rgba[..., :3], original)
+    assert np.all(rgba[..., 3] == 255)
     original[:] = 0
-    result[:] = 0
+    rgba[:] = 0
     assert image.pixelColor(0, 0).getRgb() == (12, 13, 14, 255)
 
 
@@ -71,9 +71,9 @@ def test_bgr_round_trip_preserves_colors_across_padded_rows():
         (tools.Invert, {}, [[235, 215, 195], [175, 155, 135]]),
     ],
 )
-def test_image_pixel_transforms(node: type[Node], inputs: dict, expected: list):
-    data = np.array([[20, 40, 60], [80, 100, 120]], np.uint8)
-    source = transform(Convert, to="Image", value=data)
+def test_pixel_transforms_return_new_pixels_and_keep_the_source(node: type[Node], inputs: dict, expected: list):
+    gray = np.array([[20, 40, 60], [80, 100, 120]], np.uint8)
+    source = transform(Convert, to="Image", value=gray)
     image = transform(node, value=source, **inputs)
     np.testing.assert_array_equal(pixels(image)[..., 0], expected)
     assert source.pixelColor(0, 0).red() == 20
@@ -110,8 +110,8 @@ def test_resize_reports_invalid_dimensions_and_recovers(port: str, value: float)
 
 
 def test_grayscale_preserves_alpha():
-    pixels = np.tile(np.array([200, 40, 20, 120], np.uint8), (3, 6, 1))
-    image = transform(Convert, to="Image", value=pixels)
+    rgba = np.tile(np.array([200, 40, 20, 120], np.uint8), (3, 6, 1))
+    image = transform(Convert, to="Image", value=rgba)
     grayscale = transform(tools.Grayscale, value=image)
     assert grayscale.pixelColor(0, 0).getRgb() == (86, 86, 86, 120)
 

@@ -8,6 +8,8 @@ from functools import partial
 import labdag as ld
 
 MENU = "system"
+# The program names that each shell looks up on PATH, in order of preference, then the arguments that make
+# the shell read the command from stdin.
 SHELLS = {
     "PowerShell": (
         ("pwsh", "powershell"),
@@ -47,7 +49,7 @@ class Console(ld.Node):
         if self.process is not None:
             raise ValueError("A command is already active.")
         programs, *args = SHELLS[self.shell]
-        program = next((path for exe in programs if (path := shutil.which(exe))), None)
+        program = next(filter(None, map(shutil.which, programs)), None)
         if program is None:
             raise FileNotFoundError(f"Cannot find {' or '.join(programs)} on PATH.")
         script = self.command.replace("\r\n", "\n").encode("utf-8")
@@ -70,9 +72,9 @@ class Console(ld.Node):
         with process:
             return process.communicate(script)
 
-    def finish(self, process: subprocess.Popen[bytes], result: tuple[bytes, bytes]):
+    def finish(self, process: subprocess.Popen[bytes], output: tuple[bytes, bytes]):
         self.process = None
-        stdout, stderr = result
+        stdout, stderr = output
         self.stdout = stdout.decode("utf-8", errors="replace")
         self.stderr = stderr.decode("utf-8", errors="replace")
         self.exit_code = process.returncode

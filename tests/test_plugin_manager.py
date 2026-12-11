@@ -12,7 +12,7 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QApplication, QMenuBar, QPushButton, QToolButton
 
 from labdag import loader
-from labdag.loader import Plugin, load, optional
+from labdag.loader import Plugin, list_optional_plugins, load
 from labdag.plugins.default.values import Path
 from labdag.plugins.matlab import MATLABFunction
 from labdag.ui.plugins import PluginDialog, enabled_plugins, set_enabled_plugins
@@ -31,10 +31,10 @@ def window(app: QApplication):
 
 
 def plugin(name: str) -> Plugin:
-    return next(plugin for plugin in optional() if plugin.name == name)
+    return next(plugin for plugin in list_optional_plugins() if plugin.name == name)
 
 
-def others(window: Window) -> list[str]:
+def list_plugin_menus(window: Window) -> list[str]:
     _, bar = window.findChildren(QMenuBar)
     return [action.text() for action in bar.actions()]
 
@@ -53,7 +53,7 @@ def test_plus_button_opens_the_dialog_with_a_check_for_each_enabled_plugin(
 ):
     monkeypatch.setattr(loader, "is_installed", lambda package: package != "pypylon")
     set_enabled_plugins({"ponemah"})
-    (plus,) = [b for b in window.findChildren(QToolButton) if b.accessibleName() == "Manage plugins"]
+    (plus,) = [button for button in window.findChildren(QToolButton) if button.accessibleName() == "Manage plugins"]
     plus.click()
     dialog = window.plugin_dialog
     assert dialog is not None
@@ -72,20 +72,20 @@ def test_plus_button_opens_the_dialog_with_a_check_for_each_enabled_plugin(
 
 @pytest.mark.usefixtures("app")
 def test_enable_and_disable_update_the_plugin_menu(window: Window):
-    assert others(window) == []
+    assert list_plugin_menus(window) == []
     window.manage_plugins()
     dialog = window.plugin_dialog
     assert dialog is not None
     dialog.rows["ponemah"][3].click()
     assert enabled_plugins() == {"ponemah"}
-    assert others(window) == ["Ponemah"]
+    assert list_plugin_menus(window) == ["Ponemah"]
     assert not dialog.rows["ponemah"][0].pixmap().isNull()
     window.search.open()
     assert any(entry[1] == "Ponemah" for entry in window.search.entries)
     window.search.close()
     dialog.rows["ponemah"][3].click()
     assert enabled_plugins() == set()
-    assert others(window) == []
+    assert list_plugin_menus(window) == []
     assert dialog.rows["ponemah"][0].pixmap().isNull()
 
 
@@ -109,11 +109,11 @@ def test_install_fetches_missing_libraries_before_turning_the_plugin_on(
     monkeypatch.setattr(loader, "is_installed", lambda package: package != "mne")
     commands = []
 
-    def command(extra: str) -> tuple:
+    def record_install(extra: str) -> tuple:
         commands.append(extra)
         return [sys.executable, "-c", "print('fetched', end='')"], None
 
-    monkeypatch.setattr("labdag.ui.plugins.install_command", command)
+    monkeypatch.setattr("labdag.ui.plugins.build_install_command", record_install)
     window.manage_plugins()
     dialog = window.plugin_dialog
     assert dialog is not None
@@ -125,7 +125,7 @@ def test_install_fetches_missing_libraries_before_turning_the_plugin_on(
     assert dialog.output.isVisible()
     assert dialog.output.toPlainText().endswith("fetched")
     assert enabled_plugins() == {"mne"}
-    assert "MNE" in others(window)
+    assert "MNE" in list_plugin_menus(window)
     assert dialog.rows["ponemah"][3].isEnabled()
 
 
@@ -134,7 +134,7 @@ def test_failed_install_leaves_the_plugin_off_and_shows_why(
 ):
     monkeypatch.setattr(loader, "is_installed", lambda _package: False)
     monkeypatch.setattr(
-        "labdag.ui.plugins.install_command",
+        "labdag.ui.plugins.build_install_command",
         lambda _extra: ([sys.executable, "-c", "import sys; sys.exit(3)"], None),
     )
     window.manage_plugins()
@@ -143,7 +143,7 @@ def test_failed_install_leaves_the_plugin_off_and_shows_why(
     dialog.rows["basler"][3].click()
     wait_for_install(app, dialog)
     assert enabled_plugins() == set()
-    assert others(window) == []
+    assert list_plugin_menus(window) == []
     assert dialog.rows["basler"][2].text() == "Install failed: exit code 3"
     assert dialog.rows["basler"][3].text() == "Install"
 
@@ -169,7 +169,7 @@ def test_plugins_folder_button_opens_the_bundled_plugins_folder(window: Window, 
     window.manage_plugins()
     dialog = window.plugin_dialog
     assert dialog is not None
-    (button,) = [b for b in dialog.findChildren(QPushButton) if b.text() == "Plugins Folder"]
+    (button,) = [button for button in dialog.findChildren(QPushButton) if button.text() == "Plugins Folder"]
     assert not button.icon().isNull()
     button.click()
     assert opened == [QUrl.fromLocalFile(str(loader.BUNDLED))]

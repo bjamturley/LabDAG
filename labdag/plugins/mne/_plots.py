@@ -21,10 +21,12 @@ from labdag.media.images import Image, ImageView
 # The MNE value that a node plots.
 Plotted = TypeVar("Plotted", bound=mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked | mne.time_frequency.Spectrum)
 
-# Held by the thread that draws a plot, as pyplot keeps one state for every thread.
+# The thread that draws a plot holds this lock, as all threads share the one state of pyplot.
 PYPLOT = threading.Lock()
 # The plots that the figures wait for.
 PLOTS: SimpleQueue[Callable[[], None]] = SimpleQueue()
+# The width in inches of a plot that stretches to the shape of its widget.
+STRETCHED_WIDTH = 4.8
 
 
 def draw_plots():
@@ -38,22 +40,22 @@ def draw_plots():
 threading.Thread(target=draw_plots, daemon=True, name="MNE plots").start()
 
 
-def picture(plot: Callable[[], Figure], shape: tuple[int, int] | None = None) -> Image:
+def render_image(plot: Callable[[], Figure], shape: tuple[int, int] | None = None) -> Image:
     """Renders the matplotlib figure that `plot()` draws as an image, and closes the figure.
 
     Given the width and the height of the widget that shows the image, stretches the figure
     to that shape.
     """
     with PYPLOT:
-        drawn = plot()
+        figure = plot()
         try:
             if shape is not None:
-                drawn.set_size_inches(4.8, 4.8 * shape[1] / shape[0])
-            canvas = FigureCanvasAgg(drawn)
+                figure.set_size_inches(STRETCHED_WIDTH, STRETCHED_WIDTH * shape[1] / shape[0])
+            canvas = FigureCanvasAgg(figure)
             canvas.draw()
             return Image.from_array(np.asarray(canvas.buffer_rgba()))
         finally:
-            plt.close(drawn)
+            plt.close(figure)
 
 
 class Plot(ld.Node[ImageView], Generic[Plotted]):
@@ -70,14 +72,14 @@ class Plot(ld.Node[ImageView], Generic[Plotted]):
         self.asked: tuple[Plotted, tuple[int, int]] | None = None
         # The newest plot.
         self.image: Image | None = None
-        self.rendering = False
+        self.is_rendering = False
         self.plot_error: str | None = None
 
     def figure(self) -> ImageView:
         return ImageView()
 
     def plotted(self) -> Plotted | None:
-        """Gives the value that the figure shows."""
+        """Returns the value that the figure shows."""
         return self.out
 
     def plot(self, value: Plotted) -> Figure:
@@ -91,8 +93,8 @@ class Plot(ld.Node[ImageView], Generic[Plotted]):
             self.asked = self.image = self.plot_error = None
         elif self.asked is None or self.asked[0] is not value or self.asked[1] != shape:
             self.asked = value, shape
-            if not self.rendering:
-                self.rendering = True
+            if not self.is_rendering:
+                self.is_rendering = True
                 PLOTS.put(self.render)
         figure.set_image(self.image)
         if self.plot_error is not None:
@@ -106,7 +108,7 @@ class Plot(ld.Node[ImageView], Generic[Plotted]):
         image = message = None
         try:
             if request is not None:
-                image = picture(partial(self.plot, request[0]), request[1])
+                image = render_image(partial(self.plot, request[0]), request[1])
         except Exception as error:  # noqa: BLE001 - Report backend failures to the graph thread.
             message = str(error) or type(error).__name__
         self.graph.queue(partial(self.show, request, image, message), self)
@@ -119,5 +121,5 @@ class Plot(ld.Node[ImageView], Generic[Plotted]):
         elif self.asked is not None:
             PLOTS.put(self.render)
             return
-        self.rendering = False
+        self.is_rendering = False
         self.graph.updated(self)

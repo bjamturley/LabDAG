@@ -7,12 +7,23 @@ import numpy as np
 import scipy
 
 import labdag as ld
-from labdag.plugins.default._stats import HypothesisTest, Outcome, SampleStatistic, matched, numbers, sample
+from labdag.plugins.default._stats import HypothesisTest, Outcome, SampleStatistic, matched, to_numbers, to_sample
 from labdag.tables import Table
 
 from .arrays import COLLECTION, SEQUENCE
 
+# The axes of a count table: one per categorical variable.
 CONTINGENCY_DIMENSIONS = 2
+# SciPy's Fisher exact test takes a 2 by 2 count table.
+FISHER_TABLE_SHAPE = (2, 2)
+# A sample variance needs two observations.
+VARIANCE_OBSERVATIONS = 2
+# Spearman's approximate p-value uses n - 2 degrees of freedom, so it needs three pairs.
+SPEARMAN_PAIRS = 3
+# SciPy's Shapiro-Wilk test needs three observations.
+SHAPIRO_OBSERVATIONS = 3
+# The fewest subjects that the Friedman node accepts.
+FRIEDMAN_SUBJECTS = 2
 
 
 def alternative() -> ld.In[str]:
@@ -26,9 +37,9 @@ class Percentile(SampleStatistic):
     ABBREVIATION = "%ile"
     percentile = ld.In(ld.Number, 50, low=0, high=100, has_slider=True)
 
-    def calculate(self, data: np.ndarray) -> float:
+    def calculate(self, observations: np.ndarray) -> float:
         # update() calls calculate while every input holds a value.
-        return np.percentile(data.astype(float, copy=False), cast("float", self.percentile))
+        return np.percentile(observations.astype(float, copy=False), cast("float", self.percentile))
 
 
 class PercentileRank(SampleStatistic):
@@ -37,12 +48,12 @@ class PercentileRank(SampleStatistic):
     KIND = "labdag.percentile_rank"
     score = ld.In(ld.Number)
 
-    def calculate(self, data: np.ndarray) -> float:
+    def calculate(self, observations: np.ndarray) -> float:
         # update() calls calculate while every input holds a value.
         score = cast("float", self.score)
         if not isfinite(score):
             raise ValueError("Score must be finite.")
-        return scipy.stats.percentileofscore(data, score, kind="rank")
+        return scipy.stats.percentileofscore(observations, score, kind="rank")
 
 
 class StandardDeviation(SampleStatistic):
@@ -52,10 +63,10 @@ class StandardDeviation(SampleStatistic):
     ABBREVIATION = "SD"
     mode = ld.In(ld.Text, "Sample", choices=("Sample", "Population"), is_required=True)
 
-    def calculate(self, data: np.ndarray) -> float:
-        if self.mode == "Sample" and data.size <= 1:
+    def calculate(self, observations: np.ndarray) -> float:
+        if self.mode == "Sample" and observations.size < VARIANCE_OBSERVATIONS:
             raise ValueError("Sample SD needs at least two observations.")
-        return np.std(data, ddof=int(self.mode == "Sample"), dtype=np.float64)
+        return np.std(observations, ddof=int(self.mode == "Sample"), dtype=np.float64)
 
 
 class Correlation(HypothesisTest):
@@ -71,8 +82,8 @@ class Correlation(HypothesisTest):
     alternative = alternative()
 
     def calculate(self) -> Outcome:
-        minimum = 3 if self.method == "Spearman" else 2
-        x, y = matched(sample(self.x, minimum), sample(self.y, minimum))
+        minimum = SPEARMAN_PAIRS if self.method == "Spearman" else VARIANCE_OBSERVATIONS
+        x, y = matched(to_sample(self.x, minimum), to_sample(self.y, minimum))
         if np.all(x == x[0]) or np.all(y == y[0]):
             raise ValueError("Correlation needs variation in both samples.")
         methods = {
@@ -97,7 +108,7 @@ class OneSampleTTest(HypothesisTest):
         mean = cast("float", self.mean)
         if not isfinite(mean):
             raise ValueError("The reference mean must be finite.")
-        return scipy.stats.ttest_1samp(sample(self.array, 2), mean, alternative=self.alternative)
+        return scipy.stats.ttest_1samp(to_sample(self.array, VARIANCE_OBSERVATIONS), mean, alternative=self.alternative)
 
 
 class IndependentTTest(HypothesisTest):
@@ -112,8 +123,8 @@ class IndependentTTest(HypothesisTest):
 
     def calculate(self) -> Outcome:
         return scipy.stats.ttest_ind(
-            sample(self.first_sample, 2),
-            sample(self.second_sample, 2),
+            to_sample(self.first_sample, VARIANCE_OBSERVATIONS),
+            to_sample(self.second_sample, VARIANCE_OBSERVATIONS),
             equal_var=self.method == "Student",
             alternative=self.alternative,
         )
@@ -129,7 +140,9 @@ class PairedTTest(HypothesisTest):
     alternative = alternative()
 
     def calculate(self) -> Outcome:
-        first_sample, second_sample = matched(sample(self.first_sample, 2), sample(self.second_sample, 2))
+        first_sample, second_sample = matched(
+            to_sample(self.first_sample, VARIANCE_OBSERVATIONS), to_sample(self.second_sample, VARIANCE_OBSERVATIONS)
+        )
         return scipy.stats.ttest_rel(
             first_sample.astype(float, copy=False), second_sample, alternative=self.alternative
         )
@@ -146,12 +159,12 @@ class MannWhitneyU(HypothesisTest):
 
     def calculate(self) -> Outcome:
         return scipy.stats.mannwhitneyu(
-            sample(self.first_sample), sample(self.second_sample), alternative=self.alternative
+            to_sample(self.first_sample), to_sample(self.second_sample), alternative=self.alternative
         )
 
 
 class WilcoxonSignedRank(HypothesisTest):
-    """Test whether paired differences follow a distribution symmetric about zero.
+    """Test whether the distribution of paired differences is symmetric about zero.
 
     Each difference subtracts the second sample's observation from the first sample's observation.
     """
@@ -163,7 +176,7 @@ class WilcoxonSignedRank(HypothesisTest):
     alternative = alternative()
 
     def calculate(self) -> Outcome:
-        first_sample, second_sample = matched(sample(self.first_sample), sample(self.second_sample))
+        first_sample, second_sample = matched(to_sample(self.first_sample), to_sample(self.second_sample))
         return scipy.stats.wilcoxon(
             first_sample.astype(float, copy=False) - second_sample, alternative=self.alternative
         )
@@ -179,7 +192,9 @@ class KolmogorovSmirnov(HypothesisTest):
     alternative = alternative()
 
     def calculate(self) -> Outcome:
-        return scipy.stats.ks_2samp(sample(self.first_sample), sample(self.second_sample), alternative=self.alternative)
+        return scipy.stats.ks_2samp(
+            to_sample(self.first_sample), to_sample(self.second_sample), alternative=self.alternative
+        )
 
 
 class OneWayANOVA(HypothesisTest):
@@ -191,9 +206,9 @@ class OneWayANOVA(HypothesisTest):
     method = ld.In(ld.Text, "Classical", choices=("Classical", "Welch"), is_required=True)
 
     def calculate(self) -> Outcome:
-        welch = self.method == "Welch"
-        groups = [sample(row.sample, 2 if welch else 1) for row in self.groups]
-        return scipy.stats.f_oneway(*groups, equal_var=not welch)
+        is_welch = self.method == "Welch"
+        groups = [to_sample(row.sample, VARIANCE_OBSERVATIONS if is_welch else 1) for row in self.groups]
+        return scipy.stats.f_oneway(*groups, equal_var=not is_welch)
 
 
 class KruskalWallis(HypothesisTest):
@@ -204,7 +219,7 @@ class KruskalWallis(HypothesisTest):
     groups = ld.Stack(minimum=2, sample=ld.In(COLLECTION))
 
     def calculate(self) -> Outcome:
-        return scipy.stats.kruskal(*(sample(row.sample) for row in self.groups))
+        return scipy.stats.kruskal(*(to_sample(row.sample) for row in self.groups))
 
 
 class Friedman(HypothesisTest):
@@ -214,7 +229,7 @@ class Friedman(HypothesisTest):
     groups = ld.Stack(minimum=3, sample=ld.In(COLLECTION))
 
     def calculate(self) -> Outcome:
-        groups = matched(*(sample(row.sample, 2) for row in self.groups))
+        groups = matched(*(to_sample(row.sample, FRIEDMAN_SUBJECTS) for row in self.groups))
         return scipy.stats.friedmanchisquare(*groups)
 
 
@@ -226,10 +241,10 @@ class ShapiroWilk(HypothesisTest):
     array = ld.In(COLLECTION)
 
     def calculate(self) -> Outcome:
-        data = sample(self.array, 3)
-        if np.all(data == data[0]):
+        observations = to_sample(self.array, SHAPIRO_OBSERVATIONS)
+        if np.all(observations == observations[0]):
             raise ValueError("The normality test needs variation in the sample.")
-        return scipy.stats.shapiro(data)
+        return scipy.stats.shapiro(observations)
 
 
 class Levene(HypothesisTest):
@@ -240,26 +255,26 @@ class Levene(HypothesisTest):
     center = ld.In(ld.Text, "Median", choices=("Median", "Mean"), is_required=True)
 
     def calculate(self) -> Outcome:
-        groups = [sample(row.sample, 2) for row in self.groups]
+        groups = [to_sample(row.sample, VARIANCE_OBSERVATIONS) for row in self.groups]
         return scipy.stats.levene(*groups, center=self.center.lower())
 
 
-def counts(value: object) -> np.ndarray:
-    data = numbers(value)
-    if np.any(data < 0) or (data.dtype.kind == "f" and np.any(data != np.floor(data))):
+def to_counts(value: object) -> np.ndarray:
+    counts = to_numbers(value)
+    if np.any(counts < 0) or (counts.dtype.kind == "f" and np.any(counts != np.floor(counts))):
         raise ValueError("Observed counts must be nonnegative whole numbers.")
-    return data
+    return counts
 
 
-def contingency(value: object) -> np.ndarray:
+def to_contingency(value: object) -> np.ndarray:
     if isinstance(value, Table):
         value = np.asarray(list(value.columns.values())).T
-    data = counts(value)
-    if data.ndim != CONTINGENCY_DIMENSIONS or min(data.shape) <= 1:
+    counts = to_counts(value)
+    if counts.ndim != CONTINGENCY_DIMENSIONS or min(counts.shape) <= 1:
         raise ValueError("Use a count table with at least two rows and two columns.")
-    if not data.any(axis=0).all() or not data.any(axis=1).all():
+    if not counts.any(axis=0).all() or not counts.any(axis=1).all():
         raise ValueError("Each row and column needs a positive total.")
-    return data
+    return counts
 
 
 class ChiSquareIndependence(HypothesisTest):
@@ -271,7 +286,7 @@ class ChiSquareIndependence(HypothesisTest):
     yates_correction = ld.In(ld.Bool, default=False)
 
     def calculate(self) -> Outcome:
-        return scipy.stats.chi2_contingency(contingency(self.observed), correction=self.yates_correction)
+        return scipy.stats.chi2_contingency(to_contingency(self.observed), correction=self.yates_correction)
 
 
 class ChiSquareGoodnessOfFit(HypothesisTest):
@@ -293,12 +308,12 @@ class ChiSquareGoodnessOfFit(HypothesisTest):
             self.touch()
 
     def calculate(self) -> Outcome:
-        observed = counts(self.observed)
+        observed = to_counts(self.observed)
         if observed.ndim != 1 or observed.size <= 1 or not observed.any():
             raise ValueError("Use counts for at least two categories with a positive total.")
         expected = None
         if self.expected is not None:
-            expected = sample(self.expected)
+            expected = to_sample(self.expected)
             if expected.shape != observed.shape or np.any(expected <= 0):
                 raise ValueError("Supply one positive expected count per category.")
         return scipy.stats.chisquare(observed, f_exp=expected)
@@ -313,8 +328,8 @@ class FisherExact(HypothesisTest):
     alternative = alternative()
 
     def calculate(self) -> Outcome:
-        table = contingency(self.observed)
-        if table.shape != (2, 2):
+        table = to_contingency(self.observed)
+        if table.shape != FISHER_TABLE_SHAPE:
             raise ValueError("Fisher's exact test needs a 2 by 2 count table.")
         return scipy.stats.fisher_exact(table, alternative=self.alternative)
 
@@ -331,6 +346,6 @@ class BinomialTest(HypothesisTest):
     def calculate(self) -> Outcome:
         # update() calls calculate while every input holds a value.
         successes, trials = cast("float", self.successes), cast("float", self.trials)
-        if not all(float(n).is_integer() for n in (successes, trials)):
+        if not all(float(count).is_integer() for count in (successes, trials)):
             raise ValueError("Successes and trials must be whole numbers.")
         return scipy.stats.binomtest(int(successes), int(trials), self.probability, alternative=self.alternative)

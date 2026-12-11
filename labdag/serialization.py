@@ -17,11 +17,15 @@ from labdag.ports import In, Out
 if TYPE_CHECKING:
     from labdag.graph import Graph
 
+# The graph format that dump writes and load accepts.
 VERSION = 1
 
 
 def to_relative_path(path: str, folder: str | os.PathLike[str] | None) -> str:
-    """Store paths inside the graph folder with forward slashes relative to that folder."""
+    """Returns a path inside the graph folder relative to that folder with forward slashes.
+
+    Returns any other path as an absolute path.
+    """
     if folder is None or not path:
         return path
     absolute = pathlib.Path(os.path.normpath(pathlib.Path(path).absolute()))
@@ -41,10 +45,11 @@ def from_relative_path(path: str, folder: str | os.PathLike[str] | None) -> str:
 def dump(graph: Graph, nodes: list[Node] | None = None, folder: str | os.PathLike[str] | None = None) -> dict:
     """Serialize selected nodes, internal links, local inputs, and relative file paths."""
     nodes = graph.nodes if nodes is None else nodes
+    # Raises for a class without a plugin-qualified KIND and for two classes that share a KIND.
     node_kinds(dict.fromkeys(type(node) for node in nodes if not isinstance(node, Missing)))
     index = {node: number for number, node in enumerate(nodes)}
 
-    def encoded(node: Node) -> Iterator[tuple[str, object]]:
+    def encode_inputs(node: Node) -> Iterator[tuple[str, object]]:
         for name, port in node.inputs.items():
             if not port.should_persist or node.values[name] is None or name in node.files:
                 continue
@@ -59,7 +64,7 @@ def dump(graph: Graph, nodes: list[Node] | None = None, folder: str | os.PathLik
                 value = to_relative_path(value, folder)
             yield name, value
 
-    def described(node: Node) -> dict:
+    def dump_node(node: Node) -> dict:
         if isinstance(node, Missing):
             saved = copy.deepcopy(node.saved)
             files = saved.pop("files", {})
@@ -67,7 +72,7 @@ def dump(graph: Graph, nodes: list[Node] | None = None, folder: str | os.PathLik
             saved = {
                 "kind": type(node).KIND,
                 "stacks": {name: keys.copy() for name, keys in node.stacks.items()},
-                "values": dict(encoded(node)),
+                "values": dict(encode_inputs(node)),
             }
             if node.locked:
                 saved["locked"] = sorted(node.locked)
@@ -78,7 +83,7 @@ def dump(graph: Graph, nodes: list[Node] | None = None, folder: str | os.PathLik
 
     return {
         "version": VERSION,
-        "nodes": [described(node) for node in nodes],
+        "nodes": [dump_node(node) for node in nodes],
         "links": [
             [index[source], out, index[target], port]
             for source, out, target, port in graph.links
@@ -89,7 +94,7 @@ def dump(graph: Graph, nodes: list[Node] | None = None, folder: str | os.PathLik
 
 def load(
     graph: Graph,
-    data: dict,
+    saved_graph: dict,
     classes: Iterable[type[Node]],
     folder: str | os.PathLike[str] | None = None,
 ) -> list[Node]:
@@ -98,18 +103,18 @@ def load(
     Use the supplied classes to construct nodes. Create a Missing node for each unknown
     kind. If the caller supplies a folder, resolve relative file paths against it.
     """
-    version = data.get("version")
+    version = saved_graph.get("version")
     if type(version) is not int or version != VERSION:
         raise ValueError(f"Expected graph format {VERSION}, received {version!r}.")
     kinds = node_kinds(classes)
     ends = {}
-    for source, out, target, port in data["links"]:
+    for source, out, target, port in saved_graph["links"]:
         ends.setdefault((target, In), []).append(port)
         ends.setdefault((source, Out), []).append(out)
 
     nodes = []
     absent = {}
-    for number, saved in enumerate(data["nodes"]):
+    for number, saved in enumerate(saved_graph["nodes"]):
         kind = saved["kind"]
         if kind not in kinds:
             absent[kind] = None
@@ -128,15 +133,15 @@ def load(
             node.files[port] = from_relative_path(path, folder)
         for port, stored in saved["values"].items():
             value = stored
-            if node.inputs[port].type == types.Path and isinstance(value, str):
+            if node.inputs[port].type is types.Path and isinstance(value, str):
                 value = from_relative_path(value, folder)
             node.values[port] = node.inputs[port].restore(value)
     notice = f"No plugin provides {', '.join(absent)}." if absent else None
     if notice and graph.failed is raise_failure:
         raise_failure(notice)
-    links = [(nodes[s], out, nodes[t], port) for s, out, t, port in data["links"]]
+    links = [(nodes[source], out, nodes[target], port) for source, out, target, port in saved_graph["links"]]
     graph.attach(nodes, links)
-    for node, saved in zip(nodes, data["nodes"], strict=True):
+    for node, saved in zip(nodes, saved_graph["nodes"], strict=True):
         if not isinstance(node, Missing):
             for port in saved["values"]:
                 graph.changed(node, port)

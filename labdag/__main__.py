@@ -5,7 +5,7 @@ import gc
 import logging
 import sys
 
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QSize, QTimer
 from PyQt6.QtWidgets import QApplication
 
 from labdag.loader import load
@@ -14,12 +14,15 @@ from labdag.ui.widgets import icon
 from labdag.ui.window import Window
 
 # The time between two collections of unreachable objects, in milliseconds.
-COLLECT = 2000
+COLLECTION_INTERVAL = 2000
+# The size of the window when the user restores it from maximized, in pixels.
+RESTORED_SIZE = QSize(1200, 800)
 
 
 def main():
     logging.basicConfig(level=logging.INFO)
     if sys.platform == "win32":
+        # Windows groups the taskbar button of the editor under this ID and shows the LabDAG icon.
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LabDAG.Editor")
     app = QApplication(sys.argv)
     app.setOrganizationName("LabDAG")
@@ -34,11 +37,11 @@ def main():
     gc.disable()
     gc.freeze()
     collector = QTimer(app)
-    collector.setInterval(COLLECT)
+    collector.setInterval(COLLECTION_INTERVAL)
     collector.timeout.connect(gc.collect)
     collector.start()
     app.aboutToQuit.connect(lambda: window.scene.graph.pause())  # noqa: PLW0108 - Resolve the current graph at shutdown.
-    window.resize(1200, 800)
+    window.resize(RESTORED_SIZE)
     window.showMaximized()
     for path in app.arguments()[1:2]:
         window.load(path)

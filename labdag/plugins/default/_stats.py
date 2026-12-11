@@ -10,27 +10,27 @@ import numpy as np
 import labdag as ld
 
 
-def numbers(value: object) -> np.ndarray:
-    data = np.asarray(value)
-    if data.dtype.kind not in "biuf" or not np.isfinite(data).all():
+def to_numbers(value: object) -> np.ndarray:
+    numbers = np.asarray(value)
+    if numbers.dtype.kind not in "biuf" or not np.isfinite(numbers).all():
         raise ValueError("Use finite, real numbers for every observation.")
-    return data
+    return numbers
 
 
-def sample(value: object, minimum: int = 1, *, flatten: bool = False) -> np.ndarray:
-    data = numbers(value)
-    if flatten:
-        data = data.ravel()
-    if data.ndim != 1:
+def to_sample(value: object, minimum: int = 1, *, should_flatten: bool = False) -> np.ndarray:
+    observations = to_numbers(value)
+    if should_flatten:
+        observations = observations.ravel()
+    if observations.ndim != 1:
         raise ValueError("Use a one-dimensional sample.")
-    if data.size < minimum:
+    if observations.size < minimum:
         unit = "observation" if minimum == 1 else "observations"
         raise ValueError(f"Each sample needs at least {minimum} {unit}.")
-    return data
+    return observations
 
 
 def matched(*samples: np.ndarray) -> tuple[np.ndarray, ...]:
-    if len({len(data) for data in samples}) != 1:
+    if len({len(sample) for sample in samples}) != 1:
         raise ValueError("Paired samples must have the same length.")
     return samples
 
@@ -51,17 +51,17 @@ class SampleStatistic(ld.Node):
     array = ld.In(ld.Array | ld.List)
     out = ld.Out(ld.Number)
 
-    def calculate(self, data: np.ndarray) -> float:
+    def calculate(self, observations: np.ndarray) -> float:
         """Reduces the sample to the statistic. update() calls it while every input holds a value."""
         raise NotImplementedError
 
     def update(self, _ports: set[str]) -> None:
-        result = None
+        statistic = None
         try:
             if all(value is not None for value in self.values.values()):
-                result = float(self.calculate(sample(self.array, flatten=True)))
+                statistic = float(self.calculate(to_sample(self.array, should_flatten=True)))
         finally:
-            self.out = result
+            self.out = statistic
 
 
 class HypothesisTest(ld.Node):
@@ -80,9 +80,9 @@ class HypothesisTest(ld.Node):
         statistic = p_value = None
         try:
             if all(value is not None or name in self.optional_inputs for name, value in self.values.items()):
-                result = self.calculate()
-                if isnan(result.statistic) or not isfinite(result.pvalue):
+                outcome = self.calculate()
+                if isnan(outcome.statistic) or not isfinite(outcome.pvalue):
                     raise ValueError("These observations give an undefined test result.")
-                statistic, p_value = float(result.statistic), float(result.pvalue)
+                statistic, p_value = float(outcome.statistic), float(outcome.pvalue)
         finally:
             self.statistic, self.p_value = statistic, p_value

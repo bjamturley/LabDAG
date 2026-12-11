@@ -21,19 +21,19 @@ _previews: dict[DataType, PreviewFactory] = {}
 
 
 def register_editor(dtype: DataType, factory: EditorFactory) -> None:
-    """Register a factory that returns a port editor and its display callback."""
+    """Registers a factory that returns a port editor and its display callback."""
     _editors[dtype] = factory
 
 
 def register_preview(dtype: DataType, factory: PreviewFactory) -> None:
-    """Register a factory that returns a preview widget and its display callback."""
+    """Registers a factory that returns a preview widget and its display callback."""
     _previews[dtype] = factory
 
 
 def editor_for(port: In | Out) -> Callable[[Callable], tuple[QWidget, Callable]] | None:
-    """Select the editor of a port and bind it to the port.
+    """Selects the editor of a port and binds it to the port.
 
-    An output shows the editor of a built-in type only.
+    An output shows only the editor of a built-in type.
     """
     if isinstance(port, In) and port.type in _editors:
         return partial(_editors[port.type], port)
@@ -43,7 +43,7 @@ def editor_for(port: In | Out) -> Callable[[Callable], tuple[QWidget, Callable]]
 
 
 def preview_for(dtype: DataType, value: object = None) -> PreviewFactory | None:
-    """Select a preview for the current member of a union."""
+    """Selects the preview of a type, or of the member of a union that a value has."""
     if dtype in _previews:
         return _previews[dtype]
     if dtype.members:
@@ -59,5 +59,5 @@ def preview_for(dtype: DataType, value: object = None) -> PreviewFactory | None:
 
 
 def ui_registration_scope() -> AbstractContextManager[None]:
-    """Discard widget factories from a rejected plugin."""
+    """Returns a context that discards the widget factories of a plugin that the loader rejects."""
     return types.rollback(_editors, _previews)

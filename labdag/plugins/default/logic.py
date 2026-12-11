@@ -5,7 +5,7 @@ from __future__ import annotations
 import operator
 
 import labdag as ld
-from labdag.plugins.default._gates import Gate
+from labdag.plugins.default._gates import LogicGate
 
 TESTS = {
     ">": operator.gt,
@@ -32,66 +32,66 @@ class IF(ld.Node):
         try:
             self.out = bool(TESTS[self.test](self.a, self.b))
         except TypeError:
-            raise ValueError(f"{self.kind('a')} and {self.kind('b')} are incomparable.") from None
+            raise ValueError(f"{self.type_name('a')} and {self.type_name('b')} are incomparable.") from None
 
-    def kind(self, port: str) -> str:
+    def type_name(self, port: str) -> str:
         """Names the type of the value on an input."""
         if self.is_wired(port):
             return self.graph.resolve(self, port).name
-        return (ld.Number if isinstance(getattr(self, port), float) else ld.Text).name
+        return (ld.Number if isinstance(self.values[port], float) else ld.Text).name
 
 
-class AND(Gate):
+class AND(LogicGate):
     """Is true when both inputs are true."""
 
     KIND = "labdag.and"
 
-    def evaluate(self) -> bool:
+    def is_true(self) -> bool:
         return self.a and self.b
 
 
-class OR(Gate):
+class OR(LogicGate):
     """Is true when either input is true."""
 
     KIND = "labdag.or"
 
-    def evaluate(self) -> bool:
+    def is_true(self) -> bool:
         return self.a or self.b
 
 
-class XOR(Gate):
+class XOR(LogicGate):
     """Is true when exactly one input is true."""
 
     KIND = "labdag.xor"
 
-    def evaluate(self) -> bool:
+    def is_true(self) -> bool:
         return self.a != self.b
 
 
-class NAND(Gate):
+class NAND(LogicGate):
     """Is true when at least one input is false."""
 
     KIND = "labdag.nand"
 
-    def evaluate(self) -> bool:
+    def is_true(self) -> bool:
         return not (self.a and self.b)
 
 
-class NOR(Gate):
+class NOR(LogicGate):
     """Is true when both inputs are false."""
 
     KIND = "labdag.nor"
 
-    def evaluate(self) -> bool:
+    def is_true(self) -> bool:
         return not (self.a or self.b)
 
 
-class XNOR(Gate):
+class XNOR(LogicGate):
     """Is true when both inputs are equal."""
 
     KIND = "labdag.xnor"
 
-    def evaluate(self) -> bool:
+    def is_true(self) -> bool:
         return self.a == self.b
 
 

@@ -3,12 +3,12 @@
 from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PyQt6.QtWidgets import QTableView
 
-from labdag.preview import form
+from labdag.preview import format_value
 from labdag.tables import Table
 
 
 class Cells(QAbstractTableModel):
-    """Read the cells that the view requests from the latest table."""
+    """Reads the cells that the view requests from the latest table."""
 
     table: Table | None = None
     names: tuple[str, ...] = ()
@@ -29,7 +29,7 @@ class Cells(QAbstractTableModel):
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> str | None:
         if role == Qt.ItemDataRole.DisplayRole and self.table is not None and index.isValid():
-            return form(self.table[self.names[index.column()]][index.row()])
+            return format_value(self.table[self.names[index.column()]][index.row()])
         return None
 
     def headerData(
@@ -43,7 +43,7 @@ class Cells(QAbstractTableModel):
 
 
 class TableView(QTableView):
-    """Display the cells and column names of a Table."""
+    """Displays the cells and the column names of a Table."""
 
     def __init__(self) -> None:
         super().__init__()

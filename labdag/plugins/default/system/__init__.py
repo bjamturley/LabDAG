@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 DATES = {"YYYY-MM-DD": "%Y-%m-%d", "MM/DD/YYYY": "%m/%d/%Y", "DD.MM.YYYY": "%d.%m.%Y"}
 TIMES = {"HH:MM:SS": "%H:%M:%S", "HH:MM:SS.ffffff": "%H:%M:%S.%f", "HH:MM": "%H:%M"}
-DATETIMES = {f"{day} {hour}": f"{DATES[day]} {TIMES[hour]}" for day in DATES for hour in TIMES}
+DATETIMES = {f"{date} {time}": f"{DATES[date]} {TIMES[time]}" for date in DATES for time in TIMES}
 
 # The value of a Date or a Time input.
 Temporal = TypeVar("Temporal", bound=dt.date | dt.time)
@@ -78,7 +78,7 @@ class Stamp:
 
     @classmethod
     def encode(cls, value: Stamp | dt.date | dt.time) -> dict[str, str]:
-        return {"iso": value.isoformat(), "format": getattr(value, "format", cls.format)}
+        return {"iso": value.isoformat(), "format": value.format if isinstance(value, Stamp) else cls.format}
 
     @classmethod
     def decode(cls, value: dict[str, str]) -> Self:
@@ -154,9 +154,9 @@ def stamp_editor(
 
     from labdag.widgets import beside, icon_button, line_editor  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
-    kind = port.type.name
-    label = "Choose " + ("date and time" if kind == "Datetime" else kind.lower())
-    button = icon_button("clock" if kind == "Time" else "calendar", label)
+    type_name = port.type.name
+    label = "Choose " + ("date and time" if type_name == "Datetime" else type_name.lower())
+    button = icon_button("clock" if type_name == "Time" else "calendar", label)
     current = None
 
     def show(value: object) -> None:
@@ -180,12 +180,12 @@ def stamp_editor(
         dialog = QDialog(QApplication.activeWindow())
         dialog.setWindowTitle(label)
         layout = QFormLayout(dialog)
-        if kind != "Time":
+        if type_name != "Time":
             calendar = QCalendarWidget()
-            calendar.setDateRange(QDate(1, 1, 1), QDate(9999, 12, 31))
+            calendar.setDateRange(dt.date.min, dt.date.max)
             calendar.setSelectedDate(QDate(initial_day.year, initial_day.month, initial_day.day))
             layout.addRow(calendar)
-        if kind != "Date":
+        if type_name != "Date":
             clock = QTimeEdit(QTime(initial_time.hour, initial_time.minute, initial_time.second))
             clock.setDisplayFormat("HH:mm:ss")
             layout.addRow("&Time", clock)
@@ -195,12 +195,12 @@ def stamp_editor(
         layout.addRow(buttons)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             parts = {}
-            if kind != "Time":
-                day = calendar.selectedDate().toPyDate()
-                parts.update(year=day.year, month=day.month, day=day.day)
-            if kind != "Date":
-                hour = clock.time().toPyTime()
-                parts.update(hour=hour.hour, minute=hour.minute, second=hour.second)
+            if type_name != "Time":
+                date = calendar.selectedDate().toPyDate()
+                parts.update(year=date.year, month=date.month, day=date.day)
+            if type_name != "Date":
+                time = clock.time().toPyTime()
+                parts.update(hour=time.hour, minute=time.minute, second=time.second)
             submit(stamp_class.stamp(value.replace(**parts), value.format))
         dialog.deleteLater()
 

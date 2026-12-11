@@ -12,12 +12,12 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QFileDialog, QToolButton, QWidget
 
 import labdag as ld
-from labdag import geometry as planar
+from labdag import geometry as geo
 from labdag import mesh as spatial
 from labdag.graph import Graph
 from labdag.media.images import Image
 from labdag.mesh_preview import MeshPreview
-from labdag.plugins.default import geometry as nodes
+from labdag.plugins.default import geometry
 from labdag.plugins.default.functions.geometry import Center, Distance, Project
 from labdag.plugins.default.functions.graphics import Mask
 from labdag.ui.scene import Scene
@@ -28,17 +28,17 @@ from labdag.ui.window import Window
 def test_mesh_file_picker_reloads_the_file_and_keeps_it_after_a_failed_import(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ):
-    scene = Scene({"geometry": [nodes.Mesh, nodes.Cube]})
-    scene.add(nodes.Mesh, QPointF())
-    scene.add(nodes.Cube, QPointF(400, 0))
+    scene = Scene({"geometry": [geometry.Mesh, geometry.Cube]})
+    scene.add(geometry.Mesh, QPointF())
+    scene.add(geometry.Cube, QPointF(400, 0))
     graph = scene.graph
     mesh, cube = graph.nodes
-    assert isinstance(mesh, nodes.Mesh)
+    assert isinstance(mesh, geometry.Mesh)
     path = tmp_path / "four corners.obj"
     path.write_text("v 0 0 2\nv 2 0 2\nv 2 2 2\nv 0 2 2\nf 1 2 3 4\n", encoding="ascii")
 
     def choose(_parent: QWidget | None, _title: str, _directory: str, filters: str) -> tuple:
-        assert all(f"*{ext}" in filters for ext in spatial.MESH_SUFFIXES)
+        assert all(f"*{suffix}" in filters for suffix in spatial.MESH_SUFFIXES)
         return str(path), filters
 
     monkeypatch.setattr(QFileDialog, "getOpenFileName", choose)
@@ -71,8 +71,8 @@ def test_mesh_file_picker_reloads_the_file_and_keeps_it_after_a_failed_import(
     assert "value" not in saved["nodes"][0]["values"]
     path.write_text("v 0 0 8\nv 6 0 8\nv 0 4 8\nf 1 2 3\n", encoding="ascii")
     restored = Graph(failed=pytest.fail)
-    mesh, cube = restored.load(saved, [nodes.Mesh, nodes.Cube])
-    assert isinstance(mesh, nodes.Mesh)
+    mesh, cube = restored.load(saved, [geometry.Mesh, geometry.Cube])
+    assert isinstance(mesh, geometry.Mesh)
     restored.play()
     restored.flush()
     restored.disconnect(cube, "out", mesh, "value")
@@ -93,7 +93,6 @@ def test_mesh_file_picker_reloads_the_file_and_keeps_it_after_a_failed_import(
 
 @pytest.mark.parametrize("suffix", [".stl", ".ply", ".off", ".glb", ".gltf"])
 def test_read_mesh_files_in_scene_coordinates(tmp_path: pathlib.Path, suffix: str):
-
     path = tmp_path / f"model{suffix}"
     surface = trimesh.creation.box(extents=[2, 4, 6])
     if suffix in (".glb", ".gltf"):
@@ -119,12 +118,12 @@ def test_read_mesh_files_in_scene_coordinates(tmp_path: pathlib.Path, suffix: st
 
 def test_cube_to_mesh_to_mask_and_graph_reload():
     graph = Graph(failed=pytest.fail)
-    classes = [nodes.Point3D, nodes.Cube, nodes.Mesh, Project, Mask]
+    classes = [geometry.Point3D, geometry.Cube, geometry.Mesh, Project, Mask]
     point, cube, mesh, rebuilt, project, mask = (
-        graph.add(nodes.Point3D),
-        graph.add(nodes.Cube),
-        graph.add(nodes.Mesh),
-        graph.add(nodes.Mesh),
+        graph.add(geometry.Point3D),
+        graph.add(geometry.Cube),
+        graph.add(geometry.Mesh),
+        graph.add(geometry.Mesh),
         graph.add(Project),
         graph.add(Mask),
     )
@@ -160,7 +159,7 @@ def test_cube_to_mesh_to_mask_and_graph_reload():
         project.plane = plane
         graph.flush()
         silhouette = mask.shape
-        assert isinstance(silhouette, planar.Shape)
+        assert isinstance(silhouette, geo.Shape)
         assert silhouette.geometry.area == pytest.approx(36)
         assert silhouette.geometry.bounds == bounds
 
@@ -186,8 +185,8 @@ def test_mesh_component_and_local_geometry_values_survive_copy_and_reload():
         mesh = ld.In(spatial.MeshType)
 
     graph = Graph(failed=pytest.fail)
-    classes = [nodes.Cube, nodes.Sphere, nodes.Mesh, Consumer, Center]
-    cube, sphere, mesh = graph.add(nodes.Cube), graph.add(nodes.Sphere), graph.add(nodes.Mesh)
+    classes = [geometry.Cube, geometry.Sphere, geometry.Mesh, Consumer, Center]
+    cube, sphere, mesh = graph.add(geometry.Cube), graph.add(geometry.Sphere), graph.add(geometry.Mesh)
     receiver, center = graph.add(Consumer), graph.add(Center)
     point = spatial.Point3D(-1, 2, 3)
     cube.value = spatial.Cube(point, 4)
@@ -210,7 +209,7 @@ def test_mesh_component_and_local_geometry_values_survive_copy_and_reload():
     loaded_cube, loaded_sphere, loaded_mesh, loaded_receiver, _ = loaded.load(
         json.loads(json.dumps(graph.dump())), classes
     )
-    assert isinstance(loaded_sphere, nodes.Sphere)
+    assert isinstance(loaded_sphere, geometry.Sphere)
     assert isinstance(loaded_receiver, Consumer)
     loaded.play()
     loaded.flush()
@@ -229,8 +228,8 @@ def test_sphere_tessellation_is_closed_with_outward_normals(resolution: int):
     assert sphere.center() is center
     assert sphere.radius == 2.5
     np.testing.assert_allclose(np.linalg.norm(mesh.vertices - center.xyz, axis=1), sphere.radius)
-    a, b, c = mesh.vertices[mesh.faces].transpose(1, 0, 2)
-    assert ((np.cross(b - a, c - a) * (a - center.xyz)).sum(axis=1) > 0).all()
+    first, second, third = mesh.vertices[mesh.faces].transpose(1, 0, 2)
+    assert ((np.cross(second - first, third - first) * (first - center.xyz)).sum(axis=1) > 0).all()
     edges = mesh.faces[:, [(0, 1), (1, 2), (2, 0)]].reshape(-1, 2)
     _, counts = np.unique(np.sort(edges, axis=1), axis=0, return_counts=True)
     assert np.all(counts == 2)
@@ -257,8 +256,8 @@ def test_mesh_surface_centroid_and_projection_preserve_hole_and_separate_part():
     silhouette = mesh.project("XY")
     assert silhouette.geometry.area == pytest.approx(34)
     assert len(silhouette.other_rings) == 2
-    assert not planar.contains(silhouette, planar.Point(3, 3))
-    assert planar.contains(silhouette, planar.Point(8.5, 0.5))
+    assert not geo.is_covering(silhouette, geo.Point(3, 3))
+    assert geo.is_covering(silhouette, geo.Point(8.5, 0.5))
     assert mesh.project("XZ").points == ()
     center = mesh.center()
     assert center is not None
@@ -269,7 +268,7 @@ def test_mesh_surface_centroid_and_projection_preserve_hole_and_separate_part():
 def test_local_mesh_and_point_distance_survive_reload_and_recover_after_bad_face():
     errors = []
     graph = Graph(failed=errors.append)
-    mesh, center, distance = graph.add(nodes.Mesh), graph.add(Center), graph.add(Distance)
+    mesh, center, distance = graph.add(geometry.Mesh), graph.add(Center), graph.add(Distance)
     mesh.vertices = [spatial.Point3D(0, 0, 5), [3, 0, 5], [0, 3, 5]]
     mesh.faces = "[[0, 1, 2]]"
     graph.connect(mesh, "out", center, "shape")
@@ -286,8 +285,8 @@ def test_local_mesh_and_point_distance_survive_reload_and_recover_after_bad_face
     graph.flush()
 
     loaded = Graph(failed=pytest.fail)
-    mesh, center, distance = loaded.load(json.loads(json.dumps(graph.dump())), [nodes.Mesh, Center, Distance])
-    assert isinstance(mesh, nodes.Mesh)
+    mesh, center, distance = loaded.load(json.loads(json.dumps(graph.dump())), [geometry.Mesh, Center, Distance])
+    assert isinstance(mesh, geometry.Mesh)
     loaded.play()
     loaded.flush()
     np.testing.assert_equal(mesh.sent["faces_out"], [[2, 1, 0]])
@@ -315,10 +314,10 @@ def test_invalid_mesh_inputs(vertices: list, faces: list, error: str):
 
 
 def test_mesh_preview_in_the_canvas_orbits_zooms_and_tracks_paused_edits(app: QApplication):
-    window = Window({"geometry": [nodes.Sphere, nodes.Mesh]})
+    window = Window({"geometry": [geometry.Sphere, geometry.Mesh]})
     window.show()
     scene, view = window.scene, window.view
-    scene.add(nodes.Sphere, QPointF())
+    scene.add(geometry.Sphere, QPointF())
     sphere = scene.graph.nodes[0]
     item = scene.node_items[sphere]
     preview = item.figure

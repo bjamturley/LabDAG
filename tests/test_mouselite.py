@@ -26,8 +26,8 @@ from labdag.ui.scene import Scene
 
 
 def wait_for(graph: Graph, condition: Callable, seconds: int = 5):
-    timeout = time.monotonic() + seconds
-    while time.monotonic() < timeout:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
         graph.flush(should_limit_to_pending=True)
         if condition():
             return
@@ -72,7 +72,7 @@ class Pipeline:
             8: [2, -1],
         }.get(red, [4, 17])
         return SimpleNamespace(
-            xyxy=np.array([[n + 1, 10, n + 5, 18] for n in ids]),
+            xyxy=np.array([[track_id + 1, 10, track_id + 5, 18] for track_id in ids]),
             tracker_id=ids,
             confidence=[0.88] * len(ids),
             mask=np.repeat(self.mask[None], len(ids), axis=0),
@@ -279,14 +279,14 @@ def test_single_mouse_row_follows_replacement_id(tracking: tuple):
 
     node.image = image(6)
     wait_for(graph, lambda: len(frames) == 4)
-    result = frames[-1]
+    latest = frames[-1]
     assert row.track == "#2"
-    assert result["mice.0.present"]
+    assert latest["mice.0.present"]
     assert node.inputs["mice.0.track"].choices == ("Unbound", "#2")
     assert row.label == "Mouse 1"
-    assert result["mice.0.center"] == Point(5, 14)
-    assert result["mice.0.box"] == overlay.shapes[0].shape == Box((Point(3, 10), Point(7, 18)))
-    assert result["mice.0.score"] == pytest.approx(0.88)
+    assert latest["mice.0.center"] == Point(5, 14)
+    assert latest["mice.0.box"] == overlay.shapes[0].shape == Box((Point(3, 10), Point(7, 18)))
+    assert latest["mice.0.score"] == pytest.approx(0.88)
     assert not errors
 
 

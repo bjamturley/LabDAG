@@ -10,23 +10,46 @@ from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen
 from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPathItem, QStyleOptionGraphicsItem, QWidget
 
+from labdag.ui.canvas_style import TIE_LAYER, WIRE_LAYER
+
 if TYPE_CHECKING:
     from labdag.node import Link
     from labdag.ui.chips import Chip
     from labdag.ui.items import Port
     from labdag.ui.scene import Scene
 
+# The width of a wire, in scene units.
+WIRE_WIDTH = 2
 # The lengths of a dash and of a gap on a wire that carries a value, in widths of the wire.
-DASHES = [5, 2]
+DASHES = (5, 2)
 # The seconds that the dashes run after a value.
 LAP = 0.45
+# The number of dash patterns that pass a point of the wire during one lap.
+LAP_PATTERNS = 3
 # The widths of the wire that the dashes move in a second.
-SPEED = 3 * sum(DASHES) / LAP
+SPEED = LAP_PATTERNS * sum(DASHES) / LAP
 # The widest wire, in device pixels, that takes a line of one pixel. Qt draws that line fast.
 THIN = 1.5
+# The shortest horizontal distance from an end of a curve to its control point, in scene units.
+CURVE_REACH = 40
+# The longest straight run of a wire into the lane of a tie, in scene units.
+LANE_RUN = 24
+# The largest share of the distance to a tie that the straight run into its lane takes.
+LANE_RUN_SHARE = 1 / 3
+# The margin that keeps the bounds of a straight stroke or curve from being empty, in scene units.
+BOUNDS_MARGIN = 1
+# The distance between two lanes of a zip tie, in scene units.
 SPACING = 5
 # The width of the band along a wire that takes the pointer.
 REACH = 8
+# The width of the strap of a zip tie, its length past the outer lanes, and its corner radius.
+STRAP_WIDTH = 5
+STRAP_OVERHANG = 5
+STRAP_CORNER = 1.5
+# The color and the width of the edge of a zip tie, and the color of its strap.
+TIE_EDGE_COLOR = "#384756"
+TIE_EDGE_WIDTH = 1
+TIE_COLOR = "#afc0ce"
 
 
 class Wire(QGraphicsPathItem):
@@ -35,8 +58,8 @@ class Wire(QGraphicsPathItem):
     def __init__(self, source: Port, target: Port | None = None):
         super().__init__()
         self.source, self.target = source, target
-        self.setPen(QPen(source.brush().color(), 2))
-        self.setZValue(-1)
+        self.setPen(QPen(source.brush().color(), WIRE_WIDTH))
+        self.setZValue(WIRE_LAYER)
         self.sections: list[tuple[int, QPainterPath]] = []
         # The time at which the dashes stop, and their offset while they run.
         self.flow_end = 0.0
@@ -65,7 +88,7 @@ class Wire(QGraphicsPathItem):
         painter.setPen(pen)
         painter.drawPath(self.path())
         if self.dash is not None:
-            self.source.item.editor.stroked += time.perf_counter() - start
+            self.source.item.editor.dash_paint_seconds += time.perf_counter() - start
 
     def shape(self) -> QPainterPath:
         band = QPainterPathStroker()
@@ -96,11 +119,11 @@ class Wire(QGraphicsPathItem):
                 start = start + fan
                 fan = None
             bend = point
-            reach = max(abs(point.x() - start.x()) / 2, 40)
+            reach = max(abs(point.x() - start.x()) / 2, CURVE_REACH)
             if next_order is not None:
                 # Finish the approach with a straight run through each lane.
                 span = (point.x() - start.x()) * direction
-                lead = min(24, span / 3) if span > 0 else 24
+                lead = min(LANE_RUN, span * LANE_RUN_SHARE) if span > 0 else LANE_RUN
                 bend = point - QPointF(lead * direction, 0)
                 if span > 0:
                     reach = (span - lead) / 2
@@ -116,9 +139,10 @@ class Wire(QGraphicsPathItem):
 
     def crossing(self, stroke: QLineF) -> tuple[int, QPointF] | None:
         """Finds the point where a stroke crosses a curve and the tie's place on the wire."""
-        bounds = QRectF(stroke.p1(), stroke.p2()).normalized().adjusted(-1, -1, 1, 1)
+        margin = BOUNDS_MARGIN
+        bounds = QRectF(stroke.p1(), stroke.p2()).normalized().adjusted(-margin, -margin, margin, margin)
         for order, curve in self.sections:
-            if not bounds.intersects(curve.controlPointRect().adjusted(-1, -1, 1, 1)):
+            if not bounds.intersects(curve.controlPointRect().adjusted(-margin, -margin, margin, margin)):
                 continue
             for polyline in curve.toSubpathPolygons():
                 for index in range(1, len(polyline)):
@@ -133,9 +157,9 @@ class Wire(QGraphicsPathItem):
 
     def flow(self, now: float) -> bool:
         """Moves the dashes to their place at a time. Returns False once their lap ended."""
-        running = now < self.flow_end
-        self.dash = -now * SPEED % sum(DASHES) if running else None
-        return running
+        is_running = now < self.flow_end
+        self.dash = -now * SPEED % sum(DASHES) if is_running else None
+        return is_running
 
 
 class ZipTie(QGraphicsPathItem):
@@ -148,19 +172,20 @@ class ZipTie(QGraphicsPathItem):
         self.links = links
         self.level = level
         self.setPos(position)
-        self.setZValue(-0.5)
+        self.setZValue(TIE_LAYER)
         flags = QGraphicsItem.GraphicsItemFlag
         self.setFlags(flags.ItemIsSelectable | flags.ItemIsMovable | flags.ItemSendsGeometryChanges)
         self.setCursor(Qt.CursorShape.SizeAllCursor)
         self.setToolTip("Zip tie · Drag to move · Delete to remove")
-        self.setPen(QPen(QColor("#384756"), 1))
-        self.setBrush(QColor("#afc0ce"))
+        self.setPen(QPen(QColor(TIE_EDGE_COLOR), TIE_EDGE_WIDTH))
+        self.setBrush(QColor(TIE_COLOR))
         self.resize()
 
     def resize(self):
-        half = (len(self.links) - 1) * SPACING / 2
+        """Fits the strap to the lanes of its links."""
+        half = (len(self.links) - 1) * SPACING / 2 + STRAP_OVERHANG
         strap = QPainterPath()
-        strap.addRoundedRect(QRectF(-2.5, -half - 5, 5, 2 * half + 10), 1.5, 1.5)
+        strap.addRoundedRect(QRectF(-STRAP_WIDTH / 2, -half, STRAP_WIDTH, 2 * half), STRAP_CORNER, STRAP_CORNER)
         self.setPath(strap)
 
     def paint(

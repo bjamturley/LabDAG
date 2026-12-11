@@ -14,6 +14,9 @@ import labdag as ld
 from ._tickers import SECONDS, Ticker
 from .system import DatetimeType
 
+# The longest wait of a Scheduler between wall-clock checks, in seconds, so clock changes reach the schedule.
+CLOCK_CHECK_SECONDS = 60
+
 
 class Button(ld.Node):
     """Fires once per click or when its input turns true."""
@@ -53,7 +56,7 @@ class Delay(ld.Node):
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
         self.changed = threading.Condition()
-        # The monotonic times of the pending fires, as a heap.
+        # A heap of the monotonic times of the pending fires.
         self.deadlines: list[float] = []
         self.is_stopped = False
         # The thread that fires during a run.
@@ -157,19 +160,19 @@ class Scheduler(ld.Node):
                 self.set_local(entry.port("datetime"), None)
             else:
                 pending.append((seconds, entry, moment))
-        pending.sort(key=lambda item: item[0])
+        pending.sort(key=lambda row: row[0])
 
-        fired = bool(pending) and "due" in ports and pending[0][0] <= 0
-        if fired:
+        should_fire = bool(pending) and "due" in ports and pending[0][0] <= 0
+        if should_fire:
             _, entry, moment = pending.pop(0)
             self.previous = moment
             self.set_local(entry.port("datetime"), None)
         self.armed = {entry.key: moment for _, entry, moment in pending}
         upcoming = pending[0][2] if pending else None
         scheduled = self.next
-        if upcoming is not scheduled or fired or "next" not in self.sent:
+        if upcoming is not scheduled or should_fire or "next" not in self.sent:
             self.next = upcoming
-        if fired:
+        if should_fire:
             self.out = True
 
         if self.alarm is not None and upcoming == scheduled and "due" not in ports:
@@ -181,8 +184,7 @@ class Scheduler(ld.Node):
         def wake() -> None:
             self.post(self.touch, "due", active=lambda: self.alarm is alarm)
 
-        # Recheck the wall clock during long waits so clock changes reach the schedule.
-        self.alarm = alarm = threading.Timer(min(60, max(0, pending[0][0])), wake)
+        self.alarm = alarm = threading.Timer(min(CLOCK_CHECK_SECONDS, max(0, pending[0][0])), wake)
         alarm.daemon = True
         alarm.start()
 

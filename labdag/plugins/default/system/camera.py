@@ -24,7 +24,8 @@ class Camera(ImagePreview, CaptureSource["QCameraDevice"]):
 
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
-        self.active = None
+        # The value of the device input that started the camera.
+        self.active_device = None
         # The capture session of the current run, with its camera and video sink.
         self.session: tuple[QMediaCaptureSession, QCamera, QVideoSink] | None = None
 
@@ -44,7 +45,7 @@ class Camera(ImagePreview, CaptureSource["QCameraDevice"]):
                 self.out = Image(image)
 
     def media_error(self, _error: object, message: str):
-        self.active = None
+        self.active_device = None
         self.report(message)
 
     def start(self):
@@ -64,19 +65,15 @@ class Camera(ImagePreview, CaptureSource["QCameraDevice"]):
         camera.errorOccurred.connect(self.media_error)
         sink.videoFrameChanged.connect(self.capture)
         self.session = session, camera, sink
-        self.active = self.device
-        try:
-            camera.start()
-        except Exception:
-            self.stop()
-            raise
+        self.active_device = self.device
+        camera.start()
 
     def update(self, ports: set[str]):
-        if "device" in ports and self.device != self.active:
+        if "device" in ports and self.device != self.active_device:
             self.graph.call(self.start)
 
     def stop(self):
-        self.active = None
+        self.active_device = None
         if self.session is not None:
             _, camera, sink = self.session
             sink.videoFrameChanged.disconnect(self.capture)

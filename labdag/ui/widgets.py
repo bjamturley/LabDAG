@@ -44,8 +44,8 @@ from PyQt6.QtWidgets import (
 )
 
 import labdag as ld
-from labdag.preview import FIGURE, form
-from labdag.types import color_text
+from labdag.preview import FIGURE, format_value
+from labdag.types import parse_color
 
 if TYPE_CHECKING:
     from labdag.ui import PreviewFactory
@@ -53,13 +53,25 @@ if TYPE_CHECKING:
 
 Value = TypeVar("Value")
 
+# The folder of the SVG icons.
 ICONS = pathlib.Path(__file__).parent.with_name("icons")
-# The size of the list that shows the items of an array.
+# The size of the list that shows the values of an array.
 LIST = QSize(160, 220)
 # The number of steps of a slider.
 SLIDER = 1000
+# The narrowest width of a one-line field and of a slider, in pixels.
+FIELD_WIDTH = 110
+SLIDER_WIDTH = 110
+# The narrowest width of the field beside a slider, in pixels.
+SLIDER_FIELD_WIDTH = 50
+# The narrowest width of a text box of several lines, its height in lines, and the height that it
+# adds around the lines, in pixels.
+TEXT_BOX_WIDTH = 220
+TEXT_BOX_LINES = 5
+TEXT_BOX_FRAME = 12
 # The color of the outline of a node whose latest work failed.
 FAILED = "#e0556a"
+# The style of the tool buttons.
 BUTTON = """
 QToolButton { border: none; border-radius: 4px; padding: 6px; background: #dcdcdc; }
 QToolButton:hover { background: #cacaca; }
@@ -117,14 +129,14 @@ def line_editor(
     The field restores the last value and reports the reason when an edit fails.
     """
     edit = PortLineEdit()
-    edit.setMinimumWidth(110)
+    edit.setMinimumWidth(FIELD_WIDTH)
     latest = None
 
     def show(value: object) -> None:
         nonlocal latest
         latest = value
         if not edit.isModified():
-            edit.setText(form(value))
+            edit.setText(format_value(value))
             edit.setCursorPosition(0)
 
     def commit() -> None:
@@ -140,8 +152,8 @@ def line_editor(
     return edit, show
 
 
-class Items(QAbstractListModel):
-    """The items of an array or a list, one to a row."""
+class ValueList(QAbstractListModel):
+    """The values of an array or a list, one to a row."""
 
     rows: np.ndarray | list | tuple = ()
 
@@ -162,37 +174,37 @@ class Items(QAbstractListModel):
 
 
 class Viewer(QLineEdit):
-    """A field that only shows values. A click on an array or a list opens its items."""
+    """A read-only field for values. A click on an array or a list opens a list of its values."""
 
     def __init__(self):
         super().__init__()
         self.setReadOnly(True)
-        self.setMinimumWidth(110)
-        self.items = Items()
+        self.setMinimumWidth(FIELD_WIDTH)
+        self.values = ValueList()
         self.list = QListView()
-        self.list.setModel(self.items)
-        # A plain widget as the popup closes on a press outside it.
+        self.list.setModel(self.values)
+        # A popup window closes on a press outside it, so a plain widget around the list serves as the popup.
         self.popup = beside(self.list)
         self.popup.setParent(self, Qt.WindowType.Popup)
 
     def display(self, value: object):
-        self.setText(form(value))
+        self.setText(format_value(value))
         self.setCursorPosition(0)
         # A number fills one line, so the first row gives the height of every row.
         self.list.setUniformItemSizes(isinstance(value, np.ndarray) and value.dtype.kind in "biuf")
-        self.items.show(value)
+        self.values.show(value)
 
     def mousePressEvent(self, _event: QMouseEvent | None) -> None:
-        if len(self.items.rows):
+        if len(self.values.rows):
             self.popup.setGeometry(QRect(self.mapToGlobal(self.rect().bottomLeft()), LIST))
             self.popup.show()
 
 
-def items_preview() -> tuple[QListView, Callable[[object], None]]:
-    """Builds a list of the items of an array or a list."""
-    view, items = QListView(), Items()
-    view.setModel(items)
-    return view, items.show
+def list_preview() -> tuple[QListView, Callable[[object], None]]:
+    """Builds a list of the values of an array or a list."""
+    view, values = QListView(), ValueList()
+    view.setModel(values)
+    return view, values.show
 
 
 def path_editor(
@@ -202,12 +214,12 @@ def path_editor(
 ) -> tuple[QWidget, Callable[[object], None]]:
     """A text field for a path, with a button that picks a file or folder."""
     edit, show = line_editor(str, send)
-    folder = mode == QFileDialog.FileMode.Directory
-    browse = icon_button("open", "Browse for a folder" if folder else "Browse for a file")
+    is_folder = mode == QFileDialog.FileMode.Directory
+    browse = icon_button("open", "Browse for a folder" if is_folder else "Browse for a file")
 
     def pick() -> None:
         window = QApplication.activeWindow()
-        if folder:
+        if is_folder:
             path = QFileDialog.getExistingDirectory(window, "Choose Folder", edit.text())
         elif mode == QFileDialog.FileMode.ExistingFile:
             path, _ = QFileDialog.getOpenFileName(window, "Open File", edit.text(), file_filter)
@@ -222,8 +234,8 @@ def path_editor(
 
 
 def bool_editor(send: Callable) -> tuple[QWidget, Callable[[object], None]]:
-    """Two buttons, of which the one for the value is down."""
-    buttons = {value: QPushButton(form(value)) for value in (True, False)}
+    """Two buttons. The button of the current value stays down."""
+    buttons = {value: QPushButton(format_value(value)) for value in (True, False)}
     for value, button in buttons.items():
         button.setCheckable(True)
         button.setProperty("choice", True)
@@ -246,10 +258,10 @@ def choice_editor(port: ld.In, send: Callable) -> tuple[QComboBox, Callable[[obj
         if choices != port.choices:
             choices = port.choices
             box.clear()
-            items = choices.items() if isinstance(choices, dict) else ((key, key) for key in choices)
+            options = choices.items() if isinstance(choices, dict) else ((key, key) for key in choices)
             if port.should_sort_choices:
-                items = sorted(items, key=lambda item: item[1].casefold())
-            for key, label in items:
+                options = sorted(options, key=lambda option: option[1].casefold())
+            for key, label in options:
                 box.addItem(label, key)
         index = box.findData(value)
         if index < 0:
@@ -266,13 +278,13 @@ class TextBox(QPlainTextEdit):
         super().__init__()
         self.send = send
         self.setTabChangesFocus(True)
-        self.setMinimumWidth(220)
-        self.setFixedHeight(5 * self.fontMetrics().lineSpacing() + 12)
+        self.setMinimumWidth(TEXT_BOX_WIDTH)
+        self.setFixedHeight(TEXT_BOX_LINES * self.fontMetrics().lineSpacing() + TEXT_BOX_FRAME)
 
     def display(self, value: object):
         document = self.document()
         if document is not None and not document.isModified():
-            self.setPlainText(form(value))
+            self.setPlainText(format_value(value))
 
     def focusOutEvent(self, event: QFocusEvent | None) -> None:
         document = self.document()
@@ -282,20 +294,15 @@ class TextBox(QPlainTextEdit):
         super().focusOutEvent(event)
 
 
-def text_editor(send: Callable) -> tuple[TextBox, Callable[[object], None]]:
-    box = TextBox(send)
-    return box, box.display
-
-
 def slider_editor(
     port: ld.In[float | None], send: Callable[[float], object]
 ) -> tuple[QWidget, Callable[[object], None]]:
     """A slider across the bounds of a number, beside a field for the exact value."""
     edit, display = line_editor(port.type.parse or float, send)
-    edit.setMinimumWidth(50)
+    edit.setMinimumWidth(SLIDER_FIELD_WIDTH)
     slider = QSlider(Qt.Orientation.Horizontal)
     slider.setRange(0, SLIDER)
-    slider.setMinimumWidth(110)
+    slider.setMinimumWidth(SLIDER_WIDTH)
     span = port.high - port.low
     slider.valueChanged.connect(lambda step: send(port.low + span * step / SLIDER))
 
@@ -310,7 +317,7 @@ def slider_editor(
 
 def color_editor(send: Callable) -> tuple[QWidget, Callable[[object], None]]:
     """A swatch that opens the color dialog, beside the color as text."""
-    edit, display = line_editor(color_text, send)
+    edit, display = line_editor(parse_color, send)
     swatch = QToolButton()
     swatch.setToolTip("Choose color")
     swatch.setAccessibleName("Choose color")
@@ -343,7 +350,8 @@ def editor(port: ld.In | ld.Out, send: Callable) -> tuple[QWidget, Callable[[obj
         if port.has_slider:
             return slider_editor(port, send)
         if port.is_multiline:
-            return text_editor(send)
+            box = TextBox(send)
+            return box, box.display
     if factory := ld.ui.editor_for(port):
         return factory(send)
     if parse := port.type.parse:
@@ -382,11 +390,11 @@ class Inspector(QFrame):
         super().closeEvent(event)
 
     def refresh(self):
-        value = self.scene.latest(self.node, self.port)
-        kind = self.scene.carried(self.node, self.port)
+        value = self.scene.read_latest_value(self.node, self.port)
+        kind = self.scene.resolve_carried_type(self.node, self.port)
         preview = ld.ui.preview_for(kind, value)
         if kind == ld.Array and isinstance(value, np.ndarray) and value.dtype.kind not in "biuf":
-            preview = items_preview
+            preview = list_preview
         if self.preview is not preview:
             if self.body is not None:
                 self.column.removeWidget(self.body)
@@ -397,7 +405,7 @@ class Inspector(QFrame):
             if self.body is not None:
                 self.body.setFixedSize(FIGURE)
                 self.column.addWidget(self.body)
-        text = kind.name if value is None else f"{kind.name}: {form(value)}"
+        text = kind.name if value is None else f"{kind.name}: {format_value(value)}"
         metrics = self.caption.fontMetrics()
         self.caption.setText(metrics.elidedText(text, Qt.TextElideMode.ElideRight, FIGURE.width()))
         if self.display is not None:

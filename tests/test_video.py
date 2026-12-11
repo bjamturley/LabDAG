@@ -17,6 +17,7 @@ from labdag.media.images import Image
 from labdag.media.video import GraphicsType
 from labdag.media.video import ImageBuffer as Snapshot
 from labdag.media.video import Video as Clip
+from labdag.node import Node
 from labdag.plugins.default.media import ImageBuffer, Video
 from labdag.plugins.default.outputs import SaveVideo
 from labdag.plugins.default.system.camera import Camera
@@ -56,7 +57,7 @@ def test_image_buffer_retains_independent_frames_and_resizes():
     for level in (20, 30):
         buffer.image = frame(level)
         graph.flush()
-    assert [f.pixelColor(0, 0).red() for f in buffered(buffer).frames] == [20, 30]
+    assert [image.pixelColor(0, 0).red() for image in buffered(buffer).frames] == [20, 30]
     assert len(snapshot.frames) == 1
     assert snapshot.frames[0].pixelColor(0, 0).red() == 10
     buffer.capacity = 1
@@ -100,7 +101,12 @@ def test_video_plays_buffer_snapshots_loops_and_tracks_live_frames():
         buffer.image = frame(level)
         graph.flush()
     seen = []
-    graph.changed = lambda node, port: seen.append(node.sent[port]) if node is relay and port == "out" else None
+
+    def changed(node: Node, port: str) -> None:
+        if node is relay and port == "out":
+            seen.append(node.sent[port])
+
+    graph.changed = changed
     graph.connect(buffer, "out", video, "value")
     video.loop = True
     graph.flush()
@@ -138,11 +144,21 @@ def test_video_reads_the_pixels_of_the_newest_frame_alone(tmp_path: pathlib.Path
     monkeypatch.setattr(QMediaPlayer, "setSource", lambda _self, _source: None)
     read = []
     to_image = QVideoFrame.toImage
-    monkeypatch.setattr(QVideoFrame, "toImage", lambda self: read.append(self) or to_image(self))
+
+    def read_image(video_frame: QVideoFrame) -> QImage:
+        read.append(video_frame)
+        return to_image(video_frame)
+
+    monkeypatch.setattr(QVideoFrame, "toImage", read_image)
     graph = Graph(failed=pytest.fail)
     video = graph.add(Video)
     sent = []
-    graph.changed = lambda node, port: sent.append(node.sent[port]) if port == "out" else None
+
+    def changed(node: Node, port: str) -> None:
+        if port == "out":
+            sent.append(node.sent[port])
+
+    graph.changed = changed
     graph.play()
     video.value = Clip(tmp_path / "clip.mp4")
     graph.flush()
@@ -195,8 +211,8 @@ def test_save_video_records_new_buffer_frames_and_restarts_on_overwrite(tmp_path
 def check_clip(path: pathlib.Path, levels: list, fps: float):
     with av.open(str(path)) as recording:
         frames = list(recording.decode(video=0))
-    assert [int(f.to_ndarray(format="rgb24")[0, 0, 0]) for f in frames] == pytest.approx(levels, abs=3)
-    assert [f.time for f in frames] == pytest.approx(
+    assert [int(decoded.to_ndarray(format="rgb24")[0, 0, 0]) for decoded in frames] == pytest.approx(levels, abs=3)
+    assert [decoded.time for decoded in frames] == pytest.approx(
         [index / fps for index in range(len(levels))], abs=min(0.002, 0.25 / fps)
     )
 
@@ -218,7 +234,12 @@ def test_video_plays_a_file_at_its_recorded_frame_rate(tmp_path: pathlib.Path):
     wake.requested.connect(graph.flush, Qt.ConnectionType.QueuedConnection)
     video = graph.add(Video)
     frames = []
-    graph.changed = lambda _node, port: frames.append(video.sent[port]) if port == "out" else None
+
+    def changed(_node: Node, port: str) -> None:
+        if port == "out":
+            frames.append(video.sent[port])
+
+    graph.changed = changed
     graph.set_file(video, "value", str(path))
     graph.play()
     try:
@@ -230,8 +251,8 @@ def test_video_plays_a_file_at_its_recorded_frame_rate(tmp_path: pathlib.Path):
             assert time.monotonic() < deadline
             QTest.qWait(10)
         graph.flush()
-        assert [v.image.pixelColor(0, 0).red() for v in frames] == pytest.approx(levels, abs=3)
-        assert [v.position for v in frames] == pytest.approx([0, 0.5, 1], abs=0.002)
+        assert [clip.image.pixelColor(0, 0).red() for clip in frames] == pytest.approx(levels, abs=3)
+        assert [clip.position for clip in frames] == pytest.approx([0, 0.5, 1], abs=0.002)
     finally:
         graph.close()
 

@@ -6,7 +6,7 @@ from labdag.media.video import ImageBufferType, VideoType, frame_preview
 from labdag.mesh import CubeType, MeshType, SphereType, mesh_preview
 from labdag.preview import record_preview
 from labdag.signals import SignalType
-from labdag.tables import TableType, table_view
+from labdag.tables import TableType, table_preview
 from labdag.ui.chart import line_preview, waveform_preview
 from labdag.ui.widgets import bool_editor, color_editor, path_editor
 
@@ -20,7 +20,7 @@ PREVIEWS = {
     ld.Record: record_preview,
     ld.Array: line_preview,
     SignalType: waveform_preview,
-    TableType: table_view,
+    TableType: table_preview,
     ImageType: image_preview,
     VideoType: frame_preview,
     ImageBufferType: frame_preview,

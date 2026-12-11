@@ -1,10 +1,10 @@
 # Plugin guide
 
-Put a node class in a plugin module and give it a unique, stable `KIND`. The editor uses the class name for the menu and the kind for saved graphs. Each example below can serve as a plugin module. See the [entry point configuration](../README.md#register-the-plugin).
+Put a node class in a plugin module and give it a unique, stable `KIND`. The editor uses the class name for the menu and the kind for saved graphs. Each example below can serve as a plugin module. See the [entry point configuration](../README.md#plugin-packages).
 
 ## Processing node
 
-Use `is_required=True` for inputs that a calculation needs. An explicit `None` default makes the graph wait for the first value. The graph calls `update` once all required inputs hold values. Read them directly as attributes inside the calculation.
+Use `is_required=True` for inputs that a calculation needs. An explicit `None` default makes the graph wait for the first value. The graph calls `update` once all required inputs hold values. Read them as attributes inside the calculation.
 
 ```python
 import labdag as ld
@@ -179,4 +179,4 @@ class Counter(ld.Node):
         figure.setText(f"Count {self.count}")
 ```
 
-The public `labdag.widgets` module exports `ImageView`, `Chart`, `TableView`, `RecordView`, `GeometryEditor`, `MeshPreview`, `line_editor`, `slider_editor`, `path_editor`, `beside`, and `icon_button`. Import widgets inside `figure()` or the factory when a plugin also supports headless use.
+The public `labdag.widgets` module exports `ImageView`, `Chart`, `TableView`, `RecordView`, `GeometryEditor`, `MeshPreview`, `plot_waveform`, `line_editor`, `slider_editor`, `path_editor`, `beside`, and `icon_button`. Import widgets inside `figure()` or the factory when a plugin also supports headless use.

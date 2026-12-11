@@ -48,14 +48,14 @@ class Column(ld.Node):
         self.out = table[self.column]
 
 
-def missing(value: object) -> bool:
+def is_missing(value: object) -> bool:
     """Recognize empty cells, NaN, and NaT."""
     return value is None or (
         isinstance(value, (float, complex, np.inexact, np.datetime64, np.timedelta64)) and np.isnan(value)
     )
 
 
-def numeric(cells: np.ndarray) -> bool:
+def is_numeric(cells: np.ndarray) -> bool:
     """Recognize cells of numbers or Booleans, which numpy sorts and tests as a whole."""
     return cells.dtype.kind in "biuf"
 
@@ -70,7 +70,7 @@ class Sort(TableSelection):
     descending = ld.In(ld.Bool, is_required=True)
 
     def positions(self, cells: np.ndarray) -> np.ndarray:
-        if numeric(cells):
+        if is_numeric(cells):
             absent = np.isnan(cells)
             present = np.flatnonzero(~absent)
             keys = cells[present]
@@ -82,7 +82,10 @@ class Sort(TableSelection):
             return np.concatenate((present[order], np.flatnonzero(absent)))
         present, absent = [], []
         for i, cell in enumerate(cells):
-            (absent if missing(cell) else present).append(i)
+            if is_missing(cell):
+                absent.append(i)
+            else:
+                present.append(i)
         try:
             present.sort(key=cells.__getitem__, reverse=self.descending)
         except (TypeError, ValueError) as error:
@@ -102,7 +105,7 @@ class Filter(TableSelection):
 
     def positions(self, cells: np.ndarray) -> np.ndarray:
         compare = TESTS[self.test]
-        if numeric(cells) and isinstance(self.value, int | float):
+        if is_numeric(cells) and isinstance(self.value, int | float):
             return np.where(np.isnan(cells) | ~compare(cells, self.value), CLEARED, np.arange(len(cells)))
-        kept = (i if not missing(cell) and compare(cell, self.value) else CLEARED for i, cell in enumerate(cells))
+        kept = (i if not is_missing(cell) and compare(cell, self.value) else CLEARED for i, cell in enumerate(cells))
         return np.fromiter(kept, dtype=np.intp, count=len(cells))

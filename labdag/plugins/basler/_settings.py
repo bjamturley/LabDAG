@@ -18,14 +18,42 @@ if TYPE_CHECKING:
 
     from pypylon import pylon
 
+# The saved value of a camera number that keeps the camera's own setting.
+USE_CAMERA = -1.0
+# The status of the serial editor while a scan runs.
+SEARCHING = "Searching…"
 # The decimal places of the frame rate limits that the editor offers. The lower limit rounds up
 # and the upper limit rounds down, so both stay inside the range that the camera accepts.
 FRAME_RATE_LOW_DECIMALS = 6
 FRAME_RATE_HIGH_DECIMALS = 4
+# The significant digits of the lower and the upper frame rate limit in the editor's label.
+FRAME_RATE_LOW_DIGITS = 5
+FRAME_RATE_HIGH_DIGITS = 6
+# The decimal places of a frame rate that the slider sends.
+FRAME_RATE_SLIDER_DECIMALS = 2
+# The decimal places of the camera's current frame rate in the editor.
+FRAME_RATE_CURRENT_DECIMALS = 4
+# The significant digits of any other value that a slider without a step sends.
+SLIDER_DIGITS = 6
+# The positions of a slider whose range has no step or uses a log scale.
+SLIDER_POSITIONS = 10000
+# The ratio of the upper to the lower exposure limit from which the slider uses a log scale.
+LOG_SCALE_RATIO = 100
+# The fraction of a step by which a value can miss the camera's increment and still pass, to absorb
+# floating-point rounding.
+STEP_TOLERANCE = 1e-8
+# The narrowest and the widest text field of a camera number, in pixels.
+FIELD_MIN_WIDTH = 80
+FIELD_MAX_WIDTH = 105
+# The narrowest slider of a camera number, in pixels.
+SLIDER_MIN_WIDTH = 120
 
 
 class CameraChoice(ld.In[str | None]):
-    """Keep settings loadable before the selected camera has been queried."""
+    """Accepts any saved value before the selected camera reports its choices.
+
+    The serial accepts any value.
+    """
 
     def restore(self, value: object) -> str:
         return str(value)
@@ -36,7 +64,7 @@ class CameraChoice(ld.In[str | None]):
 
 
 class DeviceInput(CameraChoice):
-    """Refresh the device list on first display, selection changes, and manual refresh."""
+    """Scans for cameras when its editor first shows, when the selection changes, and on Refresh."""
 
     refresh: Callable
     status = ""
@@ -47,7 +75,7 @@ class DeviceInput(CameraChoice):
             button = QPushButton("Refresh")
             button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
             box.setAccessibleName("Camera serial number")
-            button.clicked.connect(lambda: self.refresh(force=True))
+            button.clicked.connect(lambda: self.refresh(should_force=True))
             field = beside(box, button)
         else:
             field, display = line_editor(str, send)
@@ -56,8 +84,8 @@ class DeviceInput(CameraChoice):
             self.refresh()
             display(value)
             if self.name == "serial":
-                button.setEnabled(self.status != "Searching…")
-                button.setText("Searching…" if self.status == "Searching…" else "Refresh")
+                button.setEnabled(self.status != SEARCHING)
+                button.setText(SEARCHING if self.status == SEARCHING else "Refresh")
                 field.setToolTip(self.status or "Refresh connected cameras and supported settings")
 
         return field, show
@@ -71,10 +99,10 @@ class Limits:
     current: float | None = None
 
     def label(self) -> str:
-        def number(value: float) -> str:
+        def format_number(value: float) -> str:
             return f"{int(value):,}" if float(value).is_integer() else f"{value:,}"
 
-        bounds = f"{number(self.low)} to {number(self.high)}"
+        bounds = f"{format_number(self.low)} to {format_number(self.high)}"
         if self.step:
             bounds += f" · step {self.step:g}"
         return bounds
@@ -84,14 +112,14 @@ class CameraNumber(ld.In[float | None]):
     limits: Limits | None = None
 
     def check(self, value: object) -> None:
-        if value == -1 or self.limits is None or not isinstance(value, Real):
+        if value == USE_CAMERA or self.limits is None or not isinstance(value, Real):
             return
         number, limits = float(value), self.limits
         if not limits.low <= number <= limits.high:
             raise ValueError(f"{self.name} expects {limits.label()}.")
         if limits.step:
             steps = (number - limits.low) / limits.step
-            if not isclose(steps, round(steps), abs_tol=1e-8):
+            if not isclose(steps, round(steps), abs_tol=STEP_TOLERANCE):
                 raise ValueError(f"{self.name} expects {limits.label()}.")
 
     def make_editor(self, send: Callable) -> tuple[QWidget, Callable]:
@@ -101,16 +129,16 @@ class CameraNumber(ld.In[float | None]):
             return value
 
         edit, display = line_editor(parse, send)
-        edit.setMinimumWidth(80)
-        edit.setMaximumWidth(105)
+        edit.setMinimumWidth(FIELD_MIN_WIDTH)
+        edit.setMaximumWidth(FIELD_MAX_WIDTH)
         slider = QSlider(Qt.Orientation.Horizontal)
-        slider.setMinimumWidth(120)
+        slider.setMinimumWidth(SLIDER_MIN_WIDTH)
         slider.setAccessibleName(self.name.replace("_", " "))
         label = QLabel()
         reset = QPushButton("Use camera")
         reset.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         reset.setToolTip("Clear this graph's override and use the camera setting")
-        reset.clicked.connect(lambda: send(-1.0))
+        reset.clicked.connect(lambda: send(USE_CAMERA))
         field = QWidget()
         layout = QVBoxLayout(field)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -118,13 +146,13 @@ class CameraNumber(ld.In[float | None]):
         layout.addWidget(beside(slider, edit))
         layout.addWidget(beside(label, reset))
         limits = None
-        logarithmic = False
+        is_logarithmic = False
 
         def move(position: int) -> None:
             if not limits or not slider.maximum():
                 return
             fraction = position / slider.maximum()
-            if logarithmic:
+            if is_logarithmic:
                 value = limits.low * (limits.high / limits.low) ** fraction
                 if limits.step:
                     value = limits.low + round((value - limits.low) / limits.step) * limits.step
@@ -137,23 +165,26 @@ class CameraNumber(ld.In[float | None]):
             elif position == slider.maximum():
                 value = limits.high
             elif not limits.step:
-                value = round(value, 2) if self.name == "frame_rate" else float(f"{value:.6g}")
+                if self.name == "frame_rate":
+                    value = round(value, FRAME_RATE_SLIDER_DECIMALS)
+                else:
+                    value = float(f"{value:.{SLIDER_DIGITS}g}")
                 value = max(limits.low, min(limits.high, value))
             send(value)
 
         slider.valueChanged.connect(move)
 
         def show(value: object) -> None:
-            nonlocal limits, logarithmic
+            nonlocal limits, is_logarithmic
             limits = self.limits
-            # Keep the saved sentinel separate from the value shown in both editors.
-            using_camera = value == -1
-            reset.setEnabled(not using_camera)
-            if using_camera:
+            # Both editors show the camera's current value in place of the saved USE_CAMERA.
+            is_using_camera = value == USE_CAMERA
+            reset.setEnabled(not is_using_camera)
+            if is_using_camera:
                 value = limits.current if limits else None
                 if limits is not None and value is not None and self.name == "frame_rate":
-                    value = min(limits.high, max(limits.low, round(value, 4)))
-            edit.setPlaceholderText("Camera" if using_camera else "")
+                    value = min(limits.high, max(limits.low, round(value, FRAME_RATE_CURRENT_DECIMALS)))
+            edit.setPlaceholderText("Camera" if is_using_camera else "")
             if isinstance(value, float):
                 value = int(value) if value.is_integer() else value
             display(str(value) if value is not None else None)
@@ -163,19 +194,21 @@ class CameraNumber(ld.In[float | None]):
                 return
             span = limits.high - limits.low
             # Wide exposure ranges need finer control near the short end.
-            logarithmic = self.name == "exposure_us" and 0 < limits.low <= limits.high / 100
+            is_logarithmic = self.name == "exposure_us" and 0 < limits.low <= limits.high / LOG_SCALE_RATIO
             if self.name == "frame_rate":
-                label.setText(f"{limits.low:.5g} to {limits.high:.6g} fps")
+                label.setText(f"{limits.low:.{FRAME_RATE_LOW_DIGITS}g} to {limits.high:.{FRAME_RATE_HIGH_DIGITS}g} fps")
             else:
-                label.setText(limits.label() + (" · log scale" if logarithmic else ""))
+                label.setText(limits.label() + (" · log scale" if is_logarithmic else ""))
             with QSignalBlocker(slider):
-                slider.setRange(0, round(span / limits.step) if limits.step and not logarithmic else 10000)
+                slider.setRange(
+                    0, round(span / limits.step) if limits.step and not is_logarithmic else SLIDER_POSITIONS
+                )
                 number = value if isinstance(value, int | float) else limits.low
                 if span > 0 and not slider.isSliderDown():
                     number = min(limits.high, max(limits.low, number))
                     fraction = (
                         log(number / limits.low) / log(limits.high / limits.low)
-                        if logarithmic
+                        if is_logarithmic
                         else ((number - limits.low) / span)
                     )
                     slider.setValue(round(fraction * slider.maximum()))
@@ -192,43 +225,46 @@ class FrameRate:
 
         nodes = camera.GetNodeMap()
 
-        def readable(*names: str) -> pylon.FloatParameter | None:
+        def find_readable(*names: str) -> pylon.FloatParameter | None:
             for name in names:
                 node = nodes.GetNode(name)
                 if genicam.IsReadable(node):
                     return node
             return None
 
-        self.control = readable("AcquisitionFrameRate", "AcquisitionFrameRateAbs")
+        self.control = find_readable("AcquisitionFrameRate", "AcquisitionFrameRateAbs")
         enable = nodes.GetNode("AcquisitionFrameRateEnable")
         self.enable: pylon.BooleanParameter | None = enable if genicam.IsReadable(enable) else None
-        self.result = readable("BslResultingAcquisitionFrameRate", "ResultingFrameRate", "ResultingFrameRateAbs")
-        self.original = self.control.Value if self.control is not None else None
-        self.enabled = self.enable.Value if self.enable is not None else None
-        self.changed = False
+        self.resulting_rate = find_readable(
+            "BslResultingAcquisitionFrameRate", "ResultingFrameRate", "ResultingFrameRateAbs"
+        )
+        self.original_rate = self.control.Value if self.control is not None else None
+        self.is_originally_enabled = self.enable.Value if self.enable is not None else None
+        self.is_overridden = False
 
-    def limits(self, *, measure: bool = False) -> Limits | None:
+    def limits(self, *, should_measure: bool = False) -> Limits | None:
         control = self.control
         if control is None:
             return None
         low, high = control.Min, control.Max
         step = control.GetInc() if control.HasInc() else None
-        current = self.result.Value if self.result is not None and self.result.Value > 0 else control.Value
+        resulting_rate = self.resulting_rate
+        current = resulting_rate.Value if resulting_rate is not None and resulting_rate.Value > 0 else control.Value
         # On older ace models Max is a register limit, far above the sensor rate.
-        if self.result is not None and self.enable is not None:
-            capped = self.enable.Value
-            # Keep editor discovery read-only. During capture setup, measure without
-            # a pre-existing rate limit and immediately put that limit back.
-            uncapped = capped and measure and self.enable.TrySetValue(False)
+        if resulting_rate is not None and self.enable is not None:
+            is_capped = self.enable.Value
+            # Editor discovery only reads the camera. Capture setup lifts a rate limit that the
+            # camera holds, measures, and puts the limit back.
+            has_lifted_cap = is_capped and should_measure and self.enable.TrySetValue(False)
             try:
-                if not capped or uncapped:
-                    actual = self.result.Value
+                if not is_capped or has_lifted_cap:
+                    actual = resulting_rate.Value
                     if low <= actual < high:
                         high = low + floor((actual - low) / step) * step if step else actual
-                    if not capped:
+                    if not is_capped:
                         current = high
             finally:
-                if uncapped:
+                if has_lifted_cap:
                     self.enable.Value = True
         # Rounding inward keeps low below high in a range wider than both rounding steps.
         if not step and high - low > 10**-FRAME_RATE_LOW_DECIMALS + 10**-FRAME_RATE_HIGH_DECIMALS:
@@ -237,22 +273,22 @@ class FrameRate:
         return Limits(low, high, step, current)
 
     def set_rate(self, rate: float) -> None:
-        if rate == -1:
+        if rate == USE_CAMERA:
             self.restore()
             return
         if self.control is None:
-            raise ValueError("This camera does not support frame rate control. Select Use camera to continue.")
-        self.changed = True
+            raise ValueError("This camera lacks frame rate control. Select Use camera to continue.")
+        self.is_overridden = True
         if self.enable is not None and not self.enable.Value:
             self.enable.Value = True
         self.control.Value = rate
 
     def restore(self) -> None:
-        if self.changed and self.control is not None:
-            self.control.Value = self.original
+        if self.is_overridden and self.control is not None:
+            self.control.Value = self.original_rate
             if self.enable is not None:
-                self.enable.Value = self.enabled
-            self.changed = False
+                self.enable.Value = self.is_originally_enabled
+            self.is_overridden = False
 
 
 @dataclass(frozen=True)
@@ -270,14 +306,15 @@ class Features:
 
         nodes = camera.GetNodeMap()
 
-        def options(name: str) -> tuple[str, ...]:
+        def read_options(name: str) -> tuple[str, ...]:
             node = nodes.GetNode(name)
             return tuple(node.Symbolics) if genicam.IsAvailable(node) else ()
 
-        def limits(*names: str) -> Limits | None:
+        def read_limits(*names: str) -> Limits | None:
             for name in names:
                 node = nodes.GetNode(name)
                 if genicam.IsReadable(node):
+                    # Integer nodes always have an increment and lack HasInc.
                     step = node.GetInc() if not hasattr(node, "HasInc") or node.HasInc() else None
                     if name == "ExposureTimeAbs" and not step:
                         # Older ace cameras expose the increment only on the raw control.
@@ -287,12 +324,12 @@ class Features:
                     return Limits(node.Min, node.Max, step, node.Value)
             return None
 
-        sources = options("TriggerSource") if "FrameStart" in options("TriggerSelector") else ()
+        sources = read_options("TriggerSource") if "FrameStart" in read_options("TriggerSelector") else ()
         return cls(
-            options("PixelFormat"),
+            read_options("PixelFormat"),
             sources,
-            options("ChunkSelector"),
-            limits("ExposureTime", "ExposureTimeAbs"),
-            limits("Gain", "GainRaw"),
+            read_options("ChunkSelector"),
+            read_limits("ExposureTime", "ExposureTimeAbs"),
+            read_limits("Gain", "GainRaw"),
             FrameRate(camera).limits(),
         )

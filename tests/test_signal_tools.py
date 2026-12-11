@@ -28,9 +28,9 @@ def sent_signal(node: Node, port: str = "out") -> Signal:
 
 def sent_array(node: Node, port: str) -> np.ndarray:
     """Returns the array that the node last sent on the port."""
-    data = node.sent[port]
-    assert isinstance(data, np.ndarray)
-    return data
+    array = node.sent[port]
+    assert isinstance(array, np.ndarray)
+    return array
 
 
 def process(kind: type[Node], samples: list | np.ndarray, **settings: object) -> np.ndarray:
@@ -48,7 +48,7 @@ def process(kind: type[Node], samples: list | np.ndarray, **settings: object) ->
     return sent_signal(node).samples
 
 
-def test_gain():
+def test_gain_scales_samples_by_decibels():
     np.testing.assert_allclose(process(signals.Gain, [-2, 1], decibels=-6.0206), [-1, 0.5])
 
 
@@ -155,8 +155,8 @@ def test_frequency_filter_applies_controls_on_the_next_block_and_resets_on_resta
 def test_frequency_filter_reprocesses_a_selected_file_from_rest(tmp_path: pathlib.Path):
 
     path = tmp_path / "tone.wav"
-    data = np.ones(10, np.float32)
-    sf.write(path, data, 8000, subtype="FLOAT")
+    samples = np.ones(10, np.float32)
+    sf.write(path, samples, 8000, subtype="FLOAT")
     graph = Graph()
     node = graph.add(signals.FrequencyFilter)
     graph.set_file(node, "signal", str(path))
@@ -190,8 +190,8 @@ def test_frequency_filter_rejects_invalid_cutoffs(mode: str, cutoff: int, high: 
 
 
 def test_resample_keeps_channels_independent():
-    n = np.arange(16)
-    stereo = np.column_stack([np.ones(16), (-1) ** n])
+    indexes = np.arange(16)
+    stereo = np.column_stack([np.ones(16), (-1) ** indexes])
     downsampled = process(signals.Resample, stereo, input_rate=16, output_rate=8)
     np.testing.assert_allclose(downsampled, np.column_stack([np.ones(8), np.zeros(8)]))
 
@@ -234,8 +234,8 @@ def test_peaks_reports_absolute_heights_and_indexes_within_each_block():
     graph.flush()
     np.testing.assert_array_equal(node.sent["indexes"], [2])
     np.testing.assert_array_equal(node.sent["heights"], [7])
-    data = np.array([0, 4, 0, -7, 0, 0, 1, 0, 3, 0])
-    node.signal = Signal(np.column_stack([np.zeros_like(data), data]), 8000)
+    samples = np.array([0, 4, 0, -7, 0, 0, 1, 0, 3, 0])
+    node.signal = Signal(np.column_stack([np.zeros_like(samples), samples]), 8000)
     node.channel = 1
     node.distance = 3
     node.prominence = 2
@@ -280,8 +280,8 @@ def test_signal_rejects_other_shapes_and_invalid_rates():
 def test_signal_pipeline_keeps_channels_and_rates_until_convert(tmp_path: pathlib.Path):
 
     path = tmp_path / "source.wav"
-    data = np.array([[0.5, -0.5], [1, -1], [0.25, -0.25], [0, 0]], dtype=np.float32)
-    sf.write(path, data, 8000, subtype="FLOAT")
+    samples = np.array([[0.5, -0.5], [1, -1], [0.25, -0.25], [0, 0]], dtype=np.float32)
+    sf.write(path, samples, 8000, subtype="FLOAT")
     graph = Graph()
     source, gain, resample, convert = (
         graph.add(SignalNode),
@@ -304,7 +304,7 @@ def test_signal_pipeline_keeps_channels_and_rates_until_convert(tmp_path: pathli
     clip = sent_signal(resample)
     assert clip.sample_rate == 16000
     assert convert.sent["out"] is clip.samples
-    np.testing.assert_allclose(sent_array(convert, "out")[::2], data, atol=1e-6)
+    np.testing.assert_allclose(sent_array(convert, "out")[::2], samples, atol=1e-6)
 
 
 def test_mix_accepts_arrays_with_signals_and_detects_conflicting_rates():

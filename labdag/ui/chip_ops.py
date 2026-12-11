@@ -14,7 +14,7 @@ from PyQt6.QtCore import (
 import labdag as ld
 from labdag.types import read_record
 from labdag.ui.chips import Chip, Element, chip_file, store
-from labdag.ui.items import NodeItem, Note, Port, title
+from labdag.ui.items import NodeItem, Note, Port, format_title
 
 if TYPE_CHECKING:
     from labdag.ui.scene import Scene
@@ -27,11 +27,11 @@ class ChipOperations:
         return self.chip_styles.get(name, {}).get("title", name)
 
     def title(self: Scene, element: Element) -> str:
-        """Gives the title of a node or a chip: the one the user chose, or the name it has."""
+        """Returns the title of a node or a chip: the one that the user chose, or else its name."""
         if isinstance(element, Chip):
             named = element.name or "Chip"
         else:
-            named = getattr(element, "TITLE", None) or title(type(element))
+            named = getattr(element, "TITLE", None) or format_title(type(element))
         return self.appearance(element).get("title", named)
 
     def rename(self: Scene, element: Element, text: str):
@@ -66,7 +66,7 @@ class ChipOperations:
     def members(self: Scene, chip: Chip) -> list[ld.Node]:
         """Lists the nodes inside a chip, at any depth, in the order of their places.
 
-        Read nodes from left to right and break ties from top to bottom.
+        The order runs from left to right and breaks ties from top to bottom.
         The nodes inside a nested chip come at the place of that chip.
         """
 
@@ -74,12 +74,17 @@ class ChipOperations:
             position = self.position(element)
             return position.x(), position.y()
 
-        held = [element for element, holder in self.chips.items() if holder is chip]
-        return [
-            node
-            for element in sorted(held, key=place)
-            for node in (self.members(element) if isinstance(element, Chip) else [element])
-        ]
+        nodes: list[ld.Node] = []
+        # The elements left to visit, the next one last.
+        pending: list[Element] = [chip]
+        while pending:
+            element = pending.pop()
+            if isinstance(element, Chip):
+                held = [inner for inner, holder in self.chips.items() if holder is element]
+                pending.extend(sorted(held, key=place)[::-1])
+            else:
+                nodes.append(element)
+        return nodes
 
     def exposed(self: Scene, chip: Chip) -> list[tuple[ld.Node, str]]:
         """Lists the ports that a chip shows, in the order of the nodes inside it.
@@ -125,8 +130,8 @@ class ChipOperations:
     def selected_notes(self: Scene) -> list[Note]:
         return [item for item in self.selectedItems() if isinstance(item, Note)]
 
-    def joined(self: Scene) -> bool:
-        """Return whether the selection contains at least two items in one connected group."""
+    def is_selection_joined(self: Scene) -> bool:
+        """Returns whether the selection holds two items or more that links join into one group."""
         picked = set(self.selected_nodes())
         if len(picked) <= 1:
             return False
@@ -144,7 +149,7 @@ class ChipOperations:
                 frontier.append(element)
         return len(reached) == len(picked)
 
-    def chosen(self: Scene) -> Chip | None:
+    def chip_to_save(self: Scene) -> Chip | None:
         """Finds the chip to save: the one selected item, or else the level of the canvas."""
         picked = self.selected_nodes()
         if len(picked) == 1 and isinstance(chip := picked[0], Chip):
@@ -163,13 +168,18 @@ class ChipOperations:
             self.node_items[chip].setPos(frame.center() - QPointF(size.width(), size.height()) / 2)
 
     def create_chip(self: Scene, elements: Collection[Element], name: str | None, notes: Iterable[Note] = ()) -> Chip:
-        """Group the canvas nodes, chips, and notes into a named chip and select it."""
+        """Moves nodes, chips, and notes of the canvas into a new chip, and selects the chip.
+
+        A name links the chip to its library configuration.
+        """
         chip = Chip(name)
         with self.edit():
             self.hold(chip)
             contents = set(self.within(elements))
             for tie in self.ties:
-                if tie.level is self.level and all(s in contents and t in contents for s, _, t, _ in tie.links):
+                if tie.level is self.level and all(
+                    source in contents and target in contents for source, _, target, _ in tie.links
+                ):
                     tie.level = chip
             for note in notes:
                 note.level = chip
@@ -203,7 +213,7 @@ class ChipOperations:
         self.entered.emit()
 
     def save_chip(self: Scene, chip: Chip, name: str, display_name: str | None = None):
-        """Save this chip's contents to the library under the given name."""
+        """Saves the contents of a chip to the library under a name."""
         self.graph.flush(should_limit_to_pending=True)
         held: list[Element | Note] = [element for element, holder in self.chips.items() if holder is chip]
         held += [note for note in self.notes if note.level is chip]
@@ -214,18 +224,18 @@ class ChipOperations:
             style["color"] = color
         try:
             path = chip_file(name)
-            data = self.dump(held, chip, folder=path.parent)
+            saved = self.dump(held, chip, folder=path.parent)
             if style:
-                data["appearance"] = style
-            store(path, data)
+                saved["appearance"] = style
+            store(path, saved)
         except (OSError, ValueError) as error:
             log.exception("Chip %s failed to save", name)
             self.failed.emit(f"{name} did not save: {error}")
             return
-        new = name not in self.chip_styles
+        is_new = name not in self.chip_styles
         self.chip_styles[name] = style
         if name != chip.name:
-            if new:
+            if is_new:
                 self.styles[chip].pop("color", None)
             chip.name = name
             self.styles[chip].pop("title", None)
@@ -233,13 +243,13 @@ class ChipOperations:
             self.rebuild(chip)
 
     def style_chip(self: Scene, name: str, **changes: object):
-        """Updates a saved chip's appearance and refreshes its copies on the canvas."""
+        """Updates the appearance of a saved chip and refreshes its copies on the canvas."""
         try:
             path = chip_file(name)
-            data = read_record(path)
-            style = data.get("appearance", {}) | changes
-            data["appearance"] = style
-            store(path, data)
+            saved = read_record(path)
+            style = saved.get("appearance", {}) | changes
+            saved["appearance"] = style
+            store(path, saved)
         except (OSError, ValueError) as error:
             log.exception("Chip %s failed to update", name)
             self.failed.emit(f"{name} did not update: {error}")
@@ -251,7 +261,7 @@ class ChipOperations:
         self.rewire()
 
     def delete_chip(self: Scene, name: str):
-        """Delete a library chip and preserve the titles of its copies on the canvas."""
+        """Deletes a library chip and keeps the titles of its copies on the canvas."""
         try:
             chip_file(name).unlink()
         except (OSError, ValueError) as error:
@@ -267,11 +277,11 @@ class ChipOperations:
         self.chip_styles.pop(name, None)
 
     def insert_chip(self: Scene, name: str, position: QPointF):
-        """Insert a copy of a library chip at the given position and select it."""
+        """Inserts a copy of a library chip at a position and selects it."""
         try:
             path = chip_file(name)
-            data = read_record(path)
-            self.insert(data, position, chip_name=name, folder=path.parent)
+            saved = read_record(path)
+            self.insert(saved, position, chip_name=name, folder=path.parent)
         except Exception as error:
             log.exception("Chip %s failed to load", name)
             self.failed.emit(f"{name} did not load: {error}")

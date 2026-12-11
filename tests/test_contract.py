@@ -19,7 +19,7 @@ from PyQt6 import QtMultimedia
 
 import labdag as ld
 from labdag.graph import Failure, Graph
-from labdag.loader import load, optional
+from labdag.loader import list_optional_plugins, load
 from labdag.plugins.default.functions import Convert
 
 IMPORT_ERRORS = {}
@@ -53,7 +53,7 @@ def no_devices(monkeypatch: pytest.MonkeyPatch):
     sdk = Mock()
     sdk.pylon.TlFactory.GetInstance.return_value.EnumerateDevices.return_value = []
     monkeypatch.setitem(sys.modules, "pypylon", sdk)
-    monkeypatch.setattr("labdag.plugins.basler.windows_basler_addresses", list)
+    monkeypatch.setattr("labdag.plugins.basler.read_cached_addresses", list)
     devices = Mock()
     devices.videoInputs.return_value = []
     devices.defaultVideoInput.return_value.isNull.return_value = True
@@ -74,12 +74,12 @@ def test_node_describes_itself_loads_again_and_stops_its_threads(cls: type[ld.No
     node = graph.add(cls)
     assert node.hidden_ports() <= {*node.inputs, *node.outputs, *node.stacks}
 
-    data = json.loads(json.dumps(graph.dump()))
-    assert data["nodes"][0]["kind"] == cls.KIND
+    saved = json.loads(json.dumps(graph.dump()))
+    assert saved["nodes"][0]["kind"] == cls.KIND
     copy = Graph()
-    (restored,) = copy.load(data, NODES)
+    (restored,) = copy.load(saved, NODES)
     assert type(restored) is cls
-    assert copy.dump() == data
+    assert copy.dump() == saved
 
     attributes = set(vars(node))
     before = set(threading.enumerate())
@@ -107,7 +107,7 @@ def test_node_describes_itself_loads_again_and_stops_its_threads(cls: type[ld.No
 
 
 def test_installed_plugins_load_for_contract_checks():
-    unavailable = {plugin.name for plugin in optional() if plugin.missing}
+    unavailable = {plugin.name for plugin in list_optional_plugins() if plugin.missing}
     assert not {module: error for module, error in IMPORT_ERRORS.items() if module.partition(".")[0] not in unavailable}
 
 
@@ -180,8 +180,8 @@ def test_stack_rejects_names_reserved_by_entries(name: str):
         ld.Stack(minimum=0, **{name: ld.In(ld.Number)})
 
 
-def test_required_inputs_and_explicit_triggers():
-    class Processor(ld.Node):
+def test_node_waits_for_required_inputs_and_fires_triggers():
+    class Adder(ld.Node):
         value = ld.In(ld.Number, None, is_required=True)
         rows = ld.Stack(value=ld.In(ld.Number, None, is_required=True))
         trigger = ld.In(ld.Trigger)
@@ -206,12 +206,12 @@ def test_required_inputs_and_explicit_triggers():
 
     levels = []
     graph = ld.Graph()
-    node, sink = graph.add(Processor), graph.add(PulseSink)
+    node, sink = graph.add(Adder), graph.add(PulseSink)
     graph.connect(node, "pulse", sink, "level")
     graph.changed = lambda owner, _port: levels.append(sink.level) if owner is sink else None
     graph.play()
     graph.flush()
-    assert isinstance(Processor.out, ld.Out)
+    assert isinstance(Adder.out, ld.Out)
     assert node.out is None
     assert not node.calls
     assert node.value is None
@@ -312,7 +312,7 @@ import sys
 sys.modules["PyQt6"] = None
 
 import labdag as ld
-from labdag.geometry import Ellipse, Point, Shape, intersects, offset
+from labdag.geometry import Ellipse, Point, Shape, is_intersecting, offset
 from labdag.mesh import Mesh
 from labdag.plugins.default.events import Button
 from labdag.plugins.default.generators import Stopwatch
@@ -342,7 +342,7 @@ graph.flush()
 assert stopwatch.elapsed >= 0
 assert Shape((Point(0, 0), Point(2, 0))).center() == Point(1, 0)
 circle = Ellipse((Point(0, 0), Point(2, 2)))
-assert intersects(circle, offset(circle, 1))
+assert is_intersecting(circle, offset(circle, 1))
 graph.pause()
 """
     readme = (pathlib.Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")

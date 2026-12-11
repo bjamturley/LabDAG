@@ -10,12 +10,17 @@ from labdag.signals import SAMPLE_RATE, Signal, SignalType
 
 from ._tickers import SECONDS, Ticker
 
-# Each shape gives the height of a wave from -1 to 1 at a count of cycles.
+# The fraction of each square-wave cycle at the high level.
 SQUARE_DUTY_CYCLE = 0.5
+# The quarter-cycle shift that starts the triangle wave at zero and rising, in step with the sine wave.
+TRIANGLE_PHASE = 0.25
+# Degrees of phase in one wave cycle.
+DEGREES_PER_CYCLE = 360
 
+# Each shape gives the height of a wave from -1 to 1 at a count of cycles.
 SHAPES = {
     "Sine": lambda cycles: np.sin(2 * np.pi * cycles),
-    "Triangle": lambda cycles: 4 * np.abs((cycles - 0.25) % 1 - 0.5) - 1,
+    "Triangle": lambda cycles: 2 * np.abs(2 * ((cycles - TRIANGLE_PHASE) % 1) - 1) - 1,
     "Square": lambda cycles: np.where(cycles % 1 < SQUARE_DUTY_CYCLE, 1.0, -1.0),
     "Sawtooth": lambda cycles: 2 * (cycles % 1) - 1,
 }
@@ -39,7 +44,7 @@ class Timer(Ticker):
 
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
-        # The count, once the graph plays.
+        # The count that the timer sends. Play sets it from time.
         self.current: float | None = None
 
     def start(self):
@@ -110,7 +115,7 @@ class Waveform(ld.Node):
 
     def update(self, _ports: set[str]):
         seconds = np.arange(int(self.duration * self.sample_rate)) / self.sample_rate
-        cycles = self.frequency * seconds + self.phase / 360
+        cycles = self.frequency * seconds + self.phase / DEGREES_PER_CYCLE
         self.out = Signal(SHAPES[self.shape](cycles), self.sample_rate)
 
 

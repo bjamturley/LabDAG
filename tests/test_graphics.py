@@ -7,7 +7,6 @@ import pytest
 from PyQt6.QtGui import QColor
 
 import labdag as ld
-from labdag import geometry as geo
 from labdag.geometry import Box, Ellipse, Line, Point, Shape
 from labdag.graph import Graph
 from labdag.media.images import Image, ImageType, pixels
@@ -271,7 +270,7 @@ def test_video_transforms_chain_and_reapply_to_the_source_frame(tmp_path: pathli
     ],
 )
 @pytest.mark.usefixtures("app")
-def test_mask_invert_swaps_inside_and_outside_on_a_buffer(shape: geo.Shape, inside: tuple, outside: tuple):
+def test_mask_invert_swaps_inside_and_outside_on_a_buffer(shape: Point | Shape, inside: tuple, outside: tuple):
     errors = []
     graph = Graph(failed=errors.append)
     mask = graph.add(graphics.Mask)

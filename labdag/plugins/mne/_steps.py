@@ -17,12 +17,15 @@ class Step(ld.Node):
         self.request: object | None = None
 
     def compute(self, work: Callable, *inputs: object, done: Callable | None = None):
-        """Completes this update on the graph thread before downstream nodes run."""
+        """Runs the work on a worker thread. Downstream nodes wait until its value arrives.
+
+        `done`, or `send` without it, receives the value on the graph thread.
+        """
         self.request = request = object()
         self.graph.wait_for_update(self, is_waiting=True)
 
-        def receive(result: object) -> None:
-            (done or self.send)(result)
+        def receive(value: object) -> None:
+            (done or self.send)(value)
             self.end_request()
 
         self.background(
@@ -49,6 +52,6 @@ class Step(ld.Node):
             self.end_request()
             self.touch()
 
-    def send(self, result: object):
-        """Sends the result of the work on `out`."""
-        self.emit("out", result)
+    def send(self, value: object):
+        """Sends the value of the work on `out`."""
+        self.emit("out", value)

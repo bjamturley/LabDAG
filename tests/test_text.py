@@ -19,10 +19,10 @@ def test_editor_finds_text_nodes_by_name():
     for cls in nodes:
         window.search.match(cls.__name__)
         assert window.search.results.count() == 1
-        item = window.search.results.item(0)
-        assert item is not None
-        assert item.data(Qt.ItemDataRole.AccessibleDescriptionRole) == "Functions / Text"
-        window.search.choose(item)
+        match = window.search.results.item(0)
+        assert match is not None
+        assert match.data(Qt.ItemDataRole.AccessibleDescriptionRole) == "Functions / Text"
+        window.search.choose(match)
         assert type(window.scene.graph.nodes[-1]) is cls
     window.close()
 

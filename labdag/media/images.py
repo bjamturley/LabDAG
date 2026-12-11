@@ -23,9 +23,15 @@ from PyQt6.QtWidgets import QApplication, QWidget
 
 import labdag as ld
 
+# A grayscale image array has a height axis and a width axis.
 IMAGE_DIMENSIONS = 2
 RGB_CHANNELS = 3
 RGBA_CHANNELS = 4
+# The pixels of padding around the text of an image label, summed over both sides.
+LABEL_PADDING_WIDTH = 6
+LABEL_PADDING_HEIGHT = 2
+# The opacity of the black backing of an image label, from 0 to 255.
+LABEL_ALPHA = 205
 
 
 def pixels(image: QImage, *, is_bgr: bool = False) -> np.ndarray:
@@ -35,11 +41,11 @@ def pixels(image: QImage, *, is_bgr: bool = False) -> np.ndarray:
         return np.empty((0, 0, channels), np.uint8)
     frame = image.convertToFormat(QImage.Format.Format_BGR888 if is_bgr else QImage.Format.Format_RGBA8888)
     # Qt returns a pointer for every image that is not null.
-    data = cast("sip.voidptr", frame.constBits()).asarray(frame.sizeInBytes())
+    bits = cast("sip.voidptr", frame.constBits()).asarray(frame.sizeInBytes())
     return np.ndarray(
         (frame.height(), frame.width(), channels),
         np.uint8,
-        data,
+        bits,
         strides=(frame.bytesPerLine(), channels, 1),
     ).copy()
 
@@ -58,38 +64,38 @@ class Image(QImage):
         return f"{self.width()} x {self.height()} pixels"
 
     @classmethod
-    def from_array(cls, data: np.ndarray, *, is_bgr: bool = False) -> Image:
+    def from_array(cls, array: np.ndarray, *, is_bgr: bool = False) -> Image:
         """Copies grayscale, RGB, or RGBA pixels. Set is_bgr for three-channel BGR input."""
-        if not isinstance(data, np.ndarray):
+        if not isinstance(array, np.ndarray):
             raise ValueError("Image conversion requires an array.")  # noqa: TRY004 - Port conversion reports invalid input with ValueError.
-        if data.ndim == IMAGE_DIMENSIONS:
+        if array.ndim == IMAGE_DIMENSIONS:
             encoding = QImage.Format.Format_Grayscale8
-        elif data.ndim == IMAGE_DIMENSIONS + 1 and data.shape[-1] == RGB_CHANNELS:
+        elif array.ndim == IMAGE_DIMENSIONS + 1 and array.shape[-1] == RGB_CHANNELS:
             encoding = QImage.Format.Format_BGR888 if is_bgr else QImage.Format.Format_RGB888
-        elif data.ndim == IMAGE_DIMENSIONS + 1 and data.shape[-1] == RGBA_CHANNELS:
+        elif array.ndim == IMAGE_DIMENSIONS + 1 and array.shape[-1] == RGBA_CHANNELS:
             encoding = QImage.Format.Format_RGBA8888
         else:
             raise ValueError("Expected a height by width array of grayscale, RGB, or RGBA pixels.")
-        if not data.size:
+        if not array.size:
             raise ValueError("Image dimensions must be positive.")
-        if data.dtype != np.uint8:
-            if data.dtype.kind not in "iuf" or not np.isfinite(data).all():
+        if array.dtype != np.uint8:
+            if array.dtype.kind not in "iuf" or not np.isfinite(array).all():
                 raise ValueError("Pixel values must be finite real numbers.")
-            data = np.rint(np.clip(data, 0, 255)).astype(np.uint8)
-        data = np.ascontiguousarray(data)
-        height, width = data.shape[:2]
+            array = np.rint(np.clip(array, 0, np.iinfo(np.uint8).max)).astype(np.uint8)
+        array = np.ascontiguousarray(array)
+        height, width = array.shape[:IMAGE_DIMENSIONS]
         # Qt accepts a contiguous byte buffer. Its Python stub specifies bytes.
-        buffer = cast("bytes", data.data)
-        return cls(QImage(buffer, width, height, data.strides[0], encoding).copy())
+        buffer = cast("bytes", array.data)
+        return cls(QImage(buffer, width, height, array.strides[0], encoding).copy())
 
     def __reduce__(self) -> tuple:
         if self.isNull():
             return type(self), ()
-        pixels = cast("sip.voidptr", self.constBits()).asstring(self.sizeInBytes())
+        bits = cast("sip.voidptr", self.constBits()).asstring(self.sizeInBytes())
         layout = self.width(), self.height(), self.bytesPerLine(), self.format()
         text = {key: self.text(key) for key in self.textKeys()}
         return type(self).from_pixels, (
-            pixels,
+            bits,
             layout,
             self.colorTable(),
             bytes(self.colorSpace().iccProfile()),
@@ -103,24 +109,24 @@ class Image(QImage):
     @classmethod
     def from_pixels(
         cls,
-        pixels: bytes,
+        bits: bytes,
         layout: tuple[int, int, int, QImage.Format],
-        table: list[int],
+        color_table: list[int],
         profile: bytes,
-        dpm_x: int,
-        dpm_y: int,
-        ratio: float,
+        dots_per_meter_x: int,
+        dots_per_meter_y: int,
+        pixel_ratio: float,
         offset: QPoint,
         text: dict[str, str],
     ) -> Image:
-        image = cls(QImage(pixels, *layout).copy())
-        if table:
-            image.setColorTable(table)
+        image = cls(QImage(bits, *layout).copy())
+        if color_table:
+            image.setColorTable(color_table)
         if profile:
             image.setColorSpace(QColorSpace.fromIccProfile(profile))
-        image.setDotsPerMeterX(dpm_x)
-        image.setDotsPerMeterY(dpm_y)
-        image.setDevicePixelRatio(ratio)
+        image.setDotsPerMeterX(dots_per_meter_x)
+        image.setDotsPerMeterY(dots_per_meter_y)
+        image.setDevicePixelRatio(pixel_ratio)
         image.setOffset(offset)
         for key, value in text.items():
             image.setText(key, value)
@@ -200,15 +206,16 @@ def draw_label(
     label: str,
     color: QColor | Qt.GlobalColor,
     *,
-    above: bool = False,
+    is_above: bool = False,
 ):
     """Draws a label at a source pixel and keeps it inside the image."""
     metrics = painter.fontMetrics()
-    width, height = metrics.horizontalAdvance(label) + 6, metrics.height() + 2
+    width = metrics.horizontalAdvance(label) + LABEL_PADDING_WIDTH
+    height = metrics.height() + LABEL_PADDING_HEIGHT
     x = max(0, min(x, image.width() - width))
-    y = max(0, min(y - height if above else y, image.height() - height))
+    y = max(0, min(y - height if is_above else y, image.height() - height))
     tag = QRectF(x, y, width, height)
-    painter.fillRect(tag, QColor(0, 0, 0, 205))
+    painter.fillRect(tag, QColor(0, 0, 0, LABEL_ALPHA))
     painter.setPen(color)
     painter.drawText(tag, Qt.AlignmentFlag.AlignCenter, label)
 

@@ -4,7 +4,7 @@
     {
       "kind": "labdag.gate",
       "stacks": {
-        "items": [
+        "entries": [
           0
         ]
       },
@@ -18,7 +18,7 @@
     {
       "kind": "labdag.gate",
       "stacks": {
-        "items": [
+        "entries": [
           0
         ]
       },
@@ -32,7 +32,7 @@
     {
       "kind": "labdag.merge",
       "stacks": {
-        "items": [
+        "entries": [
           0,
           1
         ]
@@ -69,15 +69,15 @@
   "links": [
     [
       1,
-      "items.0.out",
+      "entries.0.out",
       2,
-      "items.0.value"
+      "entries.0.value"
     ],
     [
       0,
-      "items.0.out",
+      "entries.0.out",
       2,
-      "items.1.value"
+      "entries.1.value"
     ],
     [
       4,

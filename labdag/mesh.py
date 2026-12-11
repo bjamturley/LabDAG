@@ -17,22 +17,27 @@ import shapely
 from numpy.typing import ArrayLike
 
 import labdag as ld
-from labdag.geometry import Shape
+from labdag.geometry import SEGMENT_VERTICES, Shape
 
 if TYPE_CHECKING:
     from labdag.mesh_preview import MeshPreview
 
+# The array dimensions of a table of rows.
 MATRIX_DIMENSIONS = 2
-SPACE_DIMENSIONS = 3
+# The numbers in a row. A vertex row holds x, y, and z. A face row holds the indexes of the three triangle corners.
+ROW_LENGTH = 3
+# The fewest longitude segments of a sphere that enclose a volume.
 MIN_SPHERE_RESOLUTION = 3
+# The most longitude segments of a sphere. A sphere at this resolution has 65,024 faces.
 MAX_SPHERE_RESOLUTION = 256
 
+# The file suffixes that read_mesh accepts.
 MESH_SUFFIXES = (".obj", ".stl", ".ply", ".off", ".glb", ".gltf")
 
 
 def mesh_preview() -> tuple[MeshPreview, Callable[[Mesh | Cube | Sphere | None], None]]:
-    """Builds an orbitable view of a mesh, a cube, or a sphere."""
-    # That module builds its nodes on this one.
+    """Returns an orbitable view of a mesh, a cube, or a sphere and the callback that displays a value."""
+    # labdag.mesh_preview imports this module.
     from labdag.mesh_preview import MeshPreview  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
     view = MeshPreview()
@@ -62,7 +67,10 @@ class Point3D:
     wire_type: ClassVar[ld.DataType[Point3D]]
 
     def __post_init__(self) -> None:
-        if not all(isinstance(n, Real) and not isinstance(n, bool) and isfinite(n) for n in self.xyz):
+        if not all(
+            isinstance(coordinate, Real) and not isinstance(coordinate, bool) and isfinite(coordinate)
+            for coordinate in self.xyz
+        ):
             raise ValueError("A 3D point requires three finite numbers.")
 
     @property
@@ -94,25 +102,25 @@ Point3DType = Point3D.wire_type = ld.register_type(
         "#6d86b5",
         parse=Point3D.parse,
         encode=Point3D.coordinates,
-        decode=lambda data: Point3D(**data),
+        decode=lambda coordinates: Point3D(**coordinates),
     )
 )
 MeshType: ld.DataType[Mesh] = ld.register_type(
     ld.DataType(
         "Mesh",
         color="#7976ad",
-        encode=lambda m: {"vertices": m.vertices.tolist(), "faces": m.faces.tolist()},
-        decode=lambda data: Mesh(**data),
+        encode=lambda mesh: {"vertices": mesh.vertices.tolist(), "faces": mesh.faces.tolist()},
+        decode=lambda saved: Mesh(**saved),
         load_file=read_mesh,
-        file_filter=f"Mesh files ({' '.join('*' + ext for ext in MESH_SUFFIXES)});;All files (*)",
+        file_filter=f"Mesh files ({' '.join('*' + suffix for suffix in MESH_SUFFIXES)});;All files (*)",
     )
 )
 CubeType: ld.DataType[Cube] = ld.register_type(
     ld.DataType(
         "Cube",
         color="#718ac4",
-        encode=lambda c: {"center": c.origin.coordinates(), "side": float(c.side)},
-        decode=lambda data: Cube(Point3D(**data["center"]), data["side"]),
+        encode=lambda cube: {"center": cube.origin.coordinates(), "side": float(cube.side)},
+        decode=lambda saved: Cube(Point3D(**saved["center"]), saved["side"]),
     )
 )
 ld.register_cast(CubeType, MeshType, attrgetter("mesh"))
@@ -120,18 +128,18 @@ SphereType: ld.DataType[Sphere] = ld.register_type(
     ld.DataType(
         "Sphere",
         color="#857bc0",
-        encode=lambda s: {
-            "center": s.origin.coordinates(),
-            "radius": float(s.radius),
-            "resolution": int(s.resolution),
+        encode=lambda sphere: {
+            "center": sphere.origin.coordinates(),
+            "radius": float(sphere.radius),
+            "resolution": int(sphere.resolution),
         },
-        decode=lambda data: Sphere(Point3D(**data["center"]), data["radius"], data["resolution"]),
+        decode=lambda saved: Sphere(Point3D(**saved["center"]), saved["radius"], saved["resolution"]),
     )
 )
 ld.register_cast(SphereType, MeshType, attrgetter("mesh"))
 
 
-def numeric_rows(values: object, label: str) -> np.ndarray:
+def read_rows(values: object, label: str) -> np.ndarray:
     if isinstance(values, str):
         values = json.loads(values)
     if isinstance(values, (tuple, list)):
@@ -141,8 +149,8 @@ def numeric_rows(values: object, label: str) -> np.ndarray:
     except ValueError as error:
         raise ValueError(f"{label} requires rows of three numbers.") from error
     if rows.shape == (0,):
-        rows = rows.reshape(0, 3)
-    if rows.ndim != MATRIX_DIMENSIONS or rows.shape[1] != SPACE_DIMENSIONS or rows.dtype.kind not in "iuf":
+        rows = rows.reshape(0, ROW_LENGTH)
+    if rows.ndim != MATRIX_DIMENSIONS or rows.shape[1] != ROW_LENGTH or rows.dtype.kind not in "iuf":
         raise ValueError(f"{label} requires rows of three numbers.")
     if not np.isfinite(rows).all():
         raise ValueError(f"{label} requires finite numbers.")
@@ -161,7 +169,7 @@ class MeshRowsInput(ld.In):
     def receive(self, value: object) -> str | np.ndarray | None:
         if value is None:
             return None
-        rows = numeric_rows(value, self.name.capitalize())
+        rows = read_rows(value, self.name.capitalize())
         return value if isinstance(value, str) else rows
 
 
@@ -172,8 +180,8 @@ class Mesh:
     wire_type = MeshType
 
     def __init__(self, vertices: ArrayLike | Sequence[Point3D], faces: ArrayLike) -> None:
-        vertices = numeric_rows(vertices, "Vertices").astype(float)
-        faces = numeric_rows(faces, "Faces")
+        vertices = read_rows(vertices, "Vertices").astype(float)
+        faces = read_rows(faces, "Faces")
         if faces.dtype.kind == "f" and not np.equal(faces, np.floor(faces)).all():
             raise ValueError("Face indexes must be whole numbers.")
         if (faces < 0).any() or (faces >= len(vertices)).any():
@@ -190,13 +198,13 @@ class Mesh:
 
     @cached_property
     def edges(self) -> np.ndarray:
-        edges = self.faces[:, [(0, 1), (1, 2), (2, 0)]].reshape(-1, 2)
+        edges = self.faces[:, [(0, 1), (1, 2), (2, 0)]].reshape(-1, SEGMENT_VERTICES)
         return np.unique(np.sort(edges, axis=1), axis=0)
 
     @cached_property
     def face_areas(self) -> np.ndarray:
-        a, b, c = self.vertices[self.faces].transpose(1, 0, 2)
-        x, y, z = np.cross(b - a, c - a).T
+        first, second, third = self.vertices[self.faces].transpose(1, 0, 2)
+        x, y, z = np.cross(second - first, third - first).T
         return np.hypot(np.hypot(x, y), z) / 2
 
     def center(self) -> Point3D | None:
@@ -207,7 +215,7 @@ class Mesh:
         return Point3D(*centroid)
 
     def project(self, plane: str) -> Shape:
-        """Unites the projected face areas in the chosen plane's coordinate units."""
+        """Returns the union of the face areas projected onto the plane, in its coordinate units."""
         axes = {"XY": (0, 1), "XZ": (0, 2), "YZ": (1, 2)}[plane]
         triangles = self.vertices[:, axes][self.faces]
         polygons = shapely.polygons(triangles)
@@ -218,7 +226,7 @@ class Mesh:
         return Shape.from_area(area)
 
 
-def positive_length(value: object, name: str):
+def check_positive_length(value: object, name: str):
     if not isinstance(value, Real) or isinstance(value, bool) or not isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be a finite, positive number.")
 
@@ -230,7 +238,7 @@ class Cube:
     wire_type = CubeType
 
     def __post_init__(self) -> None:
-        positive_length(self.side, "Side length")
+        check_positive_length(self.side, "Side length")
 
     def __str__(self) -> str:
         return f"Cube at {self.origin}, side {self.side:g}"
@@ -273,13 +281,16 @@ class Cube:
 class Sphere:
     origin: Point3D
     radius: float
-    resolution: float = 24
+    resolution: float
     wire_type = SphereType
 
     def __post_init__(self) -> None:
-        positive_length(self.radius, "Radius")
-        n = self.resolution
-        if not isinstance(n, Real) or not MIN_SPHERE_RESOLUTION <= n <= MAX_SPHERE_RESOLUTION or int(n) != n:
+        check_positive_length(self.radius, "Radius")
+        if (
+            not isinstance(self.resolution, Real)
+            or not MIN_SPHERE_RESOLUTION <= self.resolution <= MAX_SPHERE_RESOLUTION
+            or int(self.resolution) != self.resolution
+        ):
             raise ValueError(
                 f"Sphere resolution must be a whole number from {MIN_SPHERE_RESOLUTION} to {MAX_SPHERE_RESOLUTION}."
             )
@@ -293,7 +304,7 @@ class Sphere:
     @cached_property
     def mesh(self) -> Mesh:
         sectors = int(self.resolution)
-        bands = max(2, (sectors + 1) // 2)
+        bands = (sectors + 1) // 2
         latitude = np.linspace(0, np.pi, bands + 1)[1:-1, None]
         longitude = np.arange(sectors) * (2 * np.pi / sectors)
         x = np.sin(latitude) * np.cos(longitude)
@@ -302,11 +313,12 @@ class Sphere:
         rings = np.column_stack((x.ravel(), y.ravel(), z.ravel()))
         vertices = np.vstack(((0, 0, 1), rings, (0, 0, -1)))
 
-        index = np.arange(1, len(rings) + 1).reshape(-1, sectors)
-        neighbor = np.roll(index, -1, axis=1)
-        caps = np.column_stack((np.zeros(sectors, int), index[0], neighbor[0]))
-        base = np.column_stack((index[-1], np.full(sectors, len(vertices) - 1), neighbor[-1]))
-        upper = np.stack((index[:-1], index[1:], neighbor[1:]), axis=-1).reshape(-1, 3)
-        lower = np.stack((index[:-1], neighbor[1:], neighbor[:-1]), axis=-1).reshape(-1, 3)
-        faces = np.vstack((caps, upper, lower, base))
+        # Each row of indexes lists the vertices of one ring. Neighbors lists the next vertex around each ring.
+        indexes = np.arange(1, len(rings) + 1).reshape(-1, sectors)
+        neighbors = np.roll(indexes, -1, axis=1)
+        top_cap = np.column_stack((np.zeros(sectors, int), indexes[0], neighbors[0]))
+        bottom_cap = np.column_stack((indexes[-1], np.full(sectors, len(vertices) - 1), neighbors[-1]))
+        upper = np.stack((indexes[:-1], indexes[1:], neighbors[1:]), axis=-1).reshape(-1, ROW_LENGTH)
+        lower = np.stack((indexes[:-1], neighbors[1:], neighbors[:-1]), axis=-1).reshape(-1, ROW_LENGTH)
+        faces = np.vstack((top_cap, upper, lower, bottom_cap))
         return Mesh(self.origin.xyz + self.radius * vertices, faces)
