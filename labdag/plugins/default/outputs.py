@@ -10,6 +10,7 @@ import smtplib
 import ssl
 import threading
 from collections import deque
+from datetime import timedelta
 from email.headerregistry import Address
 from email.message import EmailMessage
 from email.utils import formatdate
@@ -36,14 +37,16 @@ from .networking import to_port_number
 if TYPE_CHECKING:
     import soundfile as sf
 
-# Seconds that an SMTP connection waits on the server before it raises a timeout.
-SMTP_TIMEOUT_SECONDS = 15
+# Seconds that an SMTP socket operation waits on the server before it raises a timeout. smtplib applies one timeout
+# to every command, so this value matches the longest client timeout in RFC 5321 section 4.5.3.2: 10 minutes for
+# the reply after the message body.
+SMTP_TIMEOUT_SECONDS = timedelta(minutes=10).total_seconds()
 # The most output channels that Speakers opens on a device: stereo.
 SPEAKER_CHANNELS = 2
 
 
 class Speaker:
-    """An open output device that plays the sound queued on it."""
+    """An open output device that plays each sound in its queue."""
 
     def __init__(self, device: int, channels: int):
         import sounddevice as sd
@@ -66,7 +69,7 @@ class Speaker:
             raise
 
     def queue(self, sound: Signal | np.ndarray):
-        source = Signal.of(sound)
+        source = Signal.wrap(sound)
         samples = source.samples
         if not len(samples):
             return
@@ -140,7 +143,7 @@ class Speakers(ld.Node):
         self.open_speakers = {}
 
     def start(self):
-        chosen = {row.device for row in self.speakers}
+        chosen = {entry.device for entry in self.speakers}
         for device in self.open_speakers.keys() - chosen:
             self.open_speakers.pop(device).stream.close()
         for device in chosen - self.open_speakers.keys():
@@ -149,7 +152,7 @@ class Speakers(ld.Node):
             self.open_speakers[device] = Speaker(*self.devices[device])
 
     def update(self, ports: set[str]):
-        if "speakers" in ports or any(row.has_changed(ports, "device") for row in self.speakers):
+        if "speakers" in ports or any(entry.has_changed(ports, "device") for entry in self.speakers):
             self.graph.call(self.start)
         if "sound" not in ports or self.sound is None:
             return
@@ -168,7 +171,7 @@ class Notification(ld.Node):
     KIND = "labdag.notification"
     text = ld.In(ld.Number | ld.Text, "")
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.tray = None
 
@@ -231,10 +234,10 @@ class Email(ld.Node):
         message["Subject"] = self.subject
         message["Date"] = formatdate(localtime=True)
         message.set_content(self.body)
-        self.background(partial(self.deliver, message, host, port, username, password))
+        self.run_in_background(partial(self.deliver, message, host, port, username, password))
 
     @staticmethod
-    def deliver(message: EmailMessage, host: str, port: int, username: str, password: str) -> None:
+    def deliver(message: EmailMessage, host: str, port: int, username: str, password: str):
         context = ssl.create_default_context()
         if port == smtplib.SMTP_SSL_PORT:
             connection = smtplib.SMTP_SSL(host, port, timeout=SMTP_TIMEOUT_SECONDS, context=context)
@@ -251,7 +254,7 @@ class Email(ld.Node):
 class SaveTable(ld.Node):
     """Append new rows from a growing table. Existing rows and column names must match.
 
-    Clear the source Table to start a new batch and keep the rows already on disk.
+    Clear the source Table to start a new batch and keep the saved rows.
     Turn on overwrite to save the whole table, including edits and deletions.
     CSV and XLSX replace the file. SQLite replaces the data table in the database.
     A worker thread writes the rows. A pause waits until the file holds them all.
@@ -302,7 +305,7 @@ class SaveAudio(ld.Node):
     format = ld.In(ld.Text, "WAV", choices=("WAV", "FLAC", "OGG"), is_required=True)
     sample_rate = ld.In(ld.Number, SAMPLE_RATE, is_required=True)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.encoder: sf.SoundFile | None = None
         self.file: QSaveFile | None = None
@@ -341,7 +344,7 @@ class SaveAudio(ld.Node):
         path = self.path
         if not path:
             raise ValueError("Missing file path.")
-        source = Signal.of(self.sound, self.sample_rate)
+        source = Signal.wrap(self.sound, self.sample_rate)
         sample_rate = source.sample_rate
         if not float(sample_rate).is_integer():
             raise ValueError("Sample rate must be a positive whole number.")
@@ -385,7 +388,7 @@ class SaveImage(ld.Node):
     path = ld.In(ld.Path)
     format = ld.In(ld.Text, "PNG", choices=("PNG", "JPEG", "BMP"), is_required=True)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.saves = SaveQueue(self)
 
@@ -420,17 +423,17 @@ class SaveVideo(ld.Node):
     KIND = "labdag.save_video"
     frames = ld.In(ImageType | ImageBufferType)
     path = ld.In(ld.Path)
-    format = ld.In(ld.Text, "H.264", choices=("H.264", "MPEG-4"), is_required=True)
+    codec = ld.In(ld.Text, "H.264", choices=("H.264", "MPEG-4"), is_required=True)
     fps = ld.In(ld.Number, 30, is_required=True)
     overwrite = ld.In(ld.Bool, default=False)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.last_frame = None
         self.recording = None
 
-    def hidden_ports(self) -> set[str]:
-        return {"fps"} if self.graph.input_type(self, "frames") == ImageBufferType else set()
+    def find_hidden_ports(self) -> set[str]:
+        return {"fps"} if self.graph.resolve_input_type(self, "frames") == ImageBufferType else set()
 
     def update(self, ports: set[str]):
         clip = self.frames
@@ -457,9 +460,9 @@ class SaveVideo(ld.Node):
                 raise ValueError("Missing file path.")
             if not self.overwrite and pathlib.Path(self.path).exists():
                 raise ValueError("The file exists. Turn on overwrite to replace it.")
-            self.recording = Mp4Recording(self.path, self.format, fps, frames, self.report)
-        elif (self.format, fps) != (self.recording.codec, self.recording.fps):
-            raise ValueError("Turn on overwrite or choose a new path to change the format or frame rate.")
+            self.recording = Mp4Recording(self.path, self.codec, fps, frames, self.report)
+        elif (self.codec, fps) != (self.recording.codec, self.recording.fps):
+            raise ValueError("Turn on overwrite or choose a new path to change the codec or frame rate.")
         else:
             for image in frames:
                 self.recording.send(image)

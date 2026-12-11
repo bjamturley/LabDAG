@@ -31,13 +31,13 @@ class Format(ld.Node):
 
     KIND = "labdag.format"
     template = ld.In(ld.Text, "{}", is_required=True)
-    args = ld.Stack(minimum=1, value=ld.In(ld.Any))
+    arguments = ld.Stack(minimum=1, value=ld.In(ld.Any))
     out = ld.Out(ld.Text)
 
     def update(self, _ports: set[str]):
-        args = [row.value for row in self.args]
-        if all(value is not None for value in args):
-            self.out = self.template.format(*args)
+        values = [entry.value for entry in self.arguments]
+        if all(value is not None for value in values):
+            self.out = self.template.format(*values)
 
 
 class Match(ld.Node):
@@ -71,7 +71,7 @@ class ParseJSON(ld.Node):
     reload = ld.In(ld.Trigger)
     out = ld.Out(ld.Any)
 
-    def hidden_ports(self) -> set[str]:
+    def find_hidden_ports(self) -> set[str]:
         return {"text"} if self.path else {"reload"}
 
     def update(self, ports: set[str]):

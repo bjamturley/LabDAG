@@ -5,10 +5,14 @@ import numpy as np
 import labdag as ld
 from labdag.plugins.default.logic import TESTS, VALUE
 from labdag.tables import CLEARED, Name, Table, TablePreview, TableSelection, TableType, offer_names
+from labdag.types import NUMERIC_DTYPE_KINDS
 
 
 class Transpose(TablePreview):
-    """Turn each row into a column named Row 1, Row 2, and so on, in source column order."""
+    """Turn each row into a column, and name the columns Row 1, Row 2, and so on.
+
+    The cells of each new column follow source column order.
+    """
 
     KIND = "labdag.transpose"
     table = ld.In(TableType)
@@ -57,10 +61,10 @@ def is_missing(value: object) -> bool:
 
 def is_numeric(cells: np.ndarray) -> bool:
     """Recognize cells of numbers or Booleans, which numpy sorts and tests as a whole."""
-    return cells.dtype.kind in "biuf"
+    return cells.dtype.kind in NUMERIC_DTYPE_KINDS
 
 
-class Sort(TableSelection):
+class SortTable(TableSelection):
     """Sort whole rows by a column, or sort the cells of one row or column.
 
     Equal values keep their order and missing values come last. Row numbers start at 1.
@@ -69,7 +73,7 @@ class Sort(TableSelection):
     KIND = "labdag.sort_table"
     descending = ld.In(ld.Bool, is_required=True)
 
-    def positions(self, cells: np.ndarray) -> np.ndarray:
+    def find_positions(self, cells: np.ndarray) -> np.ndarray:
         if is_numeric(cells):
             absent = np.isnan(cells)
             present = np.flatnonzero(~absent)
@@ -103,7 +107,7 @@ class Filter(TableSelection):
     test = ld.In(ld.Text, "=", choices=tuple(TESTS), is_required=True)
     value = ld.In(VALUE)
 
-    def positions(self, cells: np.ndarray) -> np.ndarray:
+    def find_positions(self, cells: np.ndarray) -> np.ndarray:
         compare = TESTS[self.test]
         if is_numeric(cells) and isinstance(self.value, int | float):
             return np.where(np.isnan(cells) | ~compare(cells, self.value), CLEARED, np.arange(len(cells)))

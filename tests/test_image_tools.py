@@ -5,7 +5,7 @@ import pytest
 from PyQt6.QtGui import QImage
 
 from labdag.graph import Graph
-from labdag.media.images import Image, pixels
+from labdag.media.images import Image, read_pixels
 from labdag.node import Node
 from labdag.plugins.default.functions import Convert
 from labdag.plugins.default.functions import graphics as tools
@@ -54,13 +54,13 @@ def test_image_grayscale_array_conversion_clips_and_rounds_floats():
 
 def test_bgr_round_trip_preserves_colors_across_padded_rows():
     rgb = np.arange(45, dtype=np.uint8).reshape(3, 5, 3)
-    bgr = pixels(Image.from_array(rgb), is_bgr=True)
+    bgr = read_pixels(Image.from_array(rgb), is_bgr=True)
     np.testing.assert_array_equal(bgr, rgb[..., ::-1])
     assert bgr.flags.c_contiguous
     annotated = Image.from_array(bgr, is_bgr=True)
     bgr[:] = 0
-    np.testing.assert_array_equal(pixels(annotated)[..., :3], rgb)
-    np.testing.assert_array_equal(pixels(annotated, is_bgr=True), rgb[..., ::-1])
+    np.testing.assert_array_equal(read_pixels(annotated)[..., :3], rgb)
+    np.testing.assert_array_equal(read_pixels(annotated, is_bgr=True), rgb[..., ::-1])
 
 
 @pytest.mark.parametrize(
@@ -75,7 +75,7 @@ def test_pixel_transforms_return_new_pixels_and_keep_the_source(node: type[Node]
     gray = np.array([[20, 40, 60], [80, 100, 120]], np.uint8)
     source = transform(Convert, to="Image", value=gray)
     image = transform(node, value=source, **inputs)
-    np.testing.assert_array_equal(pixels(image)[..., 0], expected)
+    np.testing.assert_array_equal(read_pixels(image)[..., 0], expected)
     assert source.pixelColor(0, 0).red() == 20
 
 
@@ -87,7 +87,7 @@ def test_resize_scales_full_image_to_exact_dimensions():
     assert (resized.width(), resized.height()) == (4, 3)
     assert resized.pixelColor(0, 0).getRgb() == (255, 0, 0, 255)
     assert resized.pixelColor(3, 2).getRgb() == (0, 0, 255, 128)
-    np.testing.assert_array_equal(pixels(source), rgba)
+    np.testing.assert_array_equal(read_pixels(source), rgba)
 
 
 @pytest.mark.parametrize(("port", "value"), [("width", 0), ("height", 1.5), ("width", np.inf)])

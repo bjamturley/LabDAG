@@ -40,7 +40,7 @@ ARRAY_CLASSES = {
 }
 
 
-def snapshot(value: object, position: int) -> str | np.ndarray | int | float:
+def copy_argument(value: object, position: int) -> str | np.ndarray | int | float:
     """Copies an argument on the graph thread before its source reuses it."""
     if value is None:
         raise ValueError(f"Connect a value to argument {position} or remove its row.")
@@ -63,24 +63,29 @@ def snapshot(value: object, position: int) -> str | np.ndarray | int | float:
 
 
 def call_function(
-    matlab: ModuleType, engine: MatlabEngine, path: pathlib.Path, args: Sequence, count: int, stopped: threading.Event
+    matlab: ModuleType,
+    engine: MatlabEngine,
+    path: pathlib.Path,
+    arguments: Sequence,
+    count: int,
+    stopped: threading.Event,
 ) -> Sequence[np.ndarray | str | int | float]:
     engine.cd(str(path.parent), nargout=0)
     found = engine.which(path.stem)
     if not isinstance(found, str) or not found or pathlib.Path(found).resolve() != path:
         raise ValueError(f"MATLAB resolved {path.stem} to {found!r}, expected {path}.")
 
-    arguments = []
-    for argument in args:
-        value = argument
-        if isinstance(value, np.ndarray):
-            constructor = getattr(matlab, ARRAY_CLASSES[value.dtype.name])
-            options = {"is_complex": True} if np.iscomplexobj(value) else {}
-            value = constructor(value.ravel(order="F"), size=value.shape, **options)
-        arguments.append(value)
+    matlab_arguments = []
+    for argument in arguments:
+        if isinstance(argument, np.ndarray):
+            constructor = getattr(matlab, ARRAY_CLASSES[argument.dtype.name])
+            options = {"is_complex": True} if np.iscomplexobj(argument) else {}
+            matlab_arguments.append(constructor(argument.ravel(order="F"), size=argument.shape, **options))
+        else:
+            matlab_arguments.append(argument)
     if stopped.is_set():
         return ()
-    future = engine.feval(path.stem, *arguments, nargout=count, background=True)
+    future = engine.feval(path.stem, *matlab_arguments, nargout=count, background=True)
     while not future.done():
         if stopped.wait(CANCEL_POLL):
             future.cancel()
@@ -115,13 +120,13 @@ class MATLABFunction(ld.Node):
     KIND = "labdag.matlab.function"
     TITLE = "MATLAB Function"
     file = ld.FileInput(".m")
-    args = ld.Stack(value=ld.In(ld.Any))
+    arguments = ld.Stack(value=ld.In(ld.Any))
     trigger = ld.In(ld.Trigger, place="header")
     returns = ld.Stack(out=ld.Out(ld.Any))
     busy = ld.Out(ld.Bool)
     done = ld.Out(ld.Trigger)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.is_calling = False
         self.requests = None
@@ -143,20 +148,20 @@ class MATLABFunction(ld.Node):
         path = pathlib.Path(self.file or "").resolve()
         if path.suffix.lower() != ".m" or not path.is_file():
             raise ValueError(f"Select an existing .m function file. Received {self.file!r}.")
-        args = tuple(snapshot(row.value, i) for i, row in enumerate(self.args, 1))
-        outputs = tuple(self.outputs[row.port("out")] for row in self.returns)
+        arguments = tuple(copy_argument(entry.value, i) for i, entry in enumerate(self.arguments, 1))
+        outputs = tuple(self.outputs[entry.format_port("out")] for entry in self.returns)
         if self.requests is None:
             self.requests = SimpleQueue()
             threading.Thread(target=self.work, args=(self.requests, self.stopped), name=self.TITLE, daemon=True).start()
         self.is_calling = True
         self.busy = True
-        self.requests.put((path, args, outputs))
+        self.requests.put((path, arguments, outputs))
 
     def work(self, requests: SimpleQueue, stopped: threading.Event):
         engine = None
         try:
             while (request := requests.get()) is not None and not stopped.is_set():
-                path, args, outputs = request
+                path, arguments, outputs = request
                 try:
                     if engine is None:
                         import matlab.engine
@@ -164,7 +169,7 @@ class MATLABFunction(ld.Node):
                         engine = matlab.engine.start_matlab()
                     if stopped.is_set():
                         break
-                    values = call_function(matlab, engine, path, args, len(outputs), stopped)
+                    values = call_function(matlab, engine, path, arguments, len(outputs), stopped)
                     deliver = partial(self.finish, path, outputs, values)
                 except Exception as error:  # noqa: BLE001 - Report backend failures to the graph thread.
                     if engine is None:
@@ -174,9 +179,9 @@ class MATLABFunction(ld.Node):
                     deliver = partial(self.finish, path, outputs, (), error)
                 if stopped.is_set():
                     break
-                self.post(deliver, active=lambda: not stopped.is_set())
+                self.post(deliver, is_active=lambda: not stopped.is_set())
                 # Release the input copies while the worker waits for another trigger.
-                del args, request, deliver
+                del arguments, request, deliver
         finally:
             if engine is not None:
                 engine.quit()

@@ -1,4 +1,4 @@
-"""Descriptors for node ports and stack rows."""
+"""Descriptors for node ports and stack entries."""
 
 from __future__ import annotations
 
@@ -15,13 +15,15 @@ from labdag.types import DataType
 if TYPE_CHECKING:
     from labdag.node import Node
 
+# The choices of a choice input that has nothing to offer yet: one blank choice.
+EMPTY_CHOICES = ("",)
 
-Value = TypeVar("Value")
+ValueT = TypeVar("ValueT")
 # The type of the values that an input stores, for its constructor.
-Stored = TypeVar("Stored")
+StoredT = TypeVar("StoredT")
 
 
-class In(Generic[Value]):
+class In(Generic[ValueT]):
     """Input descriptor. Read it on a node for the current value or on the class for the port.
 
     Assigning to it on a node delivers the value to it. An omitted default uses the type's
@@ -33,21 +35,21 @@ class In(Generic[Value]):
     Set is_required=True to hold the node's updates while the input is empty. A required input
     reads as its type, and any other input as its type or None.
     Set is_multiline=True for a field of several lines.
-    Set row_label on a stack input to name it from its zero-based row index.
+    Set row_label on a stack input to name it from the zero-based index of its entry.
     Set should_sort_choices=False to display choices in their declared order.
     Set low or high to bound a number, and has_slider=True to edit a number with both bounds on a
     slider.
     Set place="header" to put a Trigger input beside the title, or place="bottom" to put the
     row below the stacks.
 
-    Each node and stack entry receives a deep copy of the default. Override initial_value()
+    Each node and stack entry receives a deep copy of the default. Override copy_default()
     on an In subclass for native values that lack Python's deepcopy protocol.
     """
 
     @overload
     def __init__(
-        self: In[Stored],
-        dtype: DataType[Stored],
+        self: In[StoredT],
+        dtype: DataType[StoredT],
         default: object = ...,
         choices: tuple | dict[str, str] = (),
         beside: str | None = None,
@@ -62,12 +64,12 @@ class In(Generic[Value]):
         high: float = inf,
         has_slider: bool = False,
         place: str | None = None,
-    ) -> None: ...
+    ): ...
 
     @overload
     def __init__(
-        self: In[Stored | None],
-        dtype: DataType[Stored],
+        self: In[StoredT | None],
+        dtype: DataType[StoredT],
         default: object = ...,
         choices: tuple | dict[str, str] = (),
         beside: str | None = None,
@@ -82,7 +84,7 @@ class In(Generic[Value]):
         high: float = inf,
         has_slider: bool = False,
         place: str | None = None,
-    ) -> None: ...
+    ): ...
 
     def __init__(
         self,
@@ -101,7 +103,7 @@ class In(Generic[Value]):
         high: float = inf,
         has_slider: bool = False,
         place: str | None = None,
-    ) -> None:
+    ):
         self.type = dtype
         self.default = dtype.default if default is ... else default
         self.is_required = is_required
@@ -121,26 +123,26 @@ class In(Generic[Value]):
         self.has_slider = has_slider
         self.place = place
 
-    def __set_name__(self, owner: type, name: str) -> None:
+    def __set_name__(self, owner: type, name: str):
         self.name = name
 
     @overload
     def __get__(self, node: None, owner: type) -> Self: ...
 
     @overload
-    def __get__(self, node: Node, owner: type | None = None) -> Value: ...
+    def __get__(self, node: Node, owner: type | None = None) -> ValueT: ...
 
     def __get__(self, node: Node | None, owner: type | None = None) -> typing.Any:
         return self if node is None else node.values[self.name]
 
-    def __set__(self, node: Node, value: object) -> None:
+    def __set__(self, node: Node, value: object):
         node.graph.send(node, self.name, value)
 
-    def initial_value(self) -> object:
+    def copy_default(self) -> object:
         """Copy the default for a new node or stack entry."""
         return copy.deepcopy(self.default)
 
-    def check(self, value: object) -> None:
+    def check(self, value: object):
         if self.choices and value not in self.choices:
             raise ValueError(f"{self.name} expects one of {self.choices}, received {value!r}.")
         if self.is_bounded and isinstance(value, Real) and not typing.cast("Real", self.low) <= value <= self.high:
@@ -157,7 +159,7 @@ class In(Generic[Value]):
             raise ValueError(f"{self.type.name} has no file loader.")
         return self.type.load_file(path)
 
-    def encode(self, value: Value) -> object:
+    def encode(self, value: ValueT) -> object:
         """Serialize a local input with its wire type's encoder."""
         return self.type.encode(value) if self.type.encode else value
 
@@ -173,15 +175,15 @@ class In(Generic[Value]):
 class FileInput(In[str | None]):
     """Pick a path. Match dropped files by suffix or folders by a file inside them."""
 
-    def __init__(self, *drop_files: str, is_directory: bool = False) -> None:
+    def __init__(self, *drop_files: str, is_directory: bool = False):
         super().__init__(types.Path, drop_files=drop_files)
         self.is_directory = is_directory
 
 
-class Out(Generic[Value]):
+class Out(Generic[ValueT]):
     """Output descriptor. Read it on a node to get the last value it sent, or None before it sends.
 
-    Read it on the class to get the port. Assign a value from any thread to send it to linked
+    Read it on the class to get the port. Assign a value from any thread to send it to wired
     inputs. If an update sends several values on this port, downstream nodes process each value
     before the scheduler sends the next.
 
@@ -196,7 +198,7 @@ class Out(Generic[Value]):
 
     def __init__(
         self,
-        dtype: DataType[Value],
+        dtype: DataType[ValueT],
         like: str | None = None,
         *,
         beside: str | None = None,
@@ -204,7 +206,7 @@ class Out(Generic[Value]):
         should_show_label: bool = False,
         should_keep_latest: bool = False,
         place: str | None = None,
-    ) -> None:
+    ):
         self.type = dtype
         self.like = like
         self.beside = beside or like
@@ -213,22 +215,22 @@ class Out(Generic[Value]):
         self.should_keep_latest = should_keep_latest
         self.place = place
 
-    def __set_name__(self, owner: type, name: str) -> None:
+    def __set_name__(self, owner: type, name: str):
         self.name = name
 
     @overload
     def __get__(self, node: None, owner: type) -> Self: ...
 
     @overload
-    def __get__(self, node: Node, owner: type | None = None) -> Value | None: ...
+    def __get__(self, node: Node, owner: type | None = None) -> ValueT | None: ...
 
     def __get__(self, node: Node | None, owner: type | None = None) -> typing.Any:
         return self if node is None else node.sent.get(self.name)
 
-    def __set__(self, node: Node, value: Value | None) -> None:
+    def __set__(self, node: Node, value: ValueT | None):
         node.graph.emit(node, self.name, value)
 
-    def carried_type(self, source: DataType, _value: object, /) -> DataType:
+    def resolve_carried_type(self, source: DataType, _value: object, /) -> DataType:
         """Returns the type an Any output sends for a source type or local value."""
         return source
 
@@ -237,17 +239,17 @@ class Stack:
     """A list of entries that the user grows, shrinks, and reorders on the node.
 
     Each entry has its own copy of the ports that the stack declares. Reading the stack on a node
-    gives its entries in order. Set `minimum` to require a number of rows.
+    gives its entries in order. Set `minimum` to require a number of entries.
     """
 
-    def __init__(self, *, minimum: int = 0, **ports: In | Out) -> None:
+    def __init__(self, *, minimum: int = 0, **ports: In | Out):
         for name in ports:
             if hasattr(Entry, name) or name in Entry.__annotations__:
                 raise TypeError(f"A stack entry uses the port name {name!r}.")
         self.minimum = minimum
         self.ports = ports
 
-    def __set_name__(self, owner: type, name: str) -> None:
+    def __set_name__(self, owner: type, name: str):
         self.name = name
 
     @overload
@@ -263,13 +265,13 @@ class Stack:
 
 
 class Entry:
-    """Access a stack row by its stable key. The key stays the same when the row moves."""
+    """Access a stack entry by its stable key. The key stays the same when the entry moves."""
 
     node: Node
     stack: str
     key: int
 
-    def __init__(self, node: Node, stack: str, key: int) -> None:
+    def __init__(self, node: Node, stack: str, key: int):
         object.__setattr__(self, "node", node)
         object.__setattr__(self, "stack", stack)
         object.__setattr__(self, "key", key)
@@ -278,26 +280,28 @@ class Entry:
     def index(self) -> int:
         return self.node.stacks[self.stack].index(self.key)
 
-    def port(self, name: str) -> str:
+    def format_port(self, name: str) -> str:
         """Return the graph port name for a connection or an editor action."""
-        return self.node.graph.stack_port(self.stack, self.key, name)
+        return self.node.graph.format_stack_port(self.stack, self.key, name)
 
     def has_changed(self, ports: set[str], name: str) -> bool:
-        return self.port(name) in ports
+        return self.format_port(name) in ports
 
     def is_wired(self, name: str) -> bool:
-        return self.node.is_wired(self.port(name))
+        return self.node.is_wired(self.format_port(name))
 
-    def input_type(self, name: str) -> DataType:
-        return self.node.graph.input_type(self.node, self.port(name))
+    def resolve_input_type(self, name: str) -> DataType:
+        return self.node.graph.resolve_input_type(self.node, self.format_port(name))
 
     def __getattr__(self, name: str) -> object:
-        port = self.port(name)
+        port = self.format_port(name)
         if port in self.node.outputs:
             return self.node.sent.get(port)
+        if port not in self.node.values:
+            raise AttributeError(f"Stack {self.stack} has no port named {name}.")
         return self.node.values[port]
 
-    def __setattr__(self, name: str, value: object) -> None:
-        port = self.port(name)
+    def __setattr__(self, name: str, value: object):
+        port = self.format_port(name)
         descriptor = self.node.inputs.get(port) or self.node.outputs[port]
         descriptor.__set__(self.node, value)

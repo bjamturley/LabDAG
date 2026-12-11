@@ -27,9 +27,9 @@ class Serial(ld.Node):
     out = ld.Out(ld.Text)
     received = ld.Out(ld.Trigger)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
-        self.link = None
+        self.connection = None
         self.settings = None
 
     def start(self):
@@ -45,10 +45,10 @@ class Serial(ld.Node):
         if self.settings != settings:
             self.graph.call(self.start)
         if "send" in ports:
-            if self.link is None:
+            if self.connection is None:
                 raise ValueError("Enable the port before sending.")
-            if self.link.write((self.message or "").encode() + b"\n") < 0:
-                raise OSError(self.link.errorString())
+            if self.connection.write((self.message or "").encode() + b"\n") < 0:
+                raise OSError(self.connection.errorString())
 
     def open(self, port: str | None, baud_rate: float | None):
         if not port:
@@ -56,40 +56,40 @@ class Serial(ld.Node):
             raise ValueError(f"Enter a port. This computer has: {found or 'none'}.")
         if baud_rate is None:
             raise ValueError("Enter a baud rate.")
-        link = QSerialPort(port)
-        if not link.setBaudRate(int(baud_rate)) or not link.open(QIODevice.OpenModeFlag.ReadWrite):
-            raise OSError(f"{port}: {link.errorString()}")
-        self.link = link
-        link.readyRead.connect(self.read)
-        link.errorOccurred.connect(self.port_error)
+        connection = QSerialPort(port)
+        if not connection.setBaudRate(int(baud_rate)) or not connection.open(QIODevice.OpenModeFlag.ReadWrite):
+            raise OSError(f"{port}: {connection.errorString()}")
+        self.connection = connection
+        connection.readyRead.connect(self.read)
+        connection.errorOccurred.connect(self.report_port_error)
         self.connected = True
 
     def read(self):
-        link = self.link
-        if link is None:
+        connection = self.connection
+        if connection is None:
             return
-        while link.canReadLine():
-            self.post(self.receive, bytes(link.readLine()), active=lambda: self.link is link)
+        while connection.canReadLine():
+            self.post(self.receive, bytes(connection.readLine()), is_active=lambda: self.connection is connection)
 
     def receive(self, line: bytes):
         self.out = line.removesuffix(b"\n").removesuffix(b"\r").decode()
         self.received = True
 
-    def port_error(self, error: QSerialPort.SerialPortError):
-        link = self.link
-        if link is None:
+    def report_port_error(self, error: QSerialPort.SerialPortError):
+        connection = self.connection
+        if connection is None:
             return
         if error != QSerialPort.SerialPortError.NoError:
-            self.post(self.lose, link.errorString(), active=lambda: self.link is link)
+            self.post(self.disconnect, connection.errorString(), is_active=lambda: self.connection is connection)
 
-    def lose(self, message: str):
+    def disconnect(self, message: str):
         self.stop()
         self.connected = False
         raise OSError(message)
 
     def stop(self):
-        if self.link is not None:
-            link, self.link = self.link, None
-            link.readyRead.disconnect(self.read)
-            link.errorOccurred.disconnect(self.port_error)
-            link.close()
+        if self.connection is not None:
+            connection, self.connection = self.connection, None
+            connection.readyRead.disconnect(self.read)
+            connection.errorOccurred.disconnect(self.report_port_error)
+            connection.close()

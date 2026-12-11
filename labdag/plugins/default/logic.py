@@ -15,26 +15,27 @@ TESTS = {
     "=": operator.eq,
     "≠": operator.ne,
 }
-# A value of any type from a link, or a Number or a Text by hand.
+# A value of any type from a wire, or a Number or a Text by hand.
 VALUE = ld.Number | ld.Text | ld.Any
 
 
 class IF(ld.Node):
-    """Tests one value against another."""
+    """Tests the first value against the second."""
 
     KIND = "labdag.if"
-    a = ld.In(VALUE, is_required=True)
+    first = ld.In(VALUE, is_required=True)
     test = ld.In(ld.Text, ">", choices=tuple(TESTS), is_required=True)
-    b = ld.In(VALUE, is_required=True)
+    second = ld.In(VALUE, is_required=True)
     out = ld.Out(ld.Bool)
 
     def update(self, _ports: set[str]):
         try:
-            self.out = bool(TESTS[self.test](self.a, self.b))
+            self.out = bool(TESTS[self.test](self.first, self.second))
         except TypeError:
-            raise ValueError(f"{self.type_name('a')} and {self.type_name('b')} are incomparable.") from None
+            first, second = self.name_input_type("first"), self.name_input_type("second")
+            raise ValueError(f"{first} and {second} are incomparable.") from None
 
-    def type_name(self, port: str) -> str:
+    def name_input_type(self, port: str) -> str:
         """Names the type of the value on an input."""
         if self.is_wired(port):
             return self.graph.resolve(self, port).name
@@ -47,7 +48,7 @@ class AND(LogicGate):
     KIND = "labdag.and"
 
     def is_true(self) -> bool:
-        return self.a and self.b
+        return self.first and self.second
 
 
 class OR(LogicGate):
@@ -56,7 +57,7 @@ class OR(LogicGate):
     KIND = "labdag.or"
 
     def is_true(self) -> bool:
-        return self.a or self.b
+        return self.first or self.second
 
 
 class XOR(LogicGate):
@@ -65,7 +66,7 @@ class XOR(LogicGate):
     KIND = "labdag.xor"
 
     def is_true(self) -> bool:
-        return self.a != self.b
+        return self.first != self.second
 
 
 class NAND(LogicGate):
@@ -74,7 +75,7 @@ class NAND(LogicGate):
     KIND = "labdag.nand"
 
     def is_true(self) -> bool:
-        return not (self.a and self.b)
+        return not (self.first and self.second)
 
 
 class NOR(LogicGate):
@@ -83,7 +84,7 @@ class NOR(LogicGate):
     KIND = "labdag.nor"
 
     def is_true(self) -> bool:
-        return not (self.a or self.b)
+        return not (self.first or self.second)
 
 
 class XNOR(LogicGate):
@@ -92,7 +93,7 @@ class XNOR(LogicGate):
     KIND = "labdag.xnor"
 
     def is_true(self) -> bool:
-        return self.a == self.b
+        return self.first == self.second
 
 
 class NOT(ld.Node):

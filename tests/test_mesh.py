@@ -66,12 +66,12 @@ def test_mesh_file_picker_reloads_the_file_and_keeps_it_after_a_failed_import(
     surface = mesh.sent["out"]
     assert isinstance(surface, spatial.Mesh)
     assert len(surface.faces) == 12
-    saved = json.loads(json.dumps(graph.dump()))
-    assert saved["nodes"][0]["files"] == {"value": str(path)}
-    assert "value" not in saved["nodes"][0]["values"]
+    saved_graph = json.loads(json.dumps(graph.dump()))
+    assert saved_graph["nodes"][0]["files"] == {"value": str(path)}
+    assert "value" not in saved_graph["nodes"][0]["values"]
     path.write_text("v 0 0 8\nv 6 0 8\nv 0 4 8\nf 1 2 3\n", encoding="ascii")
     restored = Graph(failed=pytest.fail)
-    mesh, cube = restored.load(saved, [geometry.Mesh, geometry.Cube])
+    mesh, cube = restored.load(saved_graph, [geometry.Mesh, geometry.Cube])
     assert isinstance(mesh, geometry.Mesh)
     restored.play()
     restored.flush()
@@ -79,7 +79,7 @@ def test_mesh_file_picker_reloads_the_file_and_keeps_it_after_a_failed_import(
     restored.flush()
     surface = mesh.sent["out"]
     assert isinstance(surface, spatial.Mesh)
-    center = surface.center()
+    center = surface.find_center()
     assert center is not None
     assert center.z == pytest.approx(8)
     restored.set_file(mesh, "value", "")
@@ -163,10 +163,10 @@ def test_cube_to_mesh_to_mask_and_graph_reload():
         assert silhouette.geometry.area == pytest.approx(36)
         assert silhouette.geometry.bounds == bounds
 
-    saved = json.loads(json.dumps(graph.dump()))
-    assert not saved["nodes"][3]["values"]
+    saved_graph = json.loads(json.dumps(graph.dump()))
+    assert not saved_graph["nodes"][3]["values"]
     loaded = Graph(failed=pytest.fail)
-    _, _, _, rebuilt, _, mask = loaded.load(saved, classes)
+    _, _, _, rebuilt, _, mask = loaded.load(saved_graph, classes)
     assert isinstance(mask, Mask)
     loaded.play()
     loaded.flush()
@@ -225,7 +225,7 @@ def test_sphere_tessellation_is_closed_with_outward_normals(resolution: int):
     center = spatial.Point3D(3, 1, -4)
     sphere = spatial.Sphere(center, 2.5, resolution)
     mesh = sphere.mesh
-    assert sphere.center() is center
+    assert sphere.find_center() is center
     assert sphere.radius == 2.5
     np.testing.assert_allclose(np.linalg.norm(mesh.vertices - center.xyz, axis=1), sphere.radius)
     first, second, third = mesh.vertices[mesh.faces].transpose(1, 0, 2)
@@ -259,10 +259,10 @@ def test_mesh_surface_centroid_and_projection_preserve_hole_and_separate_part():
     assert not geo.is_covering(silhouette, geo.Point(3, 3))
     assert geo.is_covering(silhouette, geo.Point(8.5, 0.5))
     assert mesh.project("XZ").points == ()
-    center = mesh.center()
+    center = mesh.find_center()
     assert center is not None
     assert center.z == pytest.approx(18 / 34)
-    assert spatial.Mesh([], []).center() is None
+    assert spatial.Mesh([], []).find_center() is None
 
 
 def test_local_mesh_and_point_distance_survive_reload_and_recover_after_bad_face():
@@ -273,8 +273,8 @@ def test_local_mesh_and_point_distance_survive_reload_and_recover_after_bad_face
     mesh.faces = "[[0, 1, 2]]"
     graph.connect(mesh, "out", center, "shape")
     assert graph.resolve(center, "out") == spatial.Point3DType
-    distance.a = spatial.Point3D(1, 1, 1)
-    graph.connect(center, "out", distance, "b")
+    distance.first = spatial.Point3D(1, 1, 1)
+    graph.connect(center, "out", distance, "second")
     graph.play()
     graph.flush()
     assert distance.sent["out"] == 4
@@ -341,7 +341,7 @@ def test_mesh_preview_in_the_canvas_orbits_zooms_and_tracks_paused_edits(app: QA
     assert preview.grab().toImage() != before
 
     location = view.viewport_widget.mapFromGlobal(preview.mapToGlobal(spot))
-    aimed = view.wheel_target_at(location)
+    aimed = view.find_wheel_target(location)
     assert aimed is not None
     assert aimed[0] is preview
     transform = view.transform()

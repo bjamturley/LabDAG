@@ -25,18 +25,18 @@ class Shape(GeometryNode):
     points = ld.Out(ld.List)
 
     def construct(self) -> geo.Shape:
-        points = tuple(point for row in self.vertices if isinstance(point := row.point, geo.Point))
-        return self.shape_class(points)
+        entered = (entry.point for entry in self.vertices)
+        return self.shape_class(tuple(point for point in entered if isinstance(point, geo.Point)))
 
     def send_components(self, value: object):
         self.points = value.to_list() if isinstance(value, geo.Point | geo.Shape) else None
 
 
-def bounded(kind_id: str, shape_class: type[geo.Shape]) -> type[GeometryNode]:
+def make_bounded_shape(kind: str, shape_class: type[geo.Shape]) -> type[GeometryNode]:
     """Returns a node class that accepts the shape or constructs it from opposite corners of its bounding box."""
 
     class Bounded(GeometryNode):
-        KIND = kind_id
+        KIND = kind
         editor_type = BoundsEditor
         value = geo.GeometryInput(shape_class.wire_type)
         top_corner = geo.GeometryInput(geo.PointType)
@@ -50,7 +50,7 @@ def bounded(kind_id: str, shape_class: type[geo.Shape]) -> type[GeometryNode]:
                 return None
             return shape_class((self.top_corner, self.bottom_corner))
 
-        def send_components(self, value: object) -> None:
+        def send_components(self, value: object):
             self.top_corner_out, self.bottom_corner_out = value.points if isinstance(value, geo.Shape) else (None, None)
 
     Bounded.__name__ = shape_class.__name__
@@ -58,8 +58,8 @@ def bounded(kind_id: str, shape_class: type[geo.Shape]) -> type[GeometryNode]:
     return Bounded
 
 
-Box = bounded("labdag.box", geo.Box)
-Ellipse = bounded("labdag.ellipse", geo.Ellipse)
+Box = make_bounded_shape("labdag.box", geo.Box)
+Ellipse = make_bounded_shape("labdag.ellipse", geo.Ellipse)
 
 
 class Line(Shape):
@@ -134,7 +134,7 @@ class Cube(MeshObject):
         return spatial.Cube(self.center, self.side)
 
     def send_components(self, value: object):
-        self.center_out = value.center() if isinstance(value, spatial.Cube) else None
+        self.center_out = value.find_center() if isinstance(value, spatial.Cube) else None
         self.side_out = value.side if isinstance(value, spatial.Cube) else None
 
 
@@ -157,7 +157,7 @@ class Sphere(MeshObject):
         return spatial.Sphere(self.center, self.radius, self.resolution)
 
     def send_components(self, value: object):
-        self.center_out = value.center() if isinstance(value, spatial.Sphere) else None
+        self.center_out = value.find_center() if isinstance(value, spatial.Sphere) else None
         self.radius_out = value.radius if isinstance(value, spatial.Sphere) else None
         self.resolution_out = value.resolution if isinstance(value, spatial.Sphere) else None
 

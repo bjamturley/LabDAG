@@ -11,7 +11,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from labdag import types
-from labdag.node import Missing, Node, node_kinds, raise_failure
+from labdag.node import Missing, Node, index_node_kinds, raise_failure
 from labdag.ports import In, Out
 
 if TYPE_CHECKING:
@@ -43,17 +43,17 @@ def from_relative_path(path: str, folder: str | os.PathLike[str] | None) -> str:
 
 
 def dump(graph: Graph, nodes: list[Node] | None = None, folder: str | os.PathLike[str] | None = None) -> dict:
-    """Serialize selected nodes, internal links, local inputs, and relative file paths."""
+    """Serialize selected nodes, internal wires, local inputs, and relative file paths."""
     nodes = graph.nodes if nodes is None else nodes
     # Raises for a class without a plugin-qualified KIND and for two classes that share a KIND.
-    node_kinds(dict.fromkeys(type(node) for node in nodes if not isinstance(node, Missing)))
+    index_node_kinds(dict.fromkeys(type(node) for node in nodes if not isinstance(node, Missing)))
     index = {node: number for number, node in enumerate(nodes)}
 
     def encode_inputs(node: Node) -> Iterator[tuple[str, object]]:
         for name, port in node.inputs.items():
             if not port.should_persist or node.values[name] is None or name in node.files:
                 continue
-            if any(source in index for source, _ in graph.sources(node, name)):
+            if any(source in index for source, _ in graph.find_sources(node, name)):
                 continue
             try:
                 value = port.encode(node.values[name])
@@ -84,9 +84,9 @@ def dump(graph: Graph, nodes: list[Node] | None = None, folder: str | os.PathLik
     return {
         "version": VERSION,
         "nodes": [dump_node(node) for node in nodes],
-        "links": [
+        "wires": [
             [index[source], out, index[target], port]
-            for source, out, target, port in graph.links
+            for source, out, target, port in graph.wires
             if source in index and target in index
         ],
     }
@@ -98,7 +98,7 @@ def load(
     classes: Iterable[type[Node]],
     folder: str | os.PathLike[str] | None = None,
 ) -> list[Node]:
-    """Restore the serialized nodes and links and return the nodes in their saved order.
+    """Restore the serialized nodes and wires and return the nodes in their saved order.
 
     Use the supplied classes to construct nodes. Create a Missing node for each unknown
     kind. If the caller supplies a folder, resolve relative file paths against it.
@@ -106,9 +106,9 @@ def load(
     version = saved_graph.get("version")
     if type(version) is not int or version != VERSION:
         raise ValueError(f"Expected graph format {VERSION}, received {version!r}.")
-    kinds = node_kinds(classes)
+    kinds = index_node_kinds(classes)
     ends = {}
-    for source, out, target, port in saved_graph["links"]:
+    for source, out, target, port in saved_graph["wires"]:
         ends.setdefault((target, In), []).append(port)
         ends.setdefault((source, Out), []).append(out)
 
@@ -139,8 +139,8 @@ def load(
     notice = f"No plugin provides {', '.join(absent)}." if absent else None
     if notice and graph.failed is raise_failure:
         raise_failure(notice)
-    links = [(nodes[source], out, nodes[target], port) for source, out, target, port in saved_graph["links"]]
-    graph.attach(nodes, links)
+    wires = [(nodes[source], out, nodes[target], port) for source, out, target, port in saved_graph["wires"]]
+    graph.attach(nodes, wires)
     for node, saved in zip(nodes, saved_graph["nodes"], strict=True):
         if not isinstance(node, Missing):
             for port in saved["values"]:

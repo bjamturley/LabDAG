@@ -9,7 +9,7 @@ from scipy import stats
 
 import labdag as ld
 from labdag.graph import Graph, NodeT
-from labdag.node import Node
+from labdag.node import Node, raise_failure
 from labdag.plugins.default._stats import Outcome
 from labdag.plugins.default.functions import stats as nodes
 from labdag.plugins.default.objects import Array, List
@@ -17,7 +17,7 @@ from labdag.tables import Table
 from labdag.ui.window import Window
 
 
-def run(kind: type[NodeT], *, failed: Callable | None = None, **inputs: object) -> NodeT:
+def run(kind: type[NodeT], *, failed: Callable[[str], None] = raise_failure, **inputs: object) -> NodeT:
     graph = Graph(failed=failed)
     node = graph.add(kind)
     for name, value in inputs.items():
@@ -28,7 +28,7 @@ def run(kind: type[NodeT], *, failed: Callable | None = None, **inputs: object) 
 
 
 def assert_test(node: Node, outcome: Outcome):
-    assert not node.graph.failures()
+    assert not node.graph.copy_failures()
     assert node.sent == pytest.approx({"statistic": outcome.statistic, "p_value": outcome.pvalue})
 
 
@@ -50,7 +50,7 @@ def test_stats_search_adds_nodes_from_the_functions_menu():
         assert match.data(Qt.ItemDataRole.AccessibleDescriptionRole) == "Functions / Stats"
         window.search.choose(match)
         assert type(window.scene.graph.nodes[-1]) is kind
-        assert window.scene.title(window.scene.graph.nodes[-1]) == title
+        assert window.scene.read_title(window.scene.graph.nodes[-1]) == title
     window.close()
 
 
@@ -68,7 +68,7 @@ def test_percentiles_and_sd_recompute_on_the_same_wire():
     rank.score = 2
     graph.play()
     graph.flush()
-    assert not graph.failures()
+    assert not graph.copy_failures()
     assert percentile.sent["out"] == 2
     assert rank.sent["out"] == 62.5
     assert sd.sent["out"] == pytest.approx(np.sqrt(22 / 3))
@@ -217,7 +217,7 @@ def test_all_group_rows_contribute(
     assert_test(node, outcome)
     node.groups[-1].sample = None
     node.graph.flush()
-    assert not node.graph.failures()
+    assert not node.graph.copy_failures()
     assert node.sent == {"statistic": None, "p_value": None}
 
 
@@ -245,7 +245,7 @@ def test_all_group_rows_contribute(
 def test_invalid_data_clears_the_result_and_reports_the_error(kind: type[Node], inputs: dict, error: str):
     errors = []
     node = run(kind, failed=errors.append, **inputs)
-    assert errors == [node.graph.failures()[node, "update"]]
+    assert errors == [node.graph.copy_failures()[node, "update"]]
     assert error in errors[0]
     assert node.sent == dict.fromkeys(node.outputs)
 
@@ -264,14 +264,14 @@ def test_paired_results_clear_on_error_and_recover_through_wires():
     graph.send(second, "value", [3, 1])
     graph.flush()
     assert test.sent == {"statistic": None, "p_value": None}
-    failure = graph.failures()[test, "update"]
+    failure = graph.copy_failures()[test, "update"]
     assert "same length" in failure
     graph.send(second, "value", THIRD_SAMPLE)
     graph.flush()
     assert_test(test, stats.ttest_rel(FIRST_SAMPLE, THIRD_SAMPLE))
     graph.disconnect(second, "out", test, "second_sample")
     graph.flush()
-    assert not graph.failures()
+    assert not graph.copy_failures()
     assert test.sent == {"statistic": None, "p_value": None}
     assert errors == [failure]
     assert errors[0].node is test

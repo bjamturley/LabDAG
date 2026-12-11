@@ -7,13 +7,12 @@ import numpy as np
 import scipy
 
 import labdag as ld
-from labdag.plugins.default._stats import HypothesisTest, Outcome, SampleStatistic, matched, to_numbers, to_sample
+from labdag.plugins.default._stats import HypothesisTest, Outcome, SampleStatistic, pair_samples, to_numbers, to_sample
 from labdag.tables import Table
+from labdag.types import MATRIX_DIMENSIONS
 
 from .arrays import COLLECTION, SEQUENCE
 
-# The axes of a count table: one per categorical variable.
-CONTINGENCY_DIMENSIONS = 2
 # SciPy's Fisher exact test takes a 2 by 2 count table.
 FISHER_TABLE_SHAPE = (2, 2)
 # A sample variance needs two observations.
@@ -22,11 +21,13 @@ VARIANCE_OBSERVATIONS = 2
 SPEARMAN_PAIRS = 3
 # SciPy's Shapiro-Wilk test needs three observations.
 SHAPIRO_OBSERVATIONS = 3
-# The fewest subjects that the Friedman node accepts.
+# With one subject, the Friedman statistic equals the number of conditions minus one for any observations,
+# so the test needs two subjects to depend on the data.
 FRIEDMAN_SUBJECTS = 2
 
 
-def alternative() -> ld.In[str]:
+def make_alternative_input() -> ld.In[str]:
+    """Returns the input that chooses the alternative hypothesis."""
     return ld.In(ld.Text, "two-sided", choices=("two-sided", "less", "greater"), is_required=True)
 
 
@@ -79,11 +80,11 @@ class Correlation(HypothesisTest):
     x = ld.In(COLLECTION)
     y = ld.In(COLLECTION)
     method = ld.In(ld.Text, "Pearson", choices=("Pearson", "Spearman", "Kendall"), is_required=True)
-    alternative = alternative()
+    alternative = make_alternative_input()
 
     def calculate(self) -> Outcome:
         minimum = SPEARMAN_PAIRS if self.method == "Spearman" else VARIANCE_OBSERVATIONS
-        x, y = matched(to_sample(self.x, minimum), to_sample(self.y, minimum))
+        x, y = pair_samples(to_sample(self.x, minimum), to_sample(self.y, minimum))
         if np.all(x == x[0]) or np.all(y == y[0]):
             raise ValueError("Correlation needs variation in both samples.")
         methods = {
@@ -101,7 +102,7 @@ class OneSampleTTest(HypothesisTest):
     TITLE = "One-Sample t-test"
     array = ld.In(COLLECTION)
     mean = ld.In(ld.Number)
-    alternative = alternative()
+    alternative = make_alternative_input()
 
     def calculate(self) -> Outcome:
         # update() calls calculate while every input holds a value.
@@ -119,7 +120,7 @@ class IndependentTTest(HypothesisTest):
     first_sample = ld.In(COLLECTION)
     second_sample = ld.In(COLLECTION)
     method = ld.In(ld.Text, "Welch", choices=("Welch", "Student"), is_required=True)
-    alternative = alternative()
+    alternative = make_alternative_input()
 
     def calculate(self) -> Outcome:
         return scipy.stats.ttest_ind(
@@ -137,10 +138,10 @@ class PairedTTest(HypothesisTest):
     TITLE = "Paired t-test"
     first_sample = ld.In(COLLECTION)
     second_sample = ld.In(COLLECTION)
-    alternative = alternative()
+    alternative = make_alternative_input()
 
     def calculate(self) -> Outcome:
-        first_sample, second_sample = matched(
+        first_sample, second_sample = pair_samples(
             to_sample(self.first_sample, VARIANCE_OBSERVATIONS), to_sample(self.second_sample, VARIANCE_OBSERVATIONS)
         )
         return scipy.stats.ttest_rel(
@@ -155,7 +156,7 @@ class MannWhitneyU(HypothesisTest):
     TITLE = "Mann-Whitney U"
     first_sample = ld.In(COLLECTION)
     second_sample = ld.In(COLLECTION)
-    alternative = alternative()
+    alternative = make_alternative_input()
 
     def calculate(self) -> Outcome:
         return scipy.stats.mannwhitneyu(
@@ -173,10 +174,10 @@ class WilcoxonSignedRank(HypothesisTest):
     TITLE = "Wilcoxon Signed-Rank"
     first_sample = ld.In(COLLECTION)
     second_sample = ld.In(COLLECTION)
-    alternative = alternative()
+    alternative = make_alternative_input()
 
     def calculate(self) -> Outcome:
-        first_sample, second_sample = matched(to_sample(self.first_sample), to_sample(self.second_sample))
+        first_sample, second_sample = pair_samples(to_sample(self.first_sample), to_sample(self.second_sample))
         return scipy.stats.wilcoxon(
             first_sample.astype(float, copy=False) - second_sample, alternative=self.alternative
         )
@@ -189,7 +190,7 @@ class KolmogorovSmirnov(HypothesisTest):
     TITLE = "Two-Sample Kolmogorov-Smirnov"
     first_sample = ld.In(COLLECTION)
     second_sample = ld.In(COLLECTION)
-    alternative = alternative()
+    alternative = make_alternative_input()
 
     def calculate(self) -> Outcome:
         return scipy.stats.ks_2samp(
@@ -207,7 +208,7 @@ class OneWayANOVA(HypothesisTest):
 
     def calculate(self) -> Outcome:
         is_welch = self.method == "Welch"
-        groups = [to_sample(row.sample, VARIANCE_OBSERVATIONS if is_welch else 1) for row in self.groups]
+        groups = [to_sample(entry.sample, VARIANCE_OBSERVATIONS if is_welch else 1) for entry in self.groups]
         return scipy.stats.f_oneway(*groups, equal_var=not is_welch)
 
 
@@ -219,7 +220,7 @@ class KruskalWallis(HypothesisTest):
     groups = ld.Stack(minimum=2, sample=ld.In(COLLECTION))
 
     def calculate(self) -> Outcome:
-        return scipy.stats.kruskal(*(to_sample(row.sample) for row in self.groups))
+        return scipy.stats.kruskal(*(to_sample(entry.sample) for entry in self.groups))
 
 
 class Friedman(HypothesisTest):
@@ -229,7 +230,7 @@ class Friedman(HypothesisTest):
     groups = ld.Stack(minimum=3, sample=ld.In(COLLECTION))
 
     def calculate(self) -> Outcome:
-        groups = matched(*(to_sample(row.sample, FRIEDMAN_SUBJECTS) for row in self.groups))
+        groups = pair_samples(*(to_sample(entry.sample, FRIEDMAN_SUBJECTS) for entry in self.groups))
         return scipy.stats.friedmanchisquare(*groups)
 
 
@@ -255,7 +256,7 @@ class Levene(HypothesisTest):
     center = ld.In(ld.Text, "Median", choices=("Median", "Mean"), is_required=True)
 
     def calculate(self) -> Outcome:
-        groups = [to_sample(row.sample, VARIANCE_OBSERVATIONS) for row in self.groups]
+        groups = [to_sample(entry.sample, VARIANCE_OBSERVATIONS) for entry in self.groups]
         return scipy.stats.levene(*groups, center=self.center.lower())
 
 
@@ -270,7 +271,7 @@ def to_contingency(value: object) -> np.ndarray:
     if isinstance(value, Table):
         value = np.asarray(list(value.columns.values())).T
     counts = to_counts(value)
-    if counts.ndim != CONTINGENCY_DIMENSIONS or min(counts.shape) <= 1:
+    if counts.ndim != MATRIX_DIMENSIONS or min(counts.shape) <= 1:
         raise ValueError("Use a count table with at least two rows and two columns.")
     if not counts.any(axis=0).all() or not counts.any(axis=1).all():
         raise ValueError("Each row and column needs a positive total.")
@@ -297,11 +298,11 @@ class ChiSquareGoodnessOfFit(HypothesisTest):
     observed = ld.In(COLLECTION)
     expected = ld.In(COLLECTION)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.optional_inputs = ("expected",)
 
-    def relinked(self):
+    def rewired(self):
         optional = () if self.is_wired("expected") else ("expected",)
         if self.optional_inputs != optional:
             self.optional_inputs = optional
@@ -325,7 +326,7 @@ class FisherExact(HypothesisTest):
     KIND = "labdag.fisher_exact"
     TITLE = "Fisher's Exact Test"
     observed = ld.In(SEQUENCE)
-    alternative = alternative()
+    alternative = make_alternative_input()
 
     def calculate(self) -> Outcome:
         table = to_contingency(self.observed)
@@ -341,7 +342,7 @@ class BinomialTest(HypothesisTest):
     successes = ld.In(ld.Number, None)
     trials = ld.In(ld.Number, None)
     probability = ld.In(ld.Number, 0.5, low=0, high=1, has_slider=True)
-    alternative = alternative()
+    alternative = make_alternative_input()
 
     def calculate(self) -> Outcome:
         # update() calls calculate while every input holds a value.

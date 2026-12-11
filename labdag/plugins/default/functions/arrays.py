@@ -9,6 +9,7 @@ import numpy as np
 
 import labdag as ld
 from labdag.tables import Name, Table, TableType, offer_names
+from labdag.types import NUMERIC_DTYPE_KINDS
 
 COLLECTION = ld.Array | ld.List
 SEQUENCE = COLLECTION | TableType
@@ -23,10 +24,10 @@ def to_sequence(value: object) -> list | Table | np.ndarray:
     raise ValueError("Expected a list, array, or table.")
 
 
-def build_function(
-    kind_id: str,
+def make_function(
+    kind: str,
     name: str,
-    kind: ld.DataType,
+    wire_type: ld.DataType,
     apply: Callable,
     summary: str,
     *,
@@ -34,30 +35,30 @@ def build_function(
     is_numeric: bool = False,
     should_skip_empty: bool = False,
 ) -> type[ld.Node]:
-    """Builds a collection function. Numeric functions reduce all elements."""
+    """Returns a node class that applies a function to a collection. Numeric functions reduce all elements."""
 
     class Function(ld.Node):
-        KIND = kind_id
+        KIND = kind
         array = ld.In(accepts, is_required=True)
-        out = ld.Out(kind, like="array" if kind == ld.Any else None)
+        out = ld.Out(wire_type, like="array" if wire_type == ld.Any else None)
 
-        def update(self, _ports: set[str]) -> None:
+        def update(self, _ports: set[str]):
             values = to_sequence(self.array)
             if is_numeric and isinstance(values, list):
                 values = np.asarray(values)
-                if values.dtype.kind not in "biuf":
+                if values.dtype.kind not in NUMERIC_DTYPE_KINDS:
                     raise ValueError(f"{name} expects a list of numbers.")
             if should_skip_empty and isinstance(values, np.ndarray) and not values.size:
                 return
             applied = apply(values)
-            self.out = float(applied) if kind == ld.Number else applied
+            self.out = float(applied) if wire_type == ld.Number else applied
 
     Function.__name__ = name
     Function.__doc__ = summary
     return Function
 
 
-Length = build_function(
+Length = make_function(
     "labdag.length",
     "Length",
     ld.Number,
@@ -85,11 +86,11 @@ class Iterator(ld.Node):
     key = ld.Out(ld.Any)
     value = ld.Out(ld.Any)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.index = 0
 
-    def hidden_ports(self) -> set[str]:
+    def find_hidden_ports(self) -> set[str]:
         hidden = {"out"} if isinstance(self.sequence, dict) else {"key", "value"}
         if not self.step:
             hidden.add("trigger")
@@ -104,7 +105,9 @@ class Iterator(ld.Node):
         sequence = self.sequence
         if not self.enabled or sequence is None:
             return
-        if "trigger" not in ports if self.step else ports == {"trigger"}:
+        if self.step and "trigger" not in ports:
+            return
+        if not self.step and ports == {"trigger"}:
             return
         keys = list(sequence) if isinstance(sequence, dict) else None
         values = list(sequence.values()) if isinstance(sequence, dict) else to_sequence(sequence)
@@ -129,7 +132,8 @@ class Iterator(ld.Node):
 class Get(ld.Node):
     """Read a list item, array row, table row, or record field.
 
-    Negative indexes count from the end. Field offers the text names of a record.
+    Negative indexes count from the end. Get waits while the input is empty. Field offers the
+    text names of a record.
     """
 
     KIND = "labdag.get"
@@ -138,7 +142,7 @@ class Get(ld.Node):
     field = Name()
     out = ld.Out(ld.Any)
 
-    def hidden_ports(self) -> set[str]:
+    def find_hidden_ports(self) -> set[str]:
         return {"index"} if isinstance(self.array, dict) else {"field"}
 
     def update(self, _ports: set[str]):
@@ -151,8 +155,12 @@ class Get(ld.Node):
                 self.out = self.array[self.field]
         elif self.array is not None and self.index is not None:
             values = to_sequence(self.array)
-            if -len(values) <= self.index < len(values):
-                self.out = values[int(self.index)]
+            count = len(values)
+            if not count:
+                return
+            if not float(self.index).is_integer() or not -count <= self.index < count:
+                raise ValueError(f"Choose a whole index from {-count} to {count - 1}.")
+            self.out = values[int(self.index)]
 
 
 class Slice(ld.Node):
@@ -200,22 +208,22 @@ class Join(ld.Node):
             self.out = np.concatenate(blocks) if blocks else np.empty(0)
 
 
-Sort = build_function(
+Sort = make_function(
     "labdag.sort_array",
     "Sort",
     ld.Any,
     lambda values: sorted(values) if isinstance(values, list) else np.sort(values),
     "Sorts comparable list items or sorts an array along its last axis.",
 )
-Reverse = build_function(
+Reverse = make_function(
     "labdag.reverse",
     "Reverse",
     ld.Any,
     lambda values: values[::-1],
     "Reverses list items or array rows.",
 )
-Sum = build_function("labdag.sum", "Sum", ld.Number, np.sum, "Sums numeric elements.", is_numeric=True)
-Mean = build_function(
+Sum = make_function("labdag.sum", "Sum", ld.Number, np.sum, "Sums numeric elements.", is_numeric=True)
+Mean = make_function(
     "labdag.mean",
     "Mean",
     ld.Number,

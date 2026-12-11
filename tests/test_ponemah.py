@@ -32,16 +32,16 @@ PRESSURE = (
 )
 
 
-def frame(*messages: str) -> bytes:
+def encode_messages(*messages: str) -> bytes:
     """Writes messages as Ponemah sends them: each after its length in two bytes."""
     return b"".join(len(message).to_bytes(2, "big") + message.encode() for message in messages)
 
 
-def header(channel: int, subject: str | int) -> str:
+def make_header(channel: int, subject: str | int) -> str:
     return f"1;{channel};;HD-X11 ({subject});1;Pressure;BP;{PRESSURE}"
 
 
-def line(channel: int, **values: object) -> str:
+def make_line(channel: int, **values: object) -> str:
     """Writes a line of a pressure channel. A parameter without a value gets a zero."""
     start = {"ElapsedTime": "0000:00:15.0", "RealTime": "08/19/2026 18:04:51", "Event": ""}
     filled = start | {name: str(value) for name, value in values.items()}
@@ -67,7 +67,7 @@ def server(monkeypatch: pytest.MonkeyPatch):
         yield listener
 
 
-def reader(graph: Graph, server: socket.socket, *names: str) -> Ponemah:
+def add_reader(graph: Graph, server: socket.socket, *names: str) -> Ponemah:
     """Adds a node that reads the server and has a parameter of each name."""
     node = graph.add(Ponemah, {"parameters": list(range(len(names)))})
     node.host, node.port = "127.0.0.1", float(server.getsockname()[1])
@@ -83,14 +83,14 @@ def accept(server: socket.socket) -> socket.socket:
     return client
 
 
-def stream_of(node: Ponemah) -> Stream:
+def find_stream(node: Ponemah) -> Stream:
     """Returns the stream that a node reads."""
     stream = node.stream
     assert stream is not None
     return stream
 
 
-def run(graph: Graph, condition: Callable[[], object]):
+def wait_for(graph: Graph, condition: Callable[[], object]):
     """Runs the graph until a condition holds."""
     deadline = time.monotonic() + 5
     while not condition():
@@ -113,12 +113,12 @@ def test_ponemah_offers_each_number_of_a_pressure_line(server: socket.socket):
     assert new.parameters[0].name == LABELS["Mean"]
     assert "received 'Sys'" in errors.pop()
     graph.remove(new)
-    node = reader(graph, server, *names)
+    node = add_reader(graph, server, *names)
     graph.play()
     client = accept(server)
     numbers = dict(zip(names, range(1, 26), strict=True))
-    client.sendall(frame(header(0, 1228044), line(0, **numbers)))
-    run(graph, lambda: "received" in node.sent)
+    client.sendall(encode_messages(make_header(0, 1228044), make_line(0, **numbers)))
+    wait_for(graph, lambda: "received" in node.sent)
     assert [node.sent[f"parameters.{key}.out"] for key in range(25)] == list(numbers.values())
     assert errors == []
     graph.pause()
@@ -128,22 +128,22 @@ def test_ponemah_sends_the_values_of_each_line_in_both_formats(server: socket.so
     assert all(len(message) == length for message, length in (NOTE | COMMAS).items())
     errors = []
     graph = Graph(failed=errors.append)
-    node, counter = reader(graph, server, "Num", "ET"), graph.add(Counter)
+    node, counter = add_reader(graph, server, "Num", "ET"), graph.add(Counter)
     graph.connect(node, "received", counter, "trigger")
     graph.play()
     client = accept(server)
-    run(graph, lambda: node.sent.get("connected"))
+    wait_for(graph, lambda: node.sent.get("connected"))
     assert counter.count == 0
-    sent = frame(*NOTE)
+    sent = encode_messages(*NOTE)
     client.sendall(sent[:150])
     time.sleep(0.05)
     client.sendall(sent[150:])
-    run(graph, lambda: counter.count == 1)
+    wait_for(graph, lambda: counter.count == 1)
     assert (node.sent["parameters.0.out"], node.sent["parameters.1.out"]) == (2.0, 1000.0)
     node.channel = "CHN1"
     node.parameters[0].name, node.parameters[1].name = LABELS["Mean"], LABELS["Num"]
-    client.sendall(frame(*COMMAS, *list(NOTE)[1:], *list(COMMAS)[1:]))
-    run(graph, lambda: counter.count == 3)
+    client.sendall(encode_messages(*COMMAS, *list(NOTE)[1:], *list(COMMAS)[1:]))
+    wait_for(graph, lambda: counter.count == 3)
     assert (node.sent["parameters.0.out"], node.sent["parameters.1.out"]) == (0.58, 14.0)
     assert errors == []
     graph.pause()
@@ -152,21 +152,21 @@ def test_ponemah_sends_the_values_of_each_line_in_both_formats(server: socket.so
 
 def test_ponemah_nodes_share_a_connection_and_each_reads_its_subject(server: socket.socket):
     graph = Graph()
-    first, second = (reader(graph, server, "Mean", "HR") for _ in range(2))
+    first, second = (add_reader(graph, server, "Mean", "HR") for _ in range(2))
     first.subject, second.subject = "1228044", "1228045"
     graph.play()
     client = accept(server)
-    client.sendall(frame(header(0, 1228044), header(1, 1228045)))
-    client.sendall(frame(line(0, Mean=93.5, HR=410), line(1, Mean=101.25, HR=388)))
-    run(graph, lambda: "received" in first.sent and "received" in second.sent)
+    client.sendall(encode_messages(make_header(0, 1228044), make_header(1, 1228045)))
+    client.sendall(encode_messages(make_line(0, Mean=93.5, HR=410), make_line(1, Mean=101.25, HR=388)))
+    wait_for(graph, lambda: "received" in first.sent and "received" in second.sent)
     assert (first.sent["parameters.0.out"], first.sent["parameters.1.out"]) == (93.5, 410.0)
     assert (second.sent["parameters.0.out"], second.sent["parameters.1.out"]) == (101.25, 388.0)
-    late = reader(graph, server, "Sys")
-    run(graph, lambda: late.sent.get("connected"))
+    late = add_reader(graph, server, "Sys")
+    wait_for(graph, lambda: late.sent.get("connected"))
     late.subject = "1228045"
     graph.flush()
-    client.sendall(frame(line(1, Sys=131)))
-    run(graph, lambda: "received" in late.sent)
+    client.sendall(encode_messages(make_line(1, Sys=131)))
+    wait_for(graph, lambda: "received" in late.sent)
     assert late.sent["parameters.0.out"] == 131.0
     server.settimeout(0.2)
     with pytest.raises(TimeoutError):
@@ -177,23 +177,23 @@ def test_ponemah_nodes_share_a_connection_and_each_reads_its_subject(server: soc
 def test_ponemah_reports_a_line_that_lacks_a_number_for_a_parameter(server: socket.socket):
     errors = []
     graph = Graph(failed=errors.append)
-    node = reader(graph, server, "Mean", "Sys")
+    node = add_reader(graph, server, "Mean", "Sys")
     graph.play()
     client = accept(server)
-    client.sendall(frame(*COMMAS))
-    run(graph, lambda: errors)
+    client.sendall(encode_messages(*COMMAS))
+    wait_for(graph, lambda: errors)
     listed = "ElapsedTime, RealTime, Num, Mean, RMax, RMin, Period, BPM, Area, TA, NPMN"
     assert errors[0] == f"Ponemah: CHN1 has no Sys. It has {listed}."
     node.channel = "Pressure"
-    client.sendall(frame(header(1, 1228044), line(1, Mean="")))
-    run(graph, lambda: len(errors) == 2)
+    client.sendall(encode_messages(make_header(1, 1228044), make_line(1, Mean="")))
+    wait_for(graph, lambda: len(errors) == 2)
     assert errors[1] == "Ponemah: could not convert string to float: ''"
-    client.sendall(frame(line(1, Mean=93.5) + ";7"))
-    run(graph, lambda: len(errors) == 3)
+    client.sendall(encode_messages(make_line(1, Mean=93.5) + ";7"))
+    wait_for(graph, lambda: len(errors) == 3)
     assert errors[2] == "Ponemah: Pressure sent 29 values for 28 parameters."
     assert "received" not in node.sent
-    client.sendall(frame(line(1, Mean=93.5, Sys=120)))
-    run(graph, lambda: "received" in node.sent)
+    client.sendall(encode_messages(make_line(1, Mean=93.5, Sys=120)))
+    wait_for(graph, lambda: "received" in node.sent)
     assert node.sent["parameters.1.out"] == 120.0
     assert len(errors) == 3
     graph.pause()
@@ -201,12 +201,12 @@ def test_ponemah_reports_a_line_that_lacks_a_number_for_a_parameter(server: sock
 
 def test_ponemah_connects_again_after_a_lost_connection_or_a_new_address(server: socket.socket):
     graph = Graph()
-    node = reader(graph, server, "Mean")
+    node = add_reader(graph, server, "Mean")
     graph.play()
     accept(server).close()
     client = accept(server)
-    client.sendall(frame(header(3, 1228044), line(3, Mean=88)))
-    run(graph, lambda: node.sent.get("parameters.0.out") == 88.0)
+    client.sendall(encode_messages(make_header(3, 1228044), make_line(3, Mean=88)))
+    wait_for(graph, lambda: node.sent.get("parameters.0.out") == 88.0)
     assert node.sent["connected"] is True
     other = socket.create_server(("127.0.0.1", 0))
     other.settimeout(5)
@@ -214,11 +214,11 @@ def test_ponemah_connects_again_after_a_lost_connection_or_a_new_address(server:
     graph.flush()
     moved = accept(other)
     assert client.recv(1) == b""
-    moved.sendall(frame(header(0, 1228044), line(0, Mean=90)))
-    run(graph, lambda: node.sent["parameters.0.out"] == 90.0)
+    moved.sendall(encode_messages(make_header(0, 1228044), make_line(0, Mean=90)))
+    wait_for(graph, lambda: node.sent["parameters.0.out"] == 90.0)
     moved.close()
     other.close()
-    run(graph, lambda: node.sent["connected"] is False)
+    wait_for(graph, lambda: node.sent["connected"] is False)
     graph.pause()
 
 
@@ -229,15 +229,17 @@ def test_queued_line_from_previous_server_cannot_fire_after_address_change(monke
     graph.connect(node, "received", counter, "trigger")
     graph.play()
     graph.flush()
-    old = stream_of(node)
-    monkeypatch.setattr(Stream, "receive_messages", lambda _self, _link: [header(0, "A"), line(0, Mean=98)])
+    old = find_stream(node)
+    monkeypatch.setattr(
+        Stream, "receive_messages", lambda _self, _connection: [make_header(0, "A"), make_line(0, Mean=98)]
+    )
     node.host = "new-server"
     old.read(Mock(spec=socket.socket))
     graph.flush()
     assert node.stream is not old
     assert counter.count == 0
     assert "parameters.0.out" not in node.sent
-    stream_of(node).read(Mock(spec=socket.socket))
+    find_stream(node).read(Mock(spec=socket.socket))
     graph.flush()
     assert counter.count == 1
     assert node.sent["parameters.0.out"] == 98
@@ -249,9 +251,9 @@ def test_ponemah_keeps_connection_transitions_in_order(monkeypatch: pytest.Monke
     graph = Graph()
     first = graph.add(Ponemah)
     graph.play()
-    stream_of(first).tell(is_connected=True)
+    find_stream(first).tell(is_connected=True)
     late = graph.add(Ponemah)
-    stream_of(first).tell(is_connected=False)
+    find_stream(first).tell(is_connected=False)
     states = {first: [], late: []}
     graph.changed = lambda node, port: states[node].append(node.sent[port])
     graph.flush()
@@ -261,13 +263,15 @@ def test_ponemah_keeps_connection_transitions_in_order(monkeypatch: pytest.Monke
 
 def test_ponemah_rejoin_discards_queued_work_from_the_same_stream(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(Stream, "run", lambda _self: None)
-    monkeypatch.setattr(Stream, "receive_messages", lambda _self, _link: [header(0, "A"), line(0, Mean=98)])
+    monkeypatch.setattr(
+        Stream, "receive_messages", lambda _self, _connection: [make_header(0, "A"), make_line(0, Mean=98)]
+    )
     graph = Graph()
     first, second = graph.add(Ponemah), graph.add(Ponemah)
     graph.play()
     graph.flush()
-    stream_of(first).tell(is_connected=True)
-    stream_of(first).read(Mock(spec=socket.socket))
+    find_stream(first).tell(is_connected=True)
+    find_stream(first).read(Mock(spec=socket.socket))
     graph.remove(second)
     graph.readmit([second], [])
     states = []
@@ -297,12 +301,12 @@ def test_ponemah_rejects_invalid_ports_and_recovers(monkeypatch: pytest.MonkeyPa
 
     node.port = 6732
     graph.flush()
-    first = stream_of(node)
+    first = find_stream(node)
     first.tell(is_connected=True)
     graph.flush()
     assert first.address == ("localhost", 6732)
     assert node.sent["connected"] is True
-    assert not graph.failures()
+    assert not graph.copy_failures()
     node.port = invalid
     graph.flush()
     assert first.closed.is_set()
@@ -314,6 +318,6 @@ def test_ponemah_rejects_invalid_ports_and_recovers(monkeypatch: pytest.MonkeyPa
     node.port = 6733
     graph.play()
     graph.flush()
-    assert stream_of(node).address == ("localhost", 6733)
+    assert find_stream(node).address == ("localhost", 6733)
     assert errors == [message, message]
     graph.pause()

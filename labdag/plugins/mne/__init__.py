@@ -9,6 +9,7 @@ threads, and a figure keeps its plot until the next one is ready. Install with
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from functools import partial
 
 import matplotlib as mpl
@@ -47,7 +48,7 @@ ld.register_python_type(mne.Evoked, EvokedType)
 # The wire types that an input for any MNE signal accepts.
 SIGNAL = RecordingType | EpochsType | EvokedType
 # The values that a SIGNAL wire carries.
-Signal = mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked
+MneSignal = mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked
 
 # The factor that turns the SI unit of each kind of channel into microvolts, femtoteslas, or
 # femtoteslas per centimeter.
@@ -61,21 +62,22 @@ ICA_SEED = 0
 ICA_COLUMNS = 5
 
 
-def read_scales(signal: Signal | mne.time_frequency.Spectrum, picks: str | None = None) -> np.ndarray:
+def read_scales(signal: MneSignal | mne.time_frequency.Spectrum, picks: str | None = None) -> np.ndarray:
     """Returns the SCALE factor of each picked channel as a column."""
-    return np.array([SCALE.get(kind, 1.0) for kind in signal.get_channel_types(picks)])[:, None]
+    return np.array([SCALE.get(channel_type, 1.0) for channel_type in signal.get_channel_types(picks)])[:, None]
 
 
-def offer(node: ld.Node, port: str, names: list[str]):
+def offer(node: ld.Node, port: str, names: Iterable[str]):
     """Lists names in a dropdown of a node, after a blank choice."""
     node.set_choices(port, ("", *names))
 
 
-def offer_channels(node: Pick | BadChannels | Reference, signal: Signal) -> list[str]:
+def offer_channels(node: Pick | BadChannels | Reference, signal: MneSignal) -> list[str]:
     """Offers the channels of the signal in each row of `channels` and returns the names chosen."""
-    for row in node.channels:
-        offer(node, row.port("name"), signal.ch_names)
-    return [name for row in node.channels if isinstance(name := row.name, str) and name]
+    for entry in node.channels:
+        offer(node, entry.format_port("name"), signal.ch_names)
+    names = (entry.name for entry in node.channels)
+    return [name for name in names if isinstance(name, str) and name]
 
 
 class Recording(Plot[mne.io.BaseRaw], Step):
@@ -125,7 +127,7 @@ class Filter(Plot[mne.io.BaseRaw], Step):
         return filtered
 
 
-class Resample(Plot[Signal], Step):
+class Resample(Plot[MneSignal], Step):
     """Changes the sampling rate to a number of samples per second."""
 
     KIND = "labdag.mne.resample"
@@ -140,7 +142,7 @@ class Resample(Plot[Signal], Step):
             self.end_request()
 
 
-class Crop(Plot[Signal], Step):
+class Crop(Plot[MneSignal], Step):
     """Keeps the samples from begin to end, in seconds. A blank field keeps that end."""
 
     KIND = "labdag.mne.crop"
@@ -157,7 +159,7 @@ class Crop(Plot[Signal], Step):
         self.compute(lambda signal, end: signal.copy().crop(begin, end), self.signal, self.end)
 
 
-class Pick(Plot[Signal], Step):
+class Pick(Plot[MneSignal], Step):
     """Keeps the channels you list. A blank list keeps every channel."""
 
     KIND = "labdag.mne.pick"
@@ -173,7 +175,7 @@ class Pick(Plot[Signal], Step):
         self.compute(lambda signal: signal.copy().pick(names) if names else signal, self.signal)
 
 
-class Montage(Plot[Signal], Step):
+class Montage(Plot[MneSignal], Step):
     """Gives each channel the position that a standard cap layout assigns to its name.
 
     Scalp maps and interpolation need positions. A channel that the layout lacks gets none.
@@ -194,11 +196,11 @@ class Montage(Plot[Signal], Step):
         else:
             self.end_request()
 
-    def plot(self, value: Signal) -> Figure:
+    def plot(self, value: MneSignal) -> Figure:
         return value.plot_sensors(show_names=True, show=False)
 
 
-class BadChannels(Plot[Signal], Step):
+class BadChannels(Plot[MneSignal], Step):
     """Marks the channels you list as bad. Interpolate rebuilds each from its neighbors.
 
     MNE excludes bad channels from references, component fits, and averages.
@@ -222,13 +224,13 @@ class BadChannels(Plot[Signal], Step):
             self.end_request()
 
     @staticmethod
-    def mark_bads(signal: Signal, names: list[str], *, should_interpolate: bool) -> Signal:
+    def mark_bads(signal: MneSignal, names: list[str], *, should_interpolate: bool) -> MneSignal:
         marked = signal.copy()
         marked.info["bads"] += names
         return marked.interpolate_bads() if should_interpolate else marked
 
 
-class Reference(Plot[Signal], Step):
+class Reference(Plot[MneSignal], Step):
     """References EEG to the mean of the channels you list, or of every channel for a blank list."""
 
     KIND = "labdag.mne.reference"
@@ -259,7 +261,7 @@ class ICA(Plot[mne.io.BaseRaw | mne.BaseEpochs], Step):
     exclude = ld.Stack(component=ld.In(ld.Number, None))
     out = ld.Out(ld.Any, like="signal")
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         # The signal and the component count of the latest request for a fit.
         self.job = None
@@ -277,7 +279,8 @@ class ICA(Plot[mne.io.BaseRaw | mne.BaseEpochs], Step):
             fit = mne.preprocessing.ICA(job[1], random_state=ICA_SEED).fit
             self.compute(fit, job[0], done=self.store_fit)
         if self.fit is not None:
-            self.fit.exclude = [int(number) for row in self.exclude if isinstance(number := row.component, int | float)]
+            numbers = (entry.component for entry in self.exclude)
+            self.fit.exclude = [int(number) for number in numbers if isinstance(number, int | float)]
             self.compute(lambda fit, signal: fit.apply(signal.copy()), self.fit, self.signal)
 
     def store_fit(self, fit: mne.preprocessing.ICA):
@@ -384,15 +387,15 @@ class Average(Plot[mne.Evoked]):
 
 
 class Contrast(Plot[mne.Evoked]):
-    """Subtracts response b from response a."""
+    """Subtracts the second response from the first."""
 
     KIND = "labdag.mne.contrast"
-    a = ld.In(EvokedType, is_required=True)
-    b = ld.In(EvokedType, is_required=True)
+    first = ld.In(EvokedType, is_required=True)
+    second = ld.In(EvokedType, is_required=True)
     out = ld.Out(EvokedType)
 
     def update(self, _ports: set[str]):
-        self.out = mne.combine_evoked([self.a, self.b], [1, -1])
+        self.out = mne.combine_evoked([self.first, self.second], [1, -1])
 
 
 class Topomap(ImagePreview, Step, ld.Node[ImageView]):
@@ -410,7 +413,7 @@ class Topomap(ImagePreview, Step, ld.Node[ImageView]):
         if self.evoked is None:
             self.end_request()
             return
-        times = [row.time for row in self.times if row.time is not None]
+        times = [entry.time for entry in self.times if entry.time is not None]
         self.compute(render_image, partial(self.evoked.plot_topomap, times or "auto", show=False))
 
 
@@ -427,7 +430,7 @@ class Spectrum(Plot[mne.time_frequency.Spectrum], Step):
     frequencies = ld.Out(ld.Array)
     power = ld.Out(ld.Array)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.spectrum: mne.time_frequency.Spectrum | None = None
 
@@ -438,7 +441,7 @@ class Spectrum(Plot[mne.time_frequency.Spectrum], Step):
             self.end_request()
 
     @staticmethod
-    def estimate_spectrum(signal: Signal, low: float, high: float) -> mne.time_frequency.Spectrum:
+    def estimate_spectrum(signal: MneSignal, low: float, high: float) -> mne.time_frequency.Spectrum:
         if isinstance(signal, mne.BaseEpochs):
             return signal.compute_psd(fmin=low, fmax=high).average()
         return signal.compute_psd(fmin=low, fmax=high)
@@ -453,7 +456,7 @@ class Spectrum(Plot[mne.time_frequency.Spectrum], Step):
             power = spectrum.get_data() * read_scales(spectrum) ** 2
             self.frequencies, self.power = spectrum.freqs, power
 
-    def plotted(self) -> mne.time_frequency.Spectrum | None:
+    def read_plotted_value(self) -> mne.time_frequency.Spectrum | None:
         return self.spectrum
 
     def plot(self, value: mne.time_frequency.Spectrum) -> Figure:
@@ -480,7 +483,7 @@ class Samples(Step):
         self.compute(self.scale_samples, self.signal, self.channel or None)
 
     @staticmethod
-    def scale_samples(signal: Signal, picks: str | None) -> tuple[np.ndarray, np.ndarray]:
+    def scale_samples(signal: MneSignal, picks: str | None) -> tuple[np.ndarray, np.ndarray]:
         return signal.times, np.squeeze(signal.get_data(picks) * read_scales(signal, picks))
 
     def send(self, value: object):
@@ -525,7 +528,7 @@ class Save(ld.Node):
     path = ld.In(ld.Path)
     save = ld.In(ld.Trigger)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.saves = SaveQueue(self)
 

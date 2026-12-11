@@ -42,7 +42,7 @@ class Timer(Ticker):
     reset = ld.In(ld.Trigger)
     out = ld.Out(ld.Number)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         # The count that the timer sends. Play sets it from time.
         self.current: float | None = None
@@ -58,7 +58,9 @@ class Timer(Ticker):
         self.out = self.current
         super().update(ports)
 
-    def on_tick(self):
+    def tick(self):
+        # A Timer behind an unfinished upstream update runs a queued tick before the update
+        # that restarts its schedule, so every can be empty here.
         if self.every is None or self.current is None:
             return
         step = self.every if self.count == "count up" else -min(self.every, max(self.current, 0))
@@ -80,7 +82,7 @@ class Stopwatch(ld.Node):
     elapsed = ld.Out(ld.Number)
     interval = ld.Out(ld.Number)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.began = 0.0
         self.lap = 0.0
@@ -132,7 +134,7 @@ class Random(ld.Node):
     trigger = ld.In(ld.Trigger, place="header")
     out = ld.Out(ld.Number)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.rng = None
 

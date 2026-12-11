@@ -13,6 +13,7 @@ import numpy as np
 import labdag as ld
 from labdag import signals, tables
 from labdag.geometry import Point
+from labdag.ports import EMPTY_CHOICES
 from labdag.signals import SAMPLE_RATE, SignalType
 from labdag.tables import (
     SQLITE_SUFFIXES,
@@ -21,13 +22,13 @@ from labdag.tables import (
     Name,
     TablePreview,
     TableType,
-    distinct_names,
+    deduplicate_names,
     read_relation,
     read_table_file,
 )
 
 if TYPE_CHECKING:
-    from labdag.preview import RecordView
+    from labdag.previews import RecordView
     from labdag.ui.chart import Chart
     from labdag.ui.table_view import TableView
 
@@ -54,28 +55,28 @@ def keep_newest(collection: list | np.ndarray | None, size: float | None) -> lis
 
 
 def make_collector(
-    kind_id: str, kind: ld.DataType, element_type: ld.DataType, empty: list | np.ndarray, add: Callable
+    kind: str, wire_type: ld.DataType, element_type: ld.DataType, empty: list | np.ndarray, add: Callable
 ) -> type[ld.ObjectNode]:
     """Returns a node class that builds a collection from single arrivals or accepts a whole collection."""
 
     class Collector(ld.ObjectNode):
-        KIND = kind_id
-        value = CollectionInput(kind)
+        KIND = kind
+        value = CollectionInput(wire_type)
         append = ld.In(element_type)
         size = ld.In(ld.Number, None)
         clear = ld.In(ld.Trigger)
-        out = ld.Out(kind, like="value", should_show_value=True)
+        out = ld.Out(wire_type, like="value", should_show_value=True)
 
-        def __init__(self, graph: ld.Graph) -> None:
+        def __init__(self, graph: ld.Graph):
             super().__init__(graph)
             self.collected = empty.copy()
             self.last_size = None
 
-        def hidden_ports(self) -> set[str]:
-            return {"append", "clear"} if self.uses_value else set()
+        def find_hidden_ports(self) -> set[str]:
+            return {"append", "clear"} if self.is_value_supplied else set()
 
-        def update(self, ports: set[str]) -> None:
-            is_supplied = self.uses_value
+        def update(self, ports: set[str]):
+            is_supplied = self.is_value_supplied
             size = self.size
             should_send = (
                 "out" not in self.sent
@@ -95,13 +96,13 @@ def make_collector(
                     self.collected = add(self.collected, self.append)
             self.collected = keep_newest(self.collected, size)
             collection = keep_newest(self.value, size) if is_supplied else self.collected
-            if isinstance(collection, np.ndarray) and kind == ld.List:
+            if isinstance(collection, np.ndarray) and wire_type == ld.List:
                 collection = np.atleast_1d(collection).tolist()
             self.out = collection
 
-    Collector.__name__ = kind.name
+    Collector.__name__ = wire_type.name
     Collector.__doc__ = (
-        f"Accepts {kind.name} values on value. Each value on append adds to the local collection. "
+        f"Accepts {wire_type.name} values on value. Each value on append adds to the local collection. "
         "Size keeps the newest items. Leave it blank for no cap."
     )
     return Collector
@@ -128,7 +129,7 @@ class Record(ld.Node["RecordView"]):
         if self.value is not None or self.sent:
             self.out = self.value
 
-    def figure(self) -> RecordView:
+    def make_figure(self) -> RecordView:
         from labdag.widgets import RecordView  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
         return RecordView()
@@ -161,7 +162,7 @@ class Table(TablePreview, ld.ObjectNode):
 
     KIND = "labdag.table"
     value = TableInput(
-        TableType.union(ld.List, ld.Path, takes=(ld.Text,)),
+        TableType.combine(ld.List, ld.Path, takes=(ld.Text,)),
         drop_files=TABLE_SUFFIXES,
     )
     reload = ld.In(ld.Trigger)
@@ -179,13 +180,13 @@ class Table(TablePreview, ld.ObjectNode):
         self.row_count = 0
 
     @property
-    def uses_value(self) -> bool:
-        return super().uses_value or "value" in self.files
+    def is_value_supplied(self) -> bool:
+        return super().is_value_supplied or "value" in self.files
 
     def read_path(self, path: str) -> tables.Table | None:
         table = read_table_file(path, read_sqlite=self.read_sqlite)
         if pathlib.Path(path).suffix.lower() not in SQLITE_SUFFIXES:
-            self.set_choices("table", ("",), None)
+            self.set_choices("table", EMPTY_CHOICES, None)
         return table
 
     def read_sqlite(self, db: sqlite3.Connection, names: tuple[str, ...]) -> tables.Table | None:
@@ -197,9 +198,9 @@ class Table(TablePreview, ld.ObjectNode):
             self.report(f"Cannot read SQLite table or view {selected!r}: {error}")
             return None
 
-    def hidden_ports(self) -> set[str]:
+    def find_hidden_ports(self) -> set[str]:
         path = self.value if self.is_value_wired else self.files.get("value", self.value)
-        hidden = {"clear", "columns"} if self.uses_value else set()
+        hidden = {"clear", "columns"} if self.is_value_supplied else set()
         if not isinstance(path, str) or not path:
             hidden.update(("reload", "table"))
         elif pathlib.Path(path).suffix.lower() not in SQLITE_SUFFIXES:
@@ -211,7 +212,7 @@ class Table(TablePreview, ld.ObjectNode):
             if ports & {"value", "reload", "table"} or "out" not in self.sent:
                 self.out = self.read_path(self.value) if self.value else None
             return
-        if self.uses_value:
+        if self.is_value_supplied:
             if not self.is_value_wired and "value" in self.files and ports & {"table", "reload"}:
                 self.graph.set_file(self, "value", self.files["value"])
             elif "value" in ports or "out" not in self.sent:
@@ -225,18 +226,18 @@ class Table(TablePreview, ld.ObjectNode):
         should_append = any(entry.has_changed(ports, "value") for entry in self.columns)
         history, columns = {}, {}
         entries = self.columns
-        labels = [
-            label
-            if isinstance(label := entry.label, str) and label
-            else self.graph.resolve(self, entry.port("value")).name
-            for entry in entries
-        ]
-        for entry, name in zip(entries, distinct_names(labels), strict=True):
+        labels = []
+        for entry in entries:
+            label = entry.label
+            if not isinstance(label, str) or not label:
+                label = self.graph.resolve(self, entry.format_port("value")).name
+            labels.append(label)
+        for entry, name in zip(entries, deduplicate_names(labels), strict=True):
             log = self.history.get(entry.key) or LogColumn(self.row_count)
             if should_append:
                 log.append(entry.value)
             history[entry.key] = log
-            columns[name] = log.snapshot()
+            columns[name] = log.take_snapshot()
         if tuple(history) != tuple(self.history):
             self.log_token = object() if not self.row_count else None
         self.history = history
@@ -257,7 +258,7 @@ class Table(TablePreview, ld.ObjectNode):
 
     def draw(self, figure: TableView):
         super().draw(figure)
-        if not self.uses_value:
+        if not self.is_value_supplied:
             figure.scrollToBottom()
 
 
@@ -281,7 +282,7 @@ class Signal(ld.Node["Chart"]):
         elif self.out is not None:
             self.out = None
 
-    def figure(self) -> Chart:
+    def make_figure(self) -> Chart:
         from labdag.widgets import Chart  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
         return Chart(has_bars=False, has_dots=False)

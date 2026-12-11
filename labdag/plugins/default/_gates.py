@@ -8,8 +8,8 @@ import labdag as ld
 class LogicGate(ld.Node):
     """Combines two Booleans into one."""
 
-    a = ld.In(ld.Bool, is_required=True)
-    b = ld.In(ld.Bool, is_required=True)
+    first = ld.In(ld.Bool, is_required=True)
+    second = ld.In(ld.Bool, is_required=True)
     out = ld.Out(ld.Bool)
 
     def is_true(self) -> bool:

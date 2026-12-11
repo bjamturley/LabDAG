@@ -18,9 +18,13 @@ import numpy as np
 
 # The hex digits of a #rrggbb color.
 RGB_HEX_DIGITS = 6
+# The dimensions of a matrix: rows and columns.
+MATRIX_DIMENSIONS = 2
+# The NumPy dtype kinds of numeric arrays: bool, signed integer, unsigned integer, and float.
+NUMERIC_DTYPE_KINDS = "biuf"
 
-Value = TypeVar("Value")
-Other = TypeVar("Other")
+ValueT = TypeVar("ValueT")
+OtherT = TypeVar("OtherT")
 Conversion = Callable[[typing.Any], typing.Any]
 
 
@@ -31,17 +35,17 @@ def parse_file_patterns(file_filter: str) -> list[str]:
 
 
 @dataclass(eq=False, frozen=True)
-class DataType(Generic[Value]):
+class DataType(Generic[ValueT]):
     """Describe a port value, its file format, and its graph representation."""
 
     name: str
-    default: Value | None = None
+    default: ValueT | None = None
     color: str = "#9e9e9e"
     takes: tuple[DataType, ...] = ()
-    parse: Callable[[str], Value] | None = None
-    encode: Callable[[Value], object] | None = None
-    decode: Callable[[typing.Any], Value] | None = None
-    load_file: Callable[[str], Value] | None = None
+    parse: Callable[[str], ValueT] | None = None
+    encode: Callable[[ValueT], object] | None = None
+    decode: Callable[[typing.Any], ValueT] | None = None
+    load_file: Callable[[str], ValueT] | None = None
     file_filter: str = ""
     members: tuple[DataType, ...] = ()
 
@@ -49,19 +53,19 @@ class DataType(Generic[Value]):
     def is_union(self) -> bool:
         return bool(self.members)
 
-    def __or__(self, other: DataType[Other]) -> DataType[Value | Other]:
+    def __or__(self, other: DataType[OtherT]) -> DataType[ValueT | OtherT]:
         """Combine accepted types and dispatch parsing, file loading, and serialization."""
-        return self.union(other)
+        return self.combine(other)
 
-    def union(self, *others: DataType, takes: tuple[DataType, ...] | None = None) -> DataType:
+    def combine(self, *others: DataType, takes: tuple[DataType, ...] | None = None) -> DataType:
         """Combine member formats. Supply takes to restrict additional accepted wire types."""
         operands = (self, *others)
-        members = tuple(dict.fromkeys(member for kind in operands for member in kind.members or (kind,)))
+        members = tuple(dict.fromkeys(member for wire_type in operands for member in wire_type.members or (wire_type,)))
         if takes is None:
-            takes = tuple(source for kind in operands for source in kind.takes)
+            takes = tuple(source for wire_type in operands for source in wire_type.takes)
         accepted = tuple(dict.fromkeys((*members, *takes)))
-        readers = [kind.parse for kind in members if kind.parse]
-        loaders = [(kind.file_filter, kind.load_file) for kind in members if kind.load_file]
+        readers = [wire_type.parse for wire_type in members if wire_type.parse]
+        loaders = [(wire_type.file_filter, wire_type.load_file) for wire_type in members if wire_type.load_file]
 
         def parse(text: str) -> object:
             for read in readers[:-1]:
@@ -79,11 +83,13 @@ class DataType(Generic[Value]):
             return loaders[0][1](path)
 
         def encode(value: object) -> object:
-            kind = value_type(value)
-            if (kind in accepted or Any in accepted) and (
-                kind.encode or kind.decode or (isinstance(value, str) and type(value) is not str and kind.parse)
+            wire_type = find_value_type(value)
+            if (wire_type in accepted or Any in accepted) and (
+                wire_type.encode
+                or wire_type.decode
+                or (isinstance(value, str) and type(value) is not str and wire_type.parse)
             ):
-                return {"type": kind.name, "value": kind.encode(value) if kind.encode else value}
+                return {"type": wire_type.name, "value": wire_type.encode(value) if wire_type.encode else value}
             if isinstance(value, dict) and value.keys() == {"type", "value"}:
                 return {"type": None, "value": value}
             return value
@@ -94,9 +100,9 @@ class DataType(Generic[Value]):
                 if stored["type"] is None:
                     return value
                 candidates = _types.values() if Any in accepted else accepted
-                for kind in candidates:
-                    if kind.name == stored["type"]:
-                        read = kind.decode or (kind.parse if isinstance(value, str) else None)
+                for wire_type in candidates:
+                    if wire_type.name == stored["type"]:
+                        read = wire_type.decode or (wire_type.parse if isinstance(value, str) else None)
                         return read(value) if read else value
             return stored
 
@@ -104,7 +110,7 @@ class DataType(Generic[Value]):
             part for file_filter, _ in loaders for part in file_filter.split(";;") if part and part != "All files (*)"
         )
         return DataType(
-            " or ".join(kind.name for kind in members),
+            " or ".join(wire_type.name for wire_type in members),
             self.default,
             self.color,
             takes=accepted,
@@ -116,7 +122,7 @@ class DataType(Generic[Value]):
             members=members,
         )
 
-    def received_type(self, source: DataType) -> DataType | None:
+    def resolve_received_type(self, source: DataType) -> DataType | None:
         """Return the wire type after an implicit cast, or None for incompatible ports."""
         accepted = (self, *self.takes)
         if Any in (source, *accepted) or source in accepted:
@@ -126,7 +132,7 @@ class DataType(Generic[Value]):
         return next((target for target in accepted if (source, target) in _casts), None)
 
     def can_accept(self, other: DataType) -> bool:
-        return self.received_type(other) is not None
+        return self.resolve_received_type(other) is not None
 
 
 _types: dict[str, DataType] = {}
@@ -136,28 +142,26 @@ _python_types: dict[type, DataType] = {}
 
 
 class TypeNameConflictError(ValueError):
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str):
         super().__init__(f"Another type named {name} already exists.")
         self.name = name
 
 
-def register_type(dtype: DataType[Value]) -> DataType[Value]:
+def register_type(dtype: DataType[ValueT]) -> DataType[ValueT]:
     """Register a unique wire type and return it for use in port declarations."""
     if _types.setdefault(dtype.name, dtype) is not dtype:
         raise TypeNameConflictError(dtype.name)
     return dtype
 
 
-def register_cast(source: DataType[Value], target: DataType[Other], func: Callable[[Value], Other]) -> None:
+def register_cast(source: DataType[ValueT], target: DataType[OtherT], func: Callable[[ValueT], OtherT]):
     """Use func for implicit wire casts and explicit Convert operations."""
     register_type(source)
     register_type(target)
     _casts[source, target] = func
 
 
-def register_converter(
-    target: DataType[Other], func: Callable[[Value], Other], sources: Iterable[DataType] = ()
-) -> None:
+def register_converter(target: DataType[OtherT], func: Callable[[ValueT], OtherT], sources: Iterable[DataType] = ()):
     """Offer an explicit conversion for the listed sources, or all sources when omitted."""
     register_type(target)
     for source in tuple(sources) or (Any,):
@@ -165,7 +169,7 @@ def register_converter(
         _converters[source, target] = func
 
 
-def register_python_type(cls: type, dtype: DataType) -> None:
+def register_python_type(cls: type, dtype: DataType):
     """Associate a Python class and its subclasses with a wire type."""
     _python_types[cls] = register_type(dtype)
 
@@ -186,7 +190,7 @@ def find_converters(source: DataType | None = None) -> dict[str, Conversion]:
     return choices
 
 
-def registered_type(name: str) -> DataType:
+def find_registered_type(name: str) -> DataType:
     return _types[name]
 
 
@@ -203,7 +207,7 @@ def rollback(*registries: dict[typing.Any, typing.Any]) -> Generator[None, None,
         raise
 
 
-def registration_scope() -> AbstractContextManager[None]:
+def guard_registrations() -> AbstractContextManager[None]:
     """Roll back registrations if plugin discovery rejects a module."""
     return rollback(_types, _casts, _converters, _python_types)
 
@@ -253,7 +257,7 @@ Color: DataType[str] = register_type(DataType("Color", "#000000", "#d98cb3", par
 Trigger: DataType[bool] = register_type(DataType("Trigger", color="#e0556a"))
 
 
-def _register_takes(target: DataType, *sources: DataType) -> None:
+def _register_takes(target: DataType, *sources: DataType):
     object.__setattr__(target, "takes", sources)
 
 
@@ -263,33 +267,30 @@ _register_takes(Bool, Trigger)
 _register_takes(Trigger, Bool)
 _register_takes(List, Array)
 register_cast(Number, Text, format_number)
-for cls, kind in (
-    (bool, Bool),
-    (np.bool_, Bool),
-    (int, Number),
-    (float, Number),
-    (np.integer, Number),
-    (np.floating, Number),
-    (str, Text),
-    (np.ndarray, Array),
-    (list, List),
-    (dict, Record),
-):
-    register_python_type(cls, kind)
+register_python_type(bool, Bool)
+register_python_type(np.bool_, Bool)
+register_python_type(int, Number)
+register_python_type(float, Number)
+register_python_type(np.integer, Number)
+register_python_type(np.floating, Number)
+register_python_type(str, Text)
+register_python_type(np.ndarray, Array)
+register_python_type(list, List)
+register_python_type(dict, Record)
 
 
 @overload
-def value_type(value: object, default: DataType = ...) -> DataType: ...
+def find_value_type(value: object, default: DataType = ...) -> DataType: ...
 
 
 @overload
-def value_type(value: object, default: Other) -> DataType | Other: ...
+def find_value_type(value: object, default: OtherT) -> DataType | OtherT: ...
 
 
-def value_type(value: object, default: Other | DataType = Any) -> DataType | Other:
+def find_value_type(value: object, default: OtherT | DataType = Any) -> DataType | OtherT:
     """Resolve a wire type by declaration or the closest registered Python base class."""
     for cls in type(value).__mro__:
-        kind = _python_types.get(cls) or vars(cls).get("wire_type")
-        if isinstance(kind, DataType):
-            return kind
-    return next((kind for cls, kind in _python_types.items() if isinstance(value, cls)), default)
+        wire_type = _python_types.get(cls) or vars(cls).get("wire_type")
+        if isinstance(wire_type, DataType):
+            return wire_type
+    return next((wire_type for cls, wire_type in _python_types.items() if isinstance(value, cls)), default)

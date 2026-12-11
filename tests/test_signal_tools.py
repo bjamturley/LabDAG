@@ -15,7 +15,7 @@ from labdag.graph import Graph
 from labdag.node import Node
 from labdag.plugins.default.functions import Convert, signals
 from labdag.plugins.default.objects import Signal as SignalNode
-from labdag.plugins.default.system.recording import Microphone
+from labdag.plugins.default.system.microphone import Microphone
 from labdag.signals import Signal, SignalType
 
 
@@ -106,7 +106,7 @@ def test_frequency_filter_matches_one_pass_across_block_edges(mode: str, kind: s
         blocks.append(clip.samples)
     expected = signal.sosfilt(signal.butter(4, edges, kind, fs=64, output="sos"), stereo, axis=0)
     np.testing.assert_allclose(np.concatenate(blocks), expected, atol=1e-7)
-    assert not graph.failures()
+    assert not graph.copy_failures()
 
 
 def test_frequency_filter_resets_history_when_channel_names_change_order():
@@ -149,7 +149,7 @@ def test_frequency_filter_applies_controls_on_the_next_block_and_resets_on_resta
     node.signal = Signal(np.zeros((2, 2)), 8000)
     graph.flush()
     np.testing.assert_array_equal(sent_signal(node).samples, np.zeros((2, 2)))
-    assert not graph.failures()
+    assert not graph.copy_failures()
 
 
 def test_frequency_filter_reprocesses_a_selected_file_from_rest(tmp_path: pathlib.Path):
@@ -169,7 +169,7 @@ def test_frequency_filter_reprocesses_a_selected_file_from_rest(tmp_path: pathli
     node.cutoff = 1000
     graph.flush()
     np.testing.assert_array_equal(sent_signal(node).samples, first)
-    assert not graph.failures()
+    assert not graph.copy_failures()
 
 
 @pytest.mark.parametrize(
@@ -223,7 +223,7 @@ def test_spectrum_reports_frequency_and_power_per_channel(frames: int):
     graph.flush()
     assert sent_array(node, "frequencies").shape == (0,)
     assert sent_array(node, "power").shape == (0, 2)
-    assert not graph.failures()
+    assert not graph.copy_failures()
 
 
 def test_peaks_reports_absolute_heights_and_indexes_within_each_block():
@@ -245,7 +245,7 @@ def test_peaks_reports_absolute_heights_and_indexes_within_each_block():
     node.signal = np.empty((0, 2))
     graph.flush()
     assert sent_array(node, "indexes").size == sent_array(node, "heights").size == 0
-    assert not graph.failures()
+    assert not graph.copy_failures()
 
 
 def test_level_measures_one_channel_and_handles_silence_and_empty_blocks():
@@ -260,7 +260,7 @@ def test_level_measures_one_channel_and_handles_silence_and_empty_blocks():
         node.signal = block
         graph.flush()
         assert node.sent == {"rms": 0, "peak": 0, "dbfs": -np.inf}
-    assert not graph.failures()
+    assert not graph.copy_failures()
 
 
 def test_signal_rejects_other_shapes_and_invalid_rates():
@@ -345,7 +345,7 @@ def test_microphone_reports_overflow_without_blocking_capture(monkeypatch: pytes
     samples = np.ones((8, 1), np.float32)
     overflow = SimpleNamespace(input_overflow=True)
 
-    def capture_blocks() -> None:
+    def capture_blocks():
         capture(samples, 8, None, overflow)
         capture(samples, 8, None, None)
         capture(samples, 8, None, None)

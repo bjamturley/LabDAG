@@ -25,9 +25,9 @@ from labdag.plugins.default.system import Directory
 from labdag.plugins.default.values import Path as PathNode
 from labdag.plugins.matlab import MATLABFunction
 from labdag.ports import In
+from labdag.ui.editors import Viewer
 from labdag.ui.scene import Scene
 from labdag.ui.view import View
-from labdag.ui.widgets import Viewer
 from labdag.ui.window import Window
 
 Binary = ld.DataType("Binary", load_file=lambda path: pathlib.Path(path).read_bytes(), file_filter="Binary (*.bin)")
@@ -79,7 +79,7 @@ def test_custom_editor_accepts_files_and_local_edits(tmp_path: pathlib.Path, mon
     assert sink.value == b"edited"
     assert not sink.files
     scene.graph.connect(source, "out", sink, "value")
-    scene.rewire()
+    scene.sync_canvas()
     assert not field.isEnabled()
     scene.graph.close()
 
@@ -112,7 +112,7 @@ def test_desktop_files_preview_move_cancel_and_drop(*, app: QApplication, tmp_pa
     scene.graph.play()
     edits = QSignalSpy(scene.edited)
 
-    def drag(kind: type, point: QPoint | QPointF) -> None:
+    def drag(kind: type, point: QPoint | QPointF):
         event = kind(
             point,
             Qt.DropAction.CopyAction | Qt.DropAction.MoveAction,
@@ -161,16 +161,16 @@ def test_desktop_files_preview_move_cancel_and_drop(*, app: QApplication, tmp_pa
     assert isinstance(frame, QImage)
     assert not scene.file_previews
     assert edits
-    assert scene.position(table) == first.pos()
+    assert scene.find_position(table) == first.pos()
     assert table.files == {"value": str(csv)}
     assert list(rows) == [{"name": "mouse"}]
     assert frame.pixelColor(0, 0) == QColor("red")
     np.testing.assert_array_equal(mesh.sent["vertices_out"], [[0, 0, 3], [2, 0, 3], [0, 4, 3]])
     np.testing.assert_array_equal(mesh.sent["faces_out"], [[0, 1, 2]])
     assert path.sent["out"] == str(other)
-    saved = scene.dump()
-    restored = Scene.from_data(plugins, saved)
-    assert restored.dump() == saved
+    saved_graph = scene.dump()
+    restored = Scene.load(plugins, saved_graph)
+    assert restored.dump() == saved_graph
     restored_mesh = restored.graph.nodes[2]
     assert isinstance(restored_mesh, Mesh)
     preview = restored.node_items[restored_mesh].figure
@@ -214,12 +214,12 @@ def test_value_picker_restores_the_file_after_a_wire(
     assert node.files == {"value": str(path)}
     assert node.sent["out"] is node.value
     scene.graph.connect(source, "out", node, "value")
-    scene.rewire()
+    scene.sync_canvas()
     field = scene.node_items[node].fields[node, "value"][0]
     assert isinstance(field, QStackedWidget)
     assert isinstance(field.currentWidget(), Viewer)
     scene.graph.disconnect(source, "out", node, "value")
-    scene.rewire()
+    scene.sync_canvas()
     scene.graph.flush()
     scene.refresh()
     stack = scene.node_items[node].fields[node, "value"][0]
@@ -250,7 +250,7 @@ def test_desktop_file_node_types(tmp_path: pathlib.Path):
         ("sqlite3", Table, "value"),
         ("unknown", PathNode, "value"),
     ):
-        assert scene.file_node(tmp_path / f"sample.{suffix}") == (cls, port)
+        assert scene.find_file_node(tmp_path / f"sample.{suffix}") == (cls, port)
 
 
 @pytest.mark.usefixtures("app")
@@ -304,13 +304,13 @@ def test_missing_plugin_keeps_its_selected_files_across_save_as(
     graph = Graph()
     sink = graph.add(BinarySink)
     graph.set_file(sink, "rows.0.value", str(path))
-    saved = graph.dump(folder=original)
+    saved_graph = graph.dump(folder=original)
 
     missing = Graph(failed=[].append)
     monkeypatch.chdir(tmp_path)
-    missing.load(saved, [], folder=original.name)
+    missing.load(saved_graph, [], folder=original.name)
     monkeypatch.chdir(original)
-    assert missing.dump(folder=original) == saved
+    assert missing.dump(folder=original) == saved_graph
     assert missing.dump()["nodes"][0]["files"] == {"rows.0.value": str(path)}
     restored = Graph()
     (sink,) = restored.load(missing.dump(folder=tmp_path), [BinarySink], folder=tmp_path)
@@ -339,12 +339,12 @@ def test_graph_keeps_file_separate_from_wire_across_save_and_load(tmp_path: path
     source.out = b"from wire"
     graph.flush()
     assert sink.received == b"from wire"
-    saved = json.loads(json.dumps(graph.dump()))
-    assert saved["nodes"][1]["files"] == {"value": str(path)}
+    saved_graph = json.loads(json.dumps(graph.dump()))
+    assert saved_graph["nodes"][1]["files"] == {"value": str(path)}
     path.unlink()
     errors = []
     restored = Graph(failed=errors.append)
-    source, sink = restored.load(saved, [BinarySource, BinarySink])
+    source, sink = restored.load(saved_graph, [BinarySource, BinarySink])
     restored.play()
     restored.flush()
     assert not errors
@@ -383,7 +383,7 @@ def test_unwired_input_offers_a_picker_and_undo_restores_a_stack_selection(
     scene.refresh()
     assert line.text() == str(path)
     scene.graph.connect(source, "out", sink, "rows.0.value")
-    scene.rewire()
+    scene.sync_canvas()
     assert not picker.isVisibleTo(field)
     assert field.isEnabled()
     scene.graph.play()
@@ -399,7 +399,7 @@ def test_unwired_input_offers_a_picker_and_undo_restores_a_stack_selection(
     assert sink.rows[0].value == b"live"
     assert sink.files["rows.0.value"] == str(path)
     scene.graph.disconnect(source, "out", sink, "rows.0.value")
-    scene.rewire()
+    scene.sync_canvas()
     scene.graph.flush()
     assert sink.rows[0].value == b"sample"
     scene.graph.pause()
@@ -421,7 +421,7 @@ def test_wired_signal_input_opens_the_array_viewer_until_disconnected():
     assert isinstance(field, QStackedWidget)
     picker = field.currentWidget()
     scene.graph.connect(source, "out", sink, "value")
-    scene.rewire()
+    scene.sync_canvas()
     scene.graph.play()
     values = np.arange(6).reshape(3, 2)
     source.out = values
@@ -435,7 +435,7 @@ def test_wired_signal_input_opens_the_array_viewer_until_disconnected():
     np.testing.assert_array_equal(viewer.values.rows, values.ravel())
     viewer.popup.hide()
     scene.graph.disconnect(source, "out", sink, "value")
-    scene.rewire()
+    scene.sync_canvas()
     assert field.currentWidget() is picker
     assert viewer.values.rowCount() == 0
     scene.graph.pause()

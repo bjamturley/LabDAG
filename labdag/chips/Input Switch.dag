@@ -66,7 +66,7 @@
       ]
     }
   ],
-  "links": [
+  "wires": [
     [
       1,
       "entries.0.out",
@@ -99,7 +99,7 @@
     ]
   ],
   "chips": [],
-  "appearance": {
+  "style": {
     "color": "#ffaa00"
   }
 }

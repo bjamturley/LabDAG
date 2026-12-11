@@ -32,17 +32,17 @@ class CaptureSource(ld.Node, Generic[DeviceT]):
         super().__init__(graph)
         self.refresh_devices()
 
-    def available_devices(self) -> Iterable[tuple[str, DeviceT]]:
+    def list_devices(self) -> Iterable[tuple[str, DeviceT]]:
         """Yield a display name and a capture device for each available input."""
         raise NotImplementedError
 
-    def device_key(self, label: str, _device: DeviceT, /) -> str:
+    def identify_device(self, label: str, _device: DeviceT, /) -> str:
         """Return the value to save for this choice."""
         return label
 
     def refresh_devices(self) -> dict[str, DeviceT | None]:
         try:
-            available = list(self.available_devices())
+            available = list(self.list_devices())
         except (ImportError, OSError) as error:
             logging.getLogger(__name__).warning("Device discovery failed: %s", error)
             available = []
@@ -61,13 +61,13 @@ class CaptureSource(ld.Node, Generic[DeviceT]):
         devices: dict[str, DeviceT | None] = {SYSTEM_DEFAULT: None}
         for label in sorted(choices, key=str.casefold):
             device = choices[label]
-            key = self.device_key(label, device)
+            key = self.identify_device(label, device)
             labels[key] = label
             devices[key] = device
         self.set_choices("device", labels)
         return devices
 
-    def selected_device(self) -> DeviceT | None:
+    def resolve_device(self) -> DeviceT | None:
         devices = self.refresh_devices()
         if self.device not in devices:
             raise ValueError(f"Device {self.device!r} is unavailable.")

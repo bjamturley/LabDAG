@@ -16,11 +16,11 @@ from labdag.types import (
     Record,
     Text,
     Trigger,
+    find_value_type,
     register_cast,
     register_converter,
     register_python_type,
     register_type,
-    value_type,
 )
 
 __all__ = [
@@ -44,10 +44,10 @@ __all__ = [
     "Stack",
     "Text",
     "Trigger",
+    "find_value_type",
     "register_cast",
     "register_converter",
     "register_python_type",
     "register_type",
     "ui",
-    "value_type",
 ]

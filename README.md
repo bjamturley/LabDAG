@@ -135,7 +135,7 @@ class Calibrate(ld.Node):
     offset = ld.In(ld.Number, 0.0, is_required=True)
     out = ld.Out(ld.Number)
 
-    def update(self, ports: set[str]) -> None:
+    def update(self, ports: set[str]):
         self.out = self.raw * self.gain + self.offset
 ```
 
@@ -266,32 +266,32 @@ while True:
 
 ### Stacks
 
-A `Stack` declares a set of ports that the user repeats as rows on the node, such as the columns of `Table`. Each row gets its own copy of the ports.
+A `Stack` declares a set of ports that the user repeats on the node, such as the columns of `Table`. Each entry of the stack gets its own copy of the ports and its own row in the editor.
 
 ```python
 class Total(ld.Node):
-    """Add the value of every row."""
+    """Add the value of every entry."""
 
     KIND = "lab_sensors.total"
     terms = ld.Stack(value=ld.In(ld.Number))
     out = ld.Out(ld.Number)
 
-    def update(self, ports: set[str]) -> None:
-        self.out = sum(row.value for row in self.terms)
+    def update(self, ports: set[str]):
+        self.out = sum(entry.value for entry in self.terms)
 ```
 
-`self.terms` returns an `Entry` for each row in display order. Read or assign a row's ports as attributes, as in `row.value`. An entry keeps its `key` when the user moves the row, and `index` gives its current zero-based position. Inside `update`:
+`self.terms` returns the entries of the stack in display order, each an `Entry`. Read or assign an entry's ports as attributes, as in `entry.value`. An entry keeps its `key` when the user moves it, and `index` gives its current zero-based position. Inside `update`:
 
-- `row.has_changed(ports, "value")` tells whether the row's `value` changed.
-- `row.is_wired("value")` tells whether a wire feeds it.
-- `row.input_type("value")` returns the type that arrives on it.
+- `entry.has_changed(ports, "value")` tells whether the entry's `value` changed.
+- `entry.is_wired("value")` tells whether a wire feeds it.
+- `entry.resolve_input_type("value")` returns the type that arrives on it.
 
-In a script, pass `row.port("value")` to `graph.connect` to wire a row.
+In a script, pass `entry.format_port("value")` to `graph.connect` to wire an entry.
 
 ### When `update` runs
 
 - The graph updates a node after every node upstream of it.
-- `ports` holds the names of changed inputs, the stack name when rows change, the port names of changed rows, and each name that the node passes to `self.touch(name)`. A new node's first update can receive an empty set.
+- `ports` holds the names of changed inputs, the stack name when entries change, the port names of changed entries, and each name that the node passes to `self.touch(name)`. A new node's first update can receive an empty set.
 - While a required input is empty, the graph skips the update and drops its port names and trigger pulses.
 - When an update sends a second value on the same output, the second value waits until downstream nodes process the first.
 - An `update` that contains `yield` pauses at each `yield`. The graph resumes it after downstream updates and their background jobs finish. New input or a stopped node cancels it.
@@ -300,5 +300,5 @@ In a script, pass `row.port("value")` to `graph.connect` to wire a row.
 
 ### Threads
 
-- `self.background(work, done)` runs `work()` on the node's worker thread, then calls `done(result)` on the graph thread during a later flush. Call it from the graph thread.
+- `self.run_in_background(work, done)` runs `work()` on the node's worker thread, then calls `done(result)` on the graph thread during a later flush. Call it from the graph thread.
 - `self.post(action, *args)` queues `action(*args)` for the graph thread. Any thread can call it, so a device thread uses it to hand over data. After a pause, the graph drops callbacks from the earlier run.

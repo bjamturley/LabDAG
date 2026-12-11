@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import QWidget
 import labdag as ld
 from labdag.geometry import POLYGON_VERTICES, GeometryObject, Point, Shape
 from labdag.media.images import ImageType
-from labdag.media.video import VideoType, still
+from labdag.media.video import VideoType, read_still
 
 # The widget pixels within which a press grabs a vertex.
 VERTEX_HIT_RADIUS = 8
@@ -53,6 +53,16 @@ CAPTION_OFFSET = QPointF(9, 5)
 CAPTION_MARGIN = 2
 # The widget pixel radius of the corners of a vertex caption.
 CAPTION_CORNER_RADIUS = 3
+# The background of a geometry figure.
+GEOMETRY_BACKGROUND = "#20282b"
+# The color of a domain without a reference, and of the dots that fill it.
+DOMAIN_COLOR = "#2b363a"
+DOMAIN_DOT_COLOR = "#414e51"
+# The color of the shape outline, of a single-point shape, and of a hovered or dragged vertex handle.
+SHAPE_COLOR = "#7ce1ce"
+# The color of a vertex handle and of its edge.
+HANDLE_COLOR = "#f5fffd"
+HANDLE_EDGE_COLOR = "#245951"
 # The red, green, blue, and alpha of the fill of a closed shape.
 SHAPE_FILL = (44, 194, 172, 49)
 # The red, green, blue, and alpha of the dark halo behind the shape outline.
@@ -63,7 +73,7 @@ CAPTION_FILL = (27, 43, 44, 235)
 if TYPE_CHECKING:
     from labdag.ui.scene import Scene
 
-Key = TypeVar("Key", int, str)
+KeyT = TypeVar("KeyT", int, str)
 
 
 class GeometryNode(GeometryObject["GeometryEditor"]):
@@ -72,64 +82,64 @@ class GeometryNode(GeometryObject["GeometryEditor"]):
     reference = ld.In(ImageType | VideoType, place="bottom")
     editor_type: ClassVar[type[GeometryEditor]]
 
-    def hidden_ports(self) -> set[str]:
-        return super().hidden_ports() - {"reference"}
+    def find_hidden_ports(self) -> set[str]:
+        return super().find_hidden_ports() - {"reference"}
 
     def update(self, ports: set[str]):
         if ports != {"reference"} or "out" not in self.sent:
             super().update(ports)
 
-    def figure(self) -> GeometryEditor:
+    def make_figure(self) -> GeometryEditor:
         return self.editor_type(self)
 
     def draw(self, figure: GeometryEditor):
         figure.update()
 
 
-class GeometryEditor(QWidget, Generic[Key]):
+class GeometryEditor(QWidget, Generic[KeyT]):
     """Displays planar geometry. Subclasses expose editable vertices by key."""
 
     instructions = "Geometry preview"
 
-    def __init__(self, node: GeometryNode) -> None:
+    def __init__(self, node: GeometryNode):
         super().__init__()
         self.node = node
         self.editor: Scene | None = None
         self.drag_offset = QPointF()
         self.last_position = QPointF()
-        self.dragged_key: Key | None = None
+        self.dragged_key: KeyT | None = None
         self.drag_domain: QRectF | None = None
-        self.hovered_key: Key | None = None
+        self.hovered_key: KeyT | None = None
         self.setMouseTracking(True)
         self.setAccessibleName(f"{type(node).__name__} editor")
         self.setAccessibleDescription(self.instructions)
         self.setToolTip(self.hint)
 
-    def bind_editor(self, scene: Scene) -> None:
+    def bind_editor(self, scene: Scene):
         self.editor = scene
 
     @property
     def hint(self) -> str:
-        if self.node.uses_value:
+        if self.node.is_value_supplied:
             return "Preview of the value input"
         return self.instructions
 
-    def preview(self) -> Shape | None:
-        value = self.node.current_value()
+    def read_shape(self) -> Shape | None:
+        value = self.node.resolve_value()
         if isinstance(value, Point):
             return Shape((value,))
         return value if isinstance(value, Shape) else None
 
-    def vertices(self) -> dict[Key, Point]:
+    def list_vertices(self) -> dict[KeyT, Point]:
         """Returns the editable vertices by key in source coordinates."""
         return {}
 
-    def place_point(self, _position: QPointF, _transform: QTransform, /) -> Key | None:
+    def place_point(self, _position: QPointF, _transform: QTransform, /) -> KeyT | None:
         """Places a vertex and returns its key to start a drag."""
         return None
 
-    def layout_canvas(self) -> tuple[QRectF, QTransform, QRectF, QImage | None]:
-        reference = still(self.node.reference)
+    def lay_out_canvas(self) -> tuple[QRectF, QTransform, QRectF, QImage | None]:
+        reference = read_still(self.node.reference)
         metrics = self.fontMetrics()
         hint_height = metrics.boundingRect(0, 0, self.width(), 0, Qt.TextFlag.TextWordWrap, self.hint).height()
         canvas = QRectF(self.rect()).adjusted(0, 0, 0, -(hint_height + HINT_PADDING))
@@ -141,9 +151,9 @@ class GeometryEditor(QWidget, Generic[Key]):
         elif self.drag_domain is not None:
             domain = self.drag_domain
         else:
-            shape = self.preview()
-            if shape is None and not self.node.uses_value:
-                shape = Shape(tuple(self.vertices().values()))
+            shape = self.read_shape()
+            if shape is None and not self.node.is_value_supplied:
+                shape = Shape(tuple(self.list_vertices().values()))
             bounds = shape.bounds if shape is not None else QRectF()
             left = min(0, bounds.left())
             top = min(0, bounds.top())
@@ -157,40 +167,40 @@ class GeometryEditor(QWidget, Generic[Key]):
         transform.translate(-domain.center().x(), -domain.center().y())
         return canvas, transform, transform.mapRect(domain), reference
 
-    def paintEvent(self, _event: QPaintEvent | None) -> None:
-        canvas, transform, target, image = self.layout_canvas()
+    def paintEvent(self, _event: QPaintEvent | None):
+        canvas, transform, target, image = self.lay_out_canvas()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(canvas, QColor("#20282b"))
+        painter.fillRect(canvas, QColor(GEOMETRY_BACKGROUND))
         if image is not None:
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             painter.drawImage(target, image)
         else:
-            painter.fillRect(target, QColor("#2b363a"))
-            painter.setPen(QColor("#414e51"))
+            painter.fillRect(target, QColor(DOMAIN_COLOR))
+            painter.setPen(QColor(DOMAIN_DOT_COLOR))
             for x in range(round(target.left()) + DOT_INSET, round(target.right()), DOT_SPACING):
                 for y in range(round(target.top()) + DOT_INSET, round(target.bottom()), DOT_SPACING):
                     painter.drawPoint(x, y)
 
-        shape = self.preview()
-        vertices = {} if self.node.uses_value else self.vertices()
+        shape = self.read_shape()
+        vertices = {} if self.node.is_value_supplied else self.list_vertices()
         points = {key: transform.map(QPointF(vertex.x, vertex.y)) for key, vertex in vertices.items()}
         painter.save()
         painter.setClipRect(canvas)
         if shape is not None and shape.points:
-            path = transform.map(shape.path())
+            path = transform.map(shape.build_path())
             if shape.is_closed:
                 painter.fillPath(path, QColor(*SHAPE_FILL))
             painter.strokePath(path, QPen(QColor(*HALO_COLOR), HALO_WIDTH))
-            painter.strokePath(path, QPen(QColor("#7ce1ce"), OUTLINE_WIDTH))
+            painter.strokePath(path, QPen(QColor(SHAPE_COLOR), OUTLINE_WIDTH))
             if not points and shape.bounds.size().isNull():
-                painter.setBrush(QColor("#7ce1ce"))
+                painter.setBrush(QColor(SHAPE_COLOR))
                 painter.drawEllipse(transform.map(shape.bounds.center()), POINT_RADIUS, POINT_RADIUS)
         if points:
             for key, point in points.items():
                 is_active = key in (self.dragged_key, self.hovered_key)
-                painter.setPen(QPen(QColor("#245951"), HANDLE_EDGE_WIDTH))
-                painter.setBrush(QColor("#7ce1ce" if is_active else "#f5fffd"))
+                painter.setPen(QPen(QColor(HANDLE_EDGE_COLOR), HANDLE_EDGE_WIDTH))
+                painter.setBrush(QColor(SHAPE_COLOR if is_active else HANDLE_COLOR))
                 radius = ACTIVE_HANDLE_RADIUS if is_active else HANDLE_RADIUS
                 painter.drawEllipse(point, radius, radius)
             key = self.dragged_key if self.dragged_key is not None else self.hovered_key
@@ -220,25 +230,30 @@ class GeometryEditor(QWidget, Generic[Key]):
             self.hint,
         )
 
-    def find_vertex(self, position: QPointF, transform: QTransform) -> Key | None:
+    def find_vertex(self, position: QPointF, transform: QTransform) -> KeyT | None:
         """Returns the key of the nearest vertex in reach of the position. A movable vertex wins a tie."""
         candidates = []
-        for key, point in self.vertices().items():
+        for key, point in self.list_vertices().items():
             distance = QLineF(position, transform.map(QPointF(point.x, point.y))).length()
             if distance <= VERTEX_HIT_RADIUS:
                 candidates.append((distance, not self.can_move(key), key))
         return min(candidates)[-1] if candidates else None
 
-    def mousePressEvent(self, event: QMouseEvent | None) -> None:
-        if event is None or self.editor is None or self.node.uses_value or event.button() != Qt.MouseButton.LeftButton:
+    def mousePressEvent(self, event: QMouseEvent | None):
+        if (
+            event is None
+            or self.editor is None
+            or self.node.is_value_supplied
+            or event.button() != Qt.MouseButton.LeftButton
+        ):
             return
-        _, transform, target, _ = self.layout_canvas()
+        _, transform, target, _ = self.lay_out_canvas()
         position = event.position()
         key = self.find_vertex(position, transform)
         if key is not None:
             if not self.can_move(key):
                 return
-            point = self.vertices()[key]
+            point = self.list_vertices()[key]
             self.drag_offset = transform.map(QPointF(point.x, point.y)) - position
         elif target.contains(position):
             key = self.place_point(position, transform)
@@ -257,37 +272,37 @@ class GeometryEditor(QWidget, Generic[Key]):
         digits = 0 if self.node.reference is not None else CARTESIAN_DIGITS
         return Point(round(point.x(), digits), round(point.y(), digits))
 
-    def port(self, key: Key) -> str:
+    def find_port(self, key: KeyT) -> str:
         return str(key)
 
-    def can_move(self, key: Key, /) -> bool:
-        return not self.node.is_wired(self.port(key))
+    def can_move(self, key: KeyT, /) -> bool:
+        return not self.node.is_wired(self.find_port(key))
 
-    def set_point(self, key: Key, point: Point, /) -> None:
+    def set_point(self, key: KeyT, point: Point, /):
         if self.editor is not None:
-            self.editor.send(self.node, self.port(key), point)
+            self.editor.send(self.node, self.find_port(key), point)
 
-    def send_together(self, values: dict[str, object]) -> None:
+    def send_together(self, values: dict[str, object]):
         """Queues one action that sends both coordinates or corners before the graph runs downstream nodes."""
         editor = self.editor
         if editor is None:
             return
 
-        def apply() -> None:
+        def apply():
             for port, value in values.items():
                 if not self.node.is_wired(port):
                     editor.send(self.node, port, value)
 
         self.node.graph.queue(apply, self.node)
 
-    def mouseMoveEvent(self, event: QMouseEvent | None) -> None:
+    def mouseMoveEvent(self, event: QMouseEvent | None):
         if event is None:
             return
-        if self.node.uses_value:
+        if self.node.is_value_supplied:
             self.dragged_key = self.drag_domain = self.hovered_key = None
             self.unsetCursor()
             return
-        _, transform, target, _ = self.layout_canvas()
+        _, transform, target, _ = self.lay_out_canvas()
         position = event.position()
         if self.dragged_key is not None:
             if position == self.last_position:
@@ -311,14 +326,14 @@ class GeometryEditor(QWidget, Generic[Key]):
         self.setCursor(cursor)
         self.update()
 
-    def mouseReleaseEvent(self, event: QMouseEvent | None) -> None:
+    def mouseReleaseEvent(self, event: QMouseEvent | None):
         if self.dragged_key is not None:
             self.mouseMoveEvent(event)
         self.dragged_key = None
         self.drag_domain = None
         self.mouseMoveEvent(event)
 
-    def leaveEvent(self, _event: QEvent | None) -> None:
+    def leaveEvent(self, _event: QEvent | None):
         self.hovered_key = None
         self.update()
 
@@ -326,33 +341,30 @@ class GeometryEditor(QWidget, Generic[Key]):
 class VertexEditor(GeometryEditor[int]):
     instructions = "Click to add · Click an edge to insert · Drag to move · Right-click to remove"
 
-    def port(self, key: int) -> str:
-        return ld.Entry(self.node, "vertices", key).port("point")
+    def find_port(self, key: int) -> str:
+        return ld.Entry(self.node, "vertices", key).format_port("point")
 
-    def vertices(self) -> dict[int, Point]:
-        return {
-            key: point
-            for key in self.node.stacks["vertices"]
-            if isinstance(point := ld.Entry(self.node, "vertices", key).point, Point)
-        }
+    def list_vertices(self) -> dict[int, Point]:
+        points = {key: ld.Entry(self.node, "vertices", key).point for key in self.node.stacks["vertices"]}
+        return {key: point for key, point in points.items() if isinstance(point, Point)}
 
-    def mousePressEvent(self, event: QMouseEvent | None) -> None:
+    def mousePressEvent(self, event: QMouseEvent | None):
         if event is None or self.editor is None:
             return
-        if not self.node.uses_value and event.button() == Qt.MouseButton.RightButton:
-            _, transform, _, _ = self.layout_canvas()
+        if not self.node.is_value_supplied and event.button() == Qt.MouseButton.RightButton:
+            _, transform, _, _ = self.lay_out_canvas()
             key = self.find_vertex(event.position(), transform)
             if key is not None:
                 self.editor.pop(self.node, "vertices", key)
         else:
             super().mousePressEvent(event)
 
-    def place_point(self, position: QPointF, transform: QTransform) -> None:
+    def place_point(self, position: QPointF, transform: QTransform):
         if self.editor is None:
             return
-        vertices = self.vertices()
+        vertices = self.list_vertices()
         outline_keys = list(vertices)
-        shape = self.preview()
+        shape = self.read_shape()
         if len(outline_keys) >= POLYGON_VERTICES and shape is not None and shape.is_closed:
             outline_keys.append(outline_keys[0])
         pointer = shapely.Point(position.x(), position.y())
@@ -379,8 +391,9 @@ class BoundsEditor(GeometryEditor[str]):
     instructions = "Drag to draw · Drag either corner to resize"
     corners = ("top_corner", "bottom_corner")
 
-    def vertices(self) -> dict[str, Point]:
-        return {key: cast("Point", point) for key in self.corners if (point := self.node.values[key]) is not None}
+    def list_vertices(self) -> dict[str, Point]:
+        points = {key: self.node.values[key] for key in self.corners}
+        return {key: cast("Point", point) for key, point in points.items() if point is not None}
 
     def place_point(self, position: QPointF, transform: QTransform) -> str | None:
         point = self.map_to_source(position, transform)
@@ -400,21 +413,21 @@ class BoundsEditor(GeometryEditor[str]):
 class PointEditor(GeometryEditor[str]):
     instructions = "Click to place the point · Drag to move it"
 
-    def preview(self) -> Shape | None:
+    def read_shape(self) -> Shape | None:
         try:
-            return super().preview()
+            return super().read_shape()
         except (ValueError, OverflowError):
             # The Point node reports invalid numeric inputs when the graph runs.
             return None
 
-    def vertices(self) -> dict[str, Point]:
-        shape = self.preview()
+    def list_vertices(self) -> dict[str, Point]:
+        shape = self.read_shape()
         return {"point": shape.points[0]} if shape is not None else {}
 
     def can_move(self, _key: str) -> bool:
         return any(not self.node.is_wired(axis) for axis in ("x", "y"))
 
-    def set_point(self, _key: str, point: Point) -> None:
+    def set_point(self, _key: str, point: Point):
         self.send_together({"x": point.x, "y": point.y})
 
     def place_point(self, position: QPointF, transform: QTransform) -> str | None:

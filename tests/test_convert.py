@@ -7,7 +7,7 @@ import labdag as ld
 from labdag import geometry as geo
 from labdag.graph import Graph
 from labdag.plugins.default import objects
-from labdag.plugins.default.functions import Convert, Operation, conversion_choices
+from labdag.plugins.default.functions import Convert, Operation, list_targets
 from labdag.plugins.default.functions.signals import Gain
 from labdag.plugins.default.functions.table import Column
 from labdag.plugins.default.geometry import Point as PointNode
@@ -123,7 +123,7 @@ def test_convert_lists_signal_samples_and_writes_whole_numbers_as_wires_do():
 
 
 @pytest.mark.parametrize(
-    ("kind", "value", "expected"),
+    ("wire_type", "value", "expected"),
     [
         (TableType, None, ("Text", "Array", "List")),
         (geo.BoxType, None, ("Text", "Array", "List")),
@@ -138,8 +138,8 @@ def test_convert_lists_signal_samples_and_writes_whole_numbers_as_wires_do():
         (ld.Array, [1.0, 2.0], ("Text", "Array", "List")),
     ],
 )
-def test_conversion_choices_follow_the_source(kind: DataType, value: object, expected: tuple):
-    assert conversion_choices(kind, value)[: len(expected)] == expected
+def test_conversion_choices_follow_the_source(wire_type: DataType, value: object, expected: tuple):
+    assert list_targets(wire_type, value)[: len(expected)] == expected
 
 
 @pytest.mark.parametrize(
@@ -159,16 +159,16 @@ def test_unary_operation_maps_numbers_and_arrays(operation: str, value: float, e
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(Operation)
-    node.operation, node.numbers[0].value = operation, value
+    node.operation, node.operands[0].value = operation, value
     graph.play()
     graph.flush()
     assert node.sent["out"] == pytest.approx(expected)
-    node.numbers[0].value = np.array([value, value])
+    node.operands[0].value = np.array([value, value])
     graph.flush()
     applied = node.sent["out"]
     assert isinstance(applied, np.ndarray)
     np.testing.assert_allclose(applied, [expected, expected])
-    node.numbers[0].value = "text"
+    node.operands[0].value = "text"
     graph.flush()
     assert errors == [f"Operation: {operation} requires a number or an array."]
 
@@ -177,7 +177,7 @@ def test_square_root_reports_a_negative_number():
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(Operation)
-    node.operation, node.numbers[0].value = "√", -1.0
+    node.operation, node.operands[0].value = "√", -1.0
     graph.play()
     graph.flush()
     assert len(errors) == 1
@@ -188,11 +188,11 @@ def test_operation_keeps_a_signal_through_arithmetic():
     errors = []
     graph = Graph(failed=errors.append)
     source, node, gain = graph.add(objects.Signal), graph.add(Operation), graph.add(Gain)
-    graph.connect(source, "out", node, "numbers.0.value")
+    graph.connect(source, "out", node, "operands.0.value")
     graph.connect(node, "out", gain, "signal")
     stereo = Signal(np.array([[1, -1], [0.5, -0.5]]), 8000, ("left", "right"))
     source.value = stereo
-    node.operation, node.numbers[1].value = "×", 2.0
+    node.operation, node.operands[1].value = "×", 2.0
     graph.play()
     graph.flush()
     doubled = node.sent["out"]
@@ -210,18 +210,18 @@ def test_operation_keeps_a_signal_through_arithmetic():
     assert isinstance(absolute, Signal)
     np.testing.assert_array_equal(absolute.samples, np.abs(stereo.samples))
     node.operation = "+"
-    node.numbers[1].value = Signal(np.ones((2, 2)), 8000)
+    node.operands[1].value = Signal(np.ones((2, 2)), 8000)
     graph.flush()
     total = node.sent["out"]
     assert isinstance(total, Signal)
     np.testing.assert_array_equal(total.samples, stereo.samples + 1)
     graph.disconnect(node, "out", gain, "signal")
     node.operation = "median"
-    node.numbers[1].value = None
+    node.operands[1].value = None
     graph.flush()
     assert node.sent["out"] == 0.0
     assert errors == []
 
-    node.numbers[1].value = Signal(np.ones((2, 2)), 16000)
+    node.operands[1].value = Signal(np.ones((2, 2)), 16000)
     graph.flush()
     assert errors == ["Operation: Signals must have the same sample rate. Resample them first."]

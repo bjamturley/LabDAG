@@ -23,7 +23,7 @@ from labdag.node import Node
 from labdag.plugins.default.functions import Convert, Counter, Python
 from labdag.plugins.default.functions.arrays import Get, Iterator, Length, Mean, Slice
 from labdag.plugins.default.functions.geometry import Center
-from labdag.plugins.default.functions.table import Column, Filter, Sort, Transpose
+from labdag.plugins.default.functions.table import Column, Filter, SortTable, Transpose
 from labdag.plugins.default.logic import IF
 from labdag.plugins.default.networking.http import HTTP
 from labdag.plugins.default.objects import Array, List, Record
@@ -32,7 +32,7 @@ from labdag.plugins.default.outputs import SaveTable
 from labdag.plugins.default.values import Number, Path
 from labdag.table_export import TableExport
 from labdag.tables import LogColumn, Table, TableType, build_column
-from labdag.types import DataType, value_type
+from labdag.types import DataType, find_value_type
 
 
 def sent_table(node: Node) -> Table:
@@ -58,7 +58,7 @@ def test_nested_iterators_follow_python_table_and_dict_order(*, step: bool):
         name = ld.In(ld.Text)
         value = ld.In(ld.Any)
 
-        def update(self, ports: set[str]) -> None:
+        def update(self, ports: set[str]):
             if ports:
                 assert ports == {"name", "value"}
                 received.append((self.name, self.value))
@@ -100,7 +100,7 @@ def test_loop_waits_for_the_last_rows_cells_across_flushes():
     table = Table({f"col {i}": [i, i + 10] for i in range(6)})
     values = []
 
-    def changed(node: Node, port: str) -> None:
+    def changed(node: Node, port: str):
         if node is cells and port == "value":
             values.append(node.sent[port])
 
@@ -127,7 +127,7 @@ def test_dict_iteration_restarts_on_new_input_and_wraps_in_key_order():
     for row in ({"b": 2, "a": 1}, {}, {"c": 3}):
         cells.sequence = row
         graph.flush()
-        assert cells.hidden_ports() == {"out"}
+        assert cells.find_hidden_ports() == {"out"}
         for key in [*row, *row]:
             cells.trigger = True
             cells.trigger = False
@@ -135,44 +135,44 @@ def test_dict_iteration_restarts_on_new_input_and_wraps_in_key_order():
             assert cells.sent == {"key": key, "value": row[key]}
     cells.sequence = [42]
     graph.flush()
-    assert cells.hidden_ports() == {"key", "value"}
+    assert cells.find_hidden_ports() == {"key", "value"}
 
 
 def test_dump_saves_json_records_and_rejects_table_rows(tmp_path: pathlib.Path):
     graph = Graph(failed=pytest.fail)
     row, compare = graph.add(Get), graph.add(IF)
-    graph.connect(row, "out", compare, "a")
+    graph.connect(row, "out", compare, "first")
     compare.test = "="
     path = tmp_path / "trials.csv"
     path.write_text("trial\n7\n", encoding="utf-8")
     graph.set_file(row, "array", str(path))
     graph.play()
     graph.flush()
-    row_value = compare.a
+    row_value = compare.first
     assert isinstance(row_value, dict)
     assert isinstance(row_value["trial"], np.integer)
     saved = json.loads(json.dumps(graph.dump()))
-    assert "a" not in saved["nodes"][1]["values"]
-    assert saved["links"] == [[0, "out", 1, "a"]]
-    graph.disconnect(row, "out", compare, "a")
+    assert "first" not in saved["nodes"][1]["values"]
+    assert saved["wires"] == [[0, "out", 1, "first"]]
+    graph.disconnect(row, "out", compare, "first")
     graph.flush()
-    with pytest.raises(ValueError, match=r"Cannot save labdag\.if\.a: .*not JSON serializable"):
+    with pytest.raises(ValueError, match=r"Cannot save labdag\.if\.first: .*not JSON serializable"):
         graph.dump()
 
-    graph.connect(row, "out", compare, "a")
+    graph.connect(row, "out", compare, "first")
     row.array = [{"trial": [7, None]}]
     graph.flush()
     saved = json.loads(json.dumps(graph.dump([compare])))
     (copy,) = Graph().load(saved, [IF])
     assert isinstance(copy, IF)
-    assert copy.a == {"trial": [7, None]}
+    assert copy.first == {"trial": [7, None]}
     assert copy.test == "="
 
 
 def test_union_storage_preserves_text_and_the_codec_of_an_accepted_type():
     graph = Graph()
     compare, center, iterator = graph.add(IF), graph.add(Center), graph.add(Iterator)
-    compare.a = "007"
+    compare.first = "007"
     center.shape = Point(3, 4)
     iterator.sequence = {"type": "Point", "value": {"x": 2, "y": 5}}
     graph.flush()
@@ -181,7 +181,7 @@ def test_union_storage_preserves_text_and_the_codec_of_an_accepted_type():
     assert isinstance(compare, IF)
     assert isinstance(center, Center)
     assert isinstance(iterator, Iterator)
-    assert compare.a == "007"
+    assert compare.first == "007"
     assert center.shape == Point(3, 4)
     assert iterator.sequence == {"type": "Point", "value": {"x": 2, "y": 5}}
 
@@ -195,11 +195,11 @@ def test_union_reports_the_input_with_an_unserializable_record():
         graph.dump()
 
 
-@pytest.mark.parametrize("kind", [ld.List, ld.Any])
-def test_local_list_round_trips_and_reports_an_unserializable_element(kind: DataType):
+@pytest.mark.parametrize("wire_type", [ld.List, ld.Any])
+def test_local_list_round_trips_and_reports_an_unserializable_element(wire_type: DataType):
     class Samples(ld.Node):
         KIND = "test.samples"
-        readings = ld.In(kind)
+        readings = ld.In(wire_type)
 
     graph = Graph()
     node = graph.add(Samples)
@@ -243,8 +243,8 @@ def test_union_preserves_an_untagged_record_and_a_text_subclass():
 def test_union_preview_follows_the_accepted_value_type():
     point_preview, path_preview, text_preview = Mock(), Mock(), Mock()
     ld.ui.register_preview(Point.wire_type, point_preview)
-    assert ld.ui.preview_for(Center.shape.type, Point(1, 3)) is point_preview
-    assert ld.ui.preview_for(Center.shape.type, "not geometry") is None
+    assert ld.ui.find_preview(Center.shape.type, Point(1, 3)) is point_preview
+    assert ld.ui.find_preview(Center.shape.type, "not geometry") is None
     ld.ui.register_preview(ld.Path, path_preview)
     ld.ui.register_preview(ld.Text, text_preview)
     union = ld.Path | ld.Text
@@ -252,7 +252,7 @@ def test_union_preview_follows_the_accepted_value_type():
     assert encode is not None
     assert decode is not None
     assert decode(encode("007")) == "007"
-    assert ld.ui.preview_for(union, "007") is text_preview
+    assert ld.ui.find_preview(union, "007") is text_preview
 
 
 def test_equivalent_union_ports_accept_each_other():
@@ -298,9 +298,9 @@ def test_get_reads_a_record_field_by_name_and_offers_its_names():
     graph.play()
     graph.flush()
     assert row.sent_types["out"] == ld.Record
-    assert value_type({}) == ld.Record
-    assert row.hidden_ports() == {"field"}
-    assert get.hidden_ports() == {"index"}
+    assert find_value_type({}) == ld.Record
+    assert row.find_hidden_ports() == {"field"}
+    assert get.find_hidden_ports() == {"index"}
     assert get.inputs["field"].choices == ("trial", "side")
     assert get.field == "trial"
     assert get.sent["out"] == 7
@@ -325,11 +325,12 @@ def test_get_reads_a_record_field_by_name_and_offers_its_names():
 
     row.array, row.index = [{"trial": 9}], 0
     graph.flush()
-    assert errors == ["Get: Unknown field 'side'."]
+    # The one-row array arrives first, while the index still points at a second row.
+    assert errors == ["Get: Choose a whole index from -1 to 0.", "Get: Unknown field 'side'."]
     assert get.sent["out"] == "right"
 
 
-def test_record_outputs_link_to_get_and_iterator_and_refuse_a_sequence_input():
+def test_record_outputs_wire_to_get_and_iterator_and_refuse_a_sequence_input():
     graph = Graph(failed=pytest.fail)
     request, get, step, length = graph.add(HTTP), graph.add(Get), graph.add(Iterator), graph.add(Length)
     graph.connect(request, "response_headers", get, "array")
@@ -431,7 +432,7 @@ def test_record_restores_its_file_after_a_value_wire_disconnects(tmp_path: pathl
     graph.disconnect(other, "out", record, "value")
     graph.flush()
     assert record.sent["out"] == {"trial": 7}
-    assert not record.hidden_ports()
+    assert not record.find_hidden_ports()
     graph.set_file(record, "value", "")
     graph.flush()
     assert record.sent["out"] is None
@@ -507,7 +508,7 @@ def test_save_table_resumes_and_rejects_edits_until_overwrite(tmp_path: pathlib.
     assert save.overwrite is False
     graph.play()
 
-    def send(values: list) -> None:
+    def send(values: list):
         save.table = Table({"value": values})
         settle(graph)
 
@@ -629,7 +630,7 @@ def test_log_column_grows_into_the_column_of_its_cells(cells: list, empty_count:
     for value in cells:
         log.append(value)
         seen.append(value)
-        grown = log.snapshot()
+        grown = log.take_snapshot()
         assert has_same_cells(grown, build_column(seen)), seen
         snapshots.append((grown, grown.copy()))
     assert all(has_same_cells(view, copy) and not view.flags.writeable for view, copy in snapshots)
@@ -668,7 +669,7 @@ def test_counter_clears_tracking_table_without_losing_saved_rows(tmp_path: pathl
         time_s = ld.Out(ld.Number)
         center = ld.Out(ld.Any)
 
-        def update(self, ports: set[str]) -> None:
+        def update(self, ports: set[str]):
             if "tick" in ports and self.tick is not None:
                 self.time_s = self.tick
                 self.center = Point(self.tick, self.tick)
@@ -689,7 +690,7 @@ def test_counter_clears_tracking_table_without_losing_saved_rows(tmp_path: pathl
     graph.connect(source, "time_s", log, "columns.0.value")
     graph.connect(source, "center", log, "columns.1.value")
     graph.connect(source, "time_s", count, "value")
-    graph.connect(count, "out", every_ten, "args.0.value")
+    graph.connect(count, "out", every_ten, "arguments.0.value")
     graph.connect(every_ten, "out", log, "clear")
     graph.connect(log, "out", save, "table")
     graph.play()
@@ -751,14 +752,14 @@ def test_save_table_writes_on_a_worker_thread_and_skips_snapshots_that_wait(tmp_
     started, release, threads, saved = threading.Event(), threading.Event(), [], []
     write = save.export.save
 
-    def held(table: Table, path: str, file_format: str, *, should_overwrite: bool) -> None:
+    def held(table: Table, path: str, file_format: str, *, should_overwrite: bool):
         threads.append(threading.get_ident())
         started.set()
         assert release.wait(5)
         write(table, path, file_format, should_overwrite=should_overwrite)
         saved.append(len(table))
 
-    def log_rows(*values: object) -> None:
+    def log_rows(*values: object):
         for value in values:
             log.columns[0].value = value
             graph.flush()
@@ -790,7 +791,7 @@ def test_save_table_pause_writes_the_rows_that_wait(tmp_path: pathlib.Path, file
     graph.connect(log, "out", save, "table")
     write = save.export.save
 
-    def slow(table: Table, path: str, file_format: str, *, should_overwrite: bool) -> None:
+    def slow(table: Table, path: str, file_format: str, *, should_overwrite: bool):
         time.sleep(0.02)
         write(table, path, file_format, should_overwrite=should_overwrite)
 
@@ -978,7 +979,7 @@ def test_table_can_select_a_valid_relation_after_a_view_fails(*, tmp_path: pathl
     assert "missing" in errors[0]
     assert node.sent["out"] is None
     assert node.inputs["table"].choices == ("a_broken", "trials")
-    assert "table" not in node.hidden_ports()
+    assert "table" not in node.find_hidden_ports()
     node.table = "trials"
     graph.flush()
     assert list(sent_table(node)) == [{"id": 7}]
@@ -1010,7 +1011,7 @@ def test_save_table_rolls_back_a_failed_sqlite_replacement(tmp_path: pathlib.Pat
 def test_table_indexes_by_column_row_and_slice():
     times = np.arange(4, dtype=np.float32)
     table = Table({"time": times, "trial": ["a", "b", "c", "d"]})
-    assert value_type(table) == TableType
+    assert find_value_type(table) == TableType
     assert type(table.columns) is dict
     assert table.columns["time"] is table["time"] is times
     assert table[np.int64(-1)] == {"time": 3.0, "trial": "d"}
@@ -1072,7 +1073,7 @@ def test_transpose_preserves_mixed_cells_and_empty_dimensions():
 
 def test_sort_and_filter_whole_rows_follow_table_updates():
     graph = Graph(failed=pytest.fail)
-    source, sort, keep = graph.add(TableNode), graph.add(Sort), graph.add(Filter)
+    source, sort, keep = graph.add(TableNode), graph.add(SortTable), graph.add(Filter)
     graph.connect(source, "out", sort, "table")
     graph.connect(sort, "out", keep, "table")
     source.value = Table({"sample": ["a", "b", "c", "d", "e"], "score": [2, None, 3, 2, 1]})
@@ -1102,7 +1103,7 @@ def test_sort_and_filter_whole_rows_follow_table_updates():
 
 def test_sort_and_filter_change_cells_within_a_column():
     graph = Graph(failed=pytest.fail)
-    sort, keep = graph.add(Sort), graph.add(Filter)
+    sort, keep = graph.add(SortTable), graph.add(Filter)
     table = Table({"id": ["003", "001", "002"], "count": [2**53 + 1, 9, 5]})
     for node in (sort, keep):
         node.scope, node.table = "Column", table
@@ -1110,7 +1111,7 @@ def test_sort_and_filter_change_cells_within_a_column():
     graph.play()
     graph.flush()
     assert sort.column == "id"
-    assert sort.hidden_ports() == {"row"}
+    assert sort.find_hidden_ports() == {"row"}
     assert list(sent_table(sort)["id"]) == ["001", "002", "003"]
     assert sent_table(sort)["count"] is table["count"]
     assert sent_table(keep)["count"].tolist() == [2**53 + 1, 9, None]
@@ -1123,14 +1124,14 @@ def test_sort_and_filter_change_cells_within_a_column():
 
 def test_sort_and_filter_within_a_row_preserve_other_cells():
     graph = Graph(failed=pytest.fail)
-    sort, keep = graph.add(Sort), graph.add(Filter)
+    sort, keep = graph.add(SortTable), graph.add(Filter)
     table = Table({"a": [2**53 + 1, 7], "b": [0.5, 2.5], "c": [4, 6]})
     for node in (sort, keep):
         node.table, node.scope, node.row = table, "Row", 2
     keep.test, keep.value = "≥", 6
     graph.play()
     graph.flush()
-    assert keep.hidden_ports() == {"column"}
+    assert keep.find_hidden_ports() == {"column"}
     assert list(sent_table(sort)) == [table[0], {"a": 2.5, "b": 6, "c": 7}]
     kept = sent_table(keep)
     assert kept[0] == table[0]
@@ -1147,8 +1148,8 @@ def test_sort_and_filter_within_a_row_preserve_other_cells():
     assert np.isnan(kept[0]["b"])
 
 
-@pytest.mark.parametrize("kind", [Sort, Filter])
-def test_table_scopes_handle_empty_tables_and_report_invalid_selectors(kind: type[Sort | Filter]):
+@pytest.mark.parametrize("kind", [SortTable, Filter])
+def test_table_scopes_handle_empty_tables_and_report_invalid_selectors(kind: type[SortTable | Filter]):
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(kind)
@@ -1180,7 +1181,7 @@ def test_table_parses_tsv_columns_and_reloads_the_file(tmp_path: pathlib.Path):
     graph.play()
     graph.flush()
     table = sent_table(load)
-    assert load.hidden_ports() == {"clear", "columns", "table"}
+    assert load.find_hidden_ports() == {"clear", "columns", "table"}
     assert list(table.columns) == ["latency", "id", "latency 3", "latency 2"]
     assert np.isnan(table["latency 3"][1])
     np.testing.assert_array_equal(table["latency"], [0.25, 0.75])
@@ -1275,7 +1276,7 @@ def test_table_restores_file_then_local_rows_when_sources_clear(tmp_path: pathli
     graph.set_file(table, "value", "")
     graph.flush()
     assert list(sent_table(table)) == [{"p": 3}]
-    assert table.hidden_ports() == {"table", "reload"}
+    assert table.find_hidden_ports() == {"table", "reload"}
 
 
 def test_table_disconnect_restores_local_log():
@@ -1332,10 +1333,10 @@ def test_column_sends_the_cells_of_the_chosen_column_as_an_array():
     cells = column.sent["out"]
     assert isinstance(cells, np.ndarray)
     assert cells.tolist() == ["a", "b"]
-    assert errors == [graph.failures()[mean, "update"]]
+    assert errors == [graph.copy_failures()[mean, "update"]]
     column.table = Table({"weight": [3.0]})
     graph.flush()
-    assert graph.failures()[column, "update"] == "Column: Unknown column 'mouse'."
+    assert graph.copy_failures()[column, "update"] == "Column: Unknown column 'mouse'."
     column.table = None
     graph.flush()
     assert column.sent["out"] is None
@@ -1344,4 +1345,4 @@ def test_column_sends_the_cells_of_the_chosen_column_as_an_array():
     graph.flush()
     assert mean.sent.get("out") == 5.0
     assert [error.node for error in errors] == [mean, column]
-    assert not graph.failures()
+    assert not graph.copy_failures()

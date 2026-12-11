@@ -23,24 +23,24 @@ class Distance(ld.Node):
     """Measures the straight-line distance between two points in their coordinate units."""
 
     KIND = "labdag.distance"
-    a = GeometryInput(POINT)
-    b = GeometryInput(POINT)
+    first = GeometryInput(POINT)
+    second = GeometryInput(POINT)
     out = ld.Out(ld.Number)
 
     def update(self, _ports: set[str]):
-        match self.a, self.b:
+        match self.first, self.second:
             case (None, _) | (_, None):
                 self.out = None
             case Point() as first, Point() as second:
-                self.out = first.distance(second)
+                self.out = first.measure_distance(second)
             case Point3D() as first, Point3D() as second:
-                self.out = first.distance(second)
+                self.out = first.measure_distance(second)
             case _:
                 raise ValueError("Distance requires two points of the same dimension.")
 
 
 class CenterOutput(ld.Out):
-    def carried_type(self, source: ld.DataType, _value: object) -> ld.DataType:
+    def resolve_carried_type(self, source: ld.DataType, _value: object) -> ld.DataType:
         if source == ld.Any:
             return ld.Any
         return Point3DType if source == Point3DType or MeshType.can_accept(source) else PointType
@@ -58,7 +58,7 @@ class Center(ld.Node):
     out = CenterOutput(ld.Any, like="shape", should_show_value=True)
 
     def update(self, _ports: set[str]):
-        self.out = self.shape.center() if self.shape is not None else None
+        self.out = self.shape.find_center() if self.shape is not None else None
 
 
 class Contains(ld.Node):
@@ -77,12 +77,12 @@ class Intersects(ld.Node):
     """Reports whether two shapes share any point, including an edge or corner."""
 
     KIND = "labdag.intersects"
-    a = ld.In(ShapeType)
-    b = ld.In(ShapeType)
+    first = ld.In(ShapeType)
+    second = ld.In(ShapeType)
     out = ld.Out(ld.Bool)
 
     def update(self, _ports: set[str]):
-        self.out = is_intersecting(self.a, self.b)
+        self.out = is_intersecting(self.first, self.second)
 
 
 class Project(ld.Node):
@@ -97,14 +97,16 @@ class Project(ld.Node):
         self.out = self.mesh.project(self.plane) if self.mesh is not None else None
 
 
-def boundary_offset(kind_id: str, name: str, sign: float) -> type[ld.Node]:
+def make_offset(kind: str, name: str, sign: float) -> type[ld.Node]:
+    """Returns a node class that moves a shape boundary outward, or inward for a negative sign."""
+
     class Offset(ld.Node):
-        KIND = kind_id
+        KIND = kind
         shape = ld.In(ShapeType)
         distance = ld.In(ld.Number, 1)
         out = ld.Out(ShapeType, like="shape", should_show_value=True)
 
-        def update(self, _ports: set[str]) -> None:
+        def update(self, _ports: set[str]):
             if self.distance is None:
                 self.out = None
                 return
@@ -118,5 +120,5 @@ def boundary_offset(kind_id: str, name: str, sign: float) -> type[ld.Node]:
     return Offset
 
 
-Grow = boundary_offset("labdag.grow", "Grow", 1)
-Shrink = boundary_offset("labdag.shrink", "Shrink", -1)
+Grow = make_offset("labdag.grow", "Grow", 1)
+Shrink = make_offset("labdag.shrink", "Shrink", -1)

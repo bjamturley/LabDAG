@@ -11,7 +11,7 @@ import labdag as ld
 class Step(ld.Node):
     """Does its work on a worker thread, as the work takes long on a long recording."""
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         # The token of the newest call of `compute`.
         self.request: object | None = None
@@ -24,15 +24,15 @@ class Step(ld.Node):
         self.request = request = object()
         self.graph.wait_for_update(self, is_waiting=True)
 
-        def receive(value: object) -> None:
+        def receive(value: object):
             (done or self.send)(value)
             self.end_request()
 
-        self.background(
+        self.run_in_background(
             partial(work, *inputs),
             receive,
             should_keep_latest=True,
-            active=lambda: self.request is request,
+            is_active=lambda: self.request is request,
             on_error=self.fail_request,
         )
 

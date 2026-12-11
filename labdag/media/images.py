@@ -34,7 +34,7 @@ LABEL_PADDING_HEIGHT = 2
 LABEL_ALPHA = 205
 
 
-def pixels(image: QImage, *, is_bgr: bool = False) -> np.ndarray:
+def read_pixels(image: QImage, *, is_bgr: bool = False) -> np.ndarray:
     """Copies the pixels into an RGBA array, or a three-channel BGR array."""
     channels = RGB_CHANNELS if is_bgr else RGBA_CHANNELS
     if image.isNull():
@@ -134,19 +134,19 @@ class Image(QImage):
 
 
 class ImageView(QWidget):
-    def __init__(self) -> None:
+    def __init__(self):
         super().__init__()
         self.image: QImage | None = None
         self.image_key: int | None = None
 
-    def set_image(self, image: QImage | None) -> None:
+    def set_image(self, image: QImage | None):
         self.image = image
         key = image.cacheKey() if image is not None else None
         if key != self.image_key:
             self.image_key = key
             self.update()
 
-    def image_rect(self) -> QRect:
+    def fit_image_rect(self) -> QRect:
         if self.image is None:
             return QRect()
         size = self.image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
@@ -154,15 +154,15 @@ class ImageView(QWidget):
         target.moveCenter(self.rect().center())
         return target
 
-    def paintEvent(self, _event: QPaintEvent | None) -> None:
+    def paintEvent(self, _event: QPaintEvent | None):
         painter = QPainter(self)
         painter.fillRect(self.rect(), Qt.GlobalColor.black)
         if self.image is not None:
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.drawImage(self.image_rect(), self.image)
+            painter.drawImage(self.fit_image_rect(), self.image)
 
 
-def image_preview() -> tuple[ImageView, Callable[[QImage | None], None]]:
+def make_image_preview() -> tuple[ImageView, Callable[[QImage | None], None]]:
     """Builds a view of an image, and returns it with the function that shows an image in it."""
     view = ImageView()
     return view, view.set_image
@@ -177,13 +177,13 @@ ImageType: ld.DataType[Image] = ld.DataType(
     file_filter=f"Images ({IMAGE_PATTERNS});;All files (*)",
 )
 ld.register_python_type(QImage, ImageType)
-ld.register_converter(ld.Array, pixels, sources=(ImageType,))
+ld.register_converter(ld.Array, read_pixels, sources=(ImageType,))
 ld.register_converter(ld.Bool, bool, sources=(ImageType,))
 ld.register_converter(ImageType, Image.from_array, sources=(ld.Array,))
 
 
 @cache
-def drawing_application() -> QGuiApplication:
+def ensure_drawing_application() -> QGuiApplication:
     """Provides Qt fonts and a palette for drawing text on images.
 
     Creates the application if none exists, and keeps it until the process exits.
@@ -225,9 +225,9 @@ class ImagePreview:
 
     out: object
 
-    def figure(self) -> ImageView:
+    def make_figure(self) -> ImageView:
         return ImageView()
 
-    def draw(self, figure: ImageView, /) -> None:
+    def draw(self, figure: ImageView, /):
         # The `out` port of a node with this preview sends images.
         figure.set_image(cast("QImage | None", self.out))

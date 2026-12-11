@@ -16,16 +16,16 @@ from . import publish
 # Sends one packet on the network loop.
 Packet = Callable[[], Awaitable[None]]
 # The connected peer of a TCP session or the bound socket of a UDP session.
-Link = TypeVar("Link")
+ConnectionT = TypeVar("ConnectionT")
 
 
-class SocketSession(Generic[Link]):
+class SocketSession(Generic[ConnectionT]):
     """Owns the network loop and the socket for one node configuration."""
 
-    def __init__(self, node: SocketNode[Link], settings: tuple):
+    def __init__(self, node: SocketNode[ConnectionT], settings: tuple):
         self.node = node
         self.settings = settings
-        self.link: Link | None = None
+        self.connection: ConnectionT | None = None
         self.outbox: Queue[Packet] = Queue(maxsize=ld.BACKLOG)
         self.wake = asyncio.Event()
         self.lock = threading.Lock()
@@ -53,7 +53,7 @@ class SocketSession(Generic[Link]):
             self.fail(error)
 
     def post(self, action: Callable):
-        self.node.post(action, active=lambda: self.node.session is self)
+        self.node.post(action, is_active=lambda: self.node.session is self)
 
     def emit(self, **outputs: object):
         self.post(partial(publish, self.node, **outputs))
@@ -90,7 +90,7 @@ class SocketSession(Generic[Link]):
         self.thread.join()
 
 
-class SocketNode(ld.Node, Generic[Link]):
+class SocketNode(ld.Node, Generic[ConnectionT]):
     """Runs a socket session while enabled, and starts a new one when its settings change.
 
     A subclass declares the enabled, format, and message inputs and the bound_port output.
@@ -101,25 +101,25 @@ class SocketNode(ld.Node, Generic[Link]):
     message: ld.In[str | None]
     bound_port: ld.Out[float]
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
-        self.session: SocketSession[Link] | None = None
+        self.session: SocketSession[ConnectionT] | None = None
         self.settings = None
 
-    def socket_settings(self) -> tuple:
+    def read_socket_settings(self) -> tuple:
         """Returns the settings that the session receives with."""
         raise NotImplementedError
 
-    async def receive(self, session: SocketSession[Link], settings: tuple) -> None:
+    async def receive(self, session: SocketSession[ConnectionT], settings: tuple):
         """Receives on the network loop until the session closes."""
         raise NotImplementedError
 
-    def packet(self, session: SocketSession[Link], message: bytes) -> Packet:
+    def make_packet(self, session: SocketSession[ConnectionT], message: bytes) -> Packet:
         """Returns the action that sends the message on the network loop."""
         raise NotImplementedError
 
     def start(self):
-        settings = self.socket_settings() if self.enabled else ()
+        settings = self.read_socket_settings() if self.enabled else ()
         self.stop()
         self.settings = settings
         self.bound_port = None
@@ -128,7 +128,7 @@ class SocketNode(ld.Node, Generic[Link]):
             self.session.thread.start()
 
     def update(self, ports: set[str]):
-        settings = self.socket_settings() if self.enabled else ()
+        settings = self.read_socket_settings() if self.enabled else ()
         if self.settings != settings:
             self.graph.call(self.start)
         if "send" in ports:
@@ -137,7 +137,7 @@ class SocketNode(ld.Node, Generic[Link]):
                 raise ValueError("Enable the socket before sending.")
             message = self.message or ""
             encoded = bytes.fromhex(message) if self.format == "Hex" else message.encode()
-            session.enqueue(self.packet(session, encoded))
+            session.enqueue(self.make_packet(session, encoded))
 
     def stop(self):
         if self.session is not None:

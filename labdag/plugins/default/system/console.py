@@ -39,7 +39,7 @@ class Console(ld.Node):
     exit_code = ld.Out(ld.Number)
     done = ld.Out(ld.Trigger)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.process = None
 
@@ -48,20 +48,20 @@ class Console(ld.Node):
             return
         if self.process is not None:
             raise ValueError("A command is already active.")
-        programs, *args = SHELLS[self.shell]
+        programs, *arguments = SHELLS[self.shell]
         program = next(filter(None, map(shutil.which, programs)), None)
         if program is None:
             raise FileNotFoundError(f"Cannot find {' or '.join(programs)} on PATH.")
         script = self.command.replace("\r\n", "\n").encode("utf-8")
         process = self.process = subprocess.Popen(
-            [program, *args],
+            [program, *arguments],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env={**os.environ, "WSL_UTF8": "1"} if self.shell == "WSL" else None,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
-        self.background(
+        self.run_in_background(
             partial(self.collect, process, script),
             partial(self.finish, process),
             on_error=partial(setattr, self, "process", None),

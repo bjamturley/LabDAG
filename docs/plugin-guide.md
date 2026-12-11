@@ -18,11 +18,11 @@ class Scale(ld.Node):
     factor = ld.In(ld.Number, 2.0, is_required=True)
     out = ld.Out(ld.Number, like="value")
 
-    def update(self, ports: set[str]) -> None:
+    def update(self, ports: set[str]):
         self.out = self.value * self.factor
 ```
 
-Each node and stack row receives its own deep copy of an input default. For a native Qt image, wrap the default in `labdag.media.images.Image(qimage)` to supply Python's deep-copy protocol. For another native value that lacks that protocol, override `initial_value(self)` on an `ld.In` subclass and return a fresh value. Wires still pass values by reference.
+Each node and stack entry receives its own deep copy of an input default. For a native Qt image, wrap the default in `labdag.media.images.Image(qimage)` to supply Python's deep-copy protocol. For another native value that lacks that protocol, override `copy_default(self)` on an `ld.In` subclass and return a fresh value. Wires still pass values by reference.
 
 ## Streaming hardware node
 
@@ -42,14 +42,14 @@ class Instrument(ld.Node):
     port = ld.In(ld.Number, 5000, low=1, high=65535)
     out = ld.Out(ld.Number)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.socket: socket.socket | None = None
         self.reader: threading.Thread | None = None
         self.stopped = threading.Event()
         self.sample = 0.0
 
-    def start(self) -> None:
+    def start(self):
         port = self.port
         if port is None:
             raise ValueError("Set the UDP port before starting the receiver.")
@@ -60,7 +60,7 @@ class Instrument(ld.Node):
         self.reader = threading.Thread(target=self.read, args=(self.socket,))
         self.reader.start()
 
-    def read(self, stream: socket.socket) -> None:
+    def read(self, stream: socket.socket):
         while not self.stopped.is_set():
             try:
                 packet, _ = stream.recvfrom(1024)
@@ -68,15 +68,15 @@ class Instrument(ld.Node):
                 continue
             self.post(self.receive, packet)
 
-    def receive(self, packet: bytes) -> None:
+    def receive(self, packet: bytes):
         self.sample = float(packet)
         self.touch("sample")
 
-    def update(self, ports: set[str]) -> None:
+    def update(self, ports: set[str]):
         if "sample" in ports:
             self.out = self.sample
 
-    def stop(self) -> None:
+    def stop(self):
         self.stopped.set()
         if self.reader is not None:
             self.reader.join()
@@ -120,7 +120,7 @@ def voltage_preview():
 
     label = QLabel()
 
-    def display(value: Reading | None) -> None:
+    def display(value: Reading | None):
         label.setText("" if value is None else f"{value.volts:g} V")
 
     return label, display
@@ -136,7 +136,7 @@ class Voltmeter(ld.Node):
     volts = ld.In(ld.Number, is_required=True)
     out = ld.Out(Voltage)
 
-    def update(self, ports: set[str]) -> None:
+    def update(self, ports: set[str]):
         self.out = Reading(self.volts)
 ```
 
@@ -146,7 +146,7 @@ If several plugins share an external package, define each `DataType` once in tha
 
 ## Interactive figure
 
-The editor calls `figure()` to create the widget and `draw(widget)` to refresh it. The button fires the same trigger that headless code can call with `node.fire("increment")`.
+The editor calls `make_figure()` to create the widget and `draw(widget)` to refresh it. The button fires the same trigger that headless code can call with `node.fire("increment")`.
 
 ```python
 import labdag as ld
@@ -159,24 +159,24 @@ class Counter(ld.Node):
     increment = ld.In(ld.Trigger)
     out = ld.Out(ld.Number)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.count = 0
 
-    def update(self, ports: set[str]) -> None:
+    def update(self, ports: set[str]):
         if "increment" in ports:
             self.count += 1
         self.out = self.count
 
-    def figure(self):
+    def make_figure(self):
         from PyQt6.QtWidgets import QPushButton
 
         button = QPushButton()
         button.clicked.connect(lambda: self.fire("increment"))
         return button
 
-    def draw(self, figure) -> None:
+    def draw(self, figure):
         figure.setText(f"Count {self.count}")
 ```
 
-The public `labdag.widgets` module exports `ImageView`, `Chart`, `TableView`, `RecordView`, `GeometryEditor`, `MeshPreview`, `plot_waveform`, `line_editor`, `slider_editor`, `path_editor`, `beside`, and `icon_button`. Import widgets inside `figure()` or the factory when a plugin also supports headless use.
+The public `labdag.widgets` module exports `ImageView`, `Chart`, `TableView`, `RecordView`, `GeometryEditor`, `MeshPreview`, `plot_waveform`, `make_line_editor`, `make_slider_editor`, `make_path_editor`, `place_side_by_side`, and `make_icon_button`. Import widgets inside `make_figure()` or the factory when a plugin also supports headless use.

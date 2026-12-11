@@ -12,7 +12,7 @@ PREVIEW_END_PARTS = 3
 # The significant digits of a number inside a list or record.
 PART_DIGITS = 3
 # A field of a record or an item of a list.
-Part = TypeVar("Part")
+PartT = TypeVar("PartT")
 
 # The default size of a node figure, in pixels.
 FIGURE = QSize(320, 220)
@@ -32,7 +32,7 @@ def format_part(part: object) -> str:
     return f"({text})" if has_wire_type and "," in text else text
 
 
-def join_parts(parts: Sequence[Part] | np.flatiter, count: int, text: Callable[[Part], str]) -> str:
+def join_parts(parts: Sequence[PartT] | np.flatiter, count: int, text: Callable[[PartT], str]) -> str:
     """Joins the text of each part.
 
     Of more than twice PREVIEW_END_PARTS parts, it keeps PREVIEW_END_PARTS at each end.
@@ -76,7 +76,7 @@ class RecordView(QTreeWidget):
     from zero. The rows that are open stay open as new records arrive.
     """
 
-    def __init__(self) -> None:
+    def __init__(self):
         super().__init__()
         self.setHeaderLabels(["Field", "Value"])
         if (header := self.header()) is not None:
@@ -86,7 +86,7 @@ class RecordView(QTreeWidget):
         self.record: dict | None = None
         self.itemExpanded.connect(lambda: self.display(self.record))
 
-    def display(self, record: dict | None) -> None:
+    def display(self, record: dict | None):
         self.record = record
         fields = record or {}
         self.setRootIsDecorated(any(map(has_parts, fields.values())))
@@ -95,7 +95,7 @@ class RecordView(QTreeWidget):
             return
         self.fill(root, fields)
 
-    def fill(self, item: QTreeWidgetItem, value: dict | list | np.ndarray) -> None:
+    def fill(self, item: QTreeWidgetItem, value: dict | list | np.ndarray):
         """Gives an item one row for each part of its value, and keeps the rows it has.
 
         A closed row receives its rows when it opens.
@@ -119,7 +119,7 @@ class RecordView(QTreeWidget):
                     pending.append((child, part))
 
 
-def record_preview() -> tuple[RecordView, Callable[[dict | None], None]]:
+def make_record_preview() -> tuple[RecordView, Callable[[dict | None], None]]:
     """Builds a view of a record, and returns it with the function that shows a record in it."""
     view = RecordView()
     return view, view.display

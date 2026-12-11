@@ -30,9 +30,9 @@ MEMBERS = (
     "start",
     "update",
     "stop",
-    "relinked",
-    "hidden_ports",
-    "figure",
+    "rewired",
+    "find_hidden_ports",
+    "make_figure",
     "draw",
     "touch",
     "fire",
@@ -43,7 +43,7 @@ MEMBERS = (
     "set_choices",
     "report",
     "post",
-    "background",
+    "run_in_background",
 )
 
 
@@ -72,7 +72,7 @@ def test_node_describes_itself_loads_again_and_stops_its_threads(cls: type[ld.No
     failures = []
     graph = Graph(failed=failures.append)
     node = graph.add(cls)
-    assert node.hidden_ports() <= {*node.inputs, *node.outputs, *node.stacks}
+    assert node.find_hidden_ports() <= {*node.inputs, *node.outputs, *node.stacks}
 
     saved = json.loads(json.dumps(graph.dump()))
     assert saved["nodes"][0]["kind"] == cls.KIND
@@ -88,7 +88,7 @@ def test_node_describes_itself_loads_again_and_stops_its_threads(cls: type[ld.No
         assert not vars(node).keys() - attributes
         graph.flush()
         assert not vars(node).keys() - attributes
-        assert node.hidden_ports() <= {*node.inputs, *node.outputs, *node.stacks}
+        assert node.find_hidden_ports() <= {*node.inputs, *node.outputs, *node.stacks}
     finally:
         graph.pause()
     deadline = time.monotonic() + 5
@@ -133,12 +133,12 @@ def test_plugins_find_the_names_they_build_on():
         "Stack",
         "Text",
         "Trigger",
+        "find_value_type",
         "register_cast",
         "register_converter",
         "register_python_type",
         "register_type",
         "ui",
-        "value_type",
     ]
     assert all(hasattr(ld, name) for name in ld.__all__)
     assert all(callable(getattr(ld.Node, name)) for name in MEMBERS)
@@ -174,10 +174,24 @@ def test_mutable_input_defaults_belong_to_each_node_and_row():
     assert second.rows[0].fields == first.rows[1].fields == {"tags": []}
 
 
-@pytest.mark.parametrize("name", ["node", "stack", "key", "index", "has_changed", "is_wired", "input_type", "port"])
+@pytest.mark.parametrize(
+    "name", ["node", "stack", "key", "index", "has_changed", "is_wired", "resolve_input_type", "format_port"]
+)
 def test_stack_rejects_names_reserved_by_entries(name: str):
     with pytest.raises(TypeError, match=name):
         ld.Stack(minimum=0, **{name: ld.In(ld.Number)})
+
+
+def test_entry_has_only_the_ports_of_its_stack():
+    class Rows(ld.Node):
+        rows = ld.Stack(value=ld.In(ld.Number))
+
+    graph = Graph()
+    node = graph.add(Rows)
+    graph.push(node, "rows")
+    entry = node.rows[0]
+    assert hasattr(entry, "value")
+    assert not hasattr(entry, "label")
 
 
 def test_node_waits_for_required_inputs_and_fires_triggers():
@@ -192,11 +206,11 @@ def test_node_waits_for_required_inputs_and_fires_triggers():
             super().__init__(graph)
             self.calls = []
 
-        def update(self, ports: set[str]) -> None:
+        def update(self, ports: set[str]):
             self.calls.append(ports)
             total = self.value
-            for row in self.rows:
-                value = row.value
+            for entry in self.rows:
+                value = entry.value
                 assert isinstance(value, int | float)
                 total += value
             self.out = total
@@ -238,7 +252,7 @@ def test_node_waits_for_required_inputs_and_fires_triggers():
 
 def test_headless_graph_propagates_the_original_exception():
     class Broken(ld.Node):
-        def update(self, _ports: set[str]) -> None:
+        def update(self, _ports: set[str]):
             raise LookupError("missing sample")
 
     graph = ld.Graph()
@@ -255,7 +269,7 @@ def test_custom_type_casts_converts_and_round_trips_inside_a_union(tmp_path: pat
     class Sample:
         count: int
 
-    kind = ld.register_type(
+    wire_type = ld.register_type(
         ld.DataType(
             "Contract sample",
             color="#238963",
@@ -265,18 +279,18 @@ def test_custom_type_casts_converts_and_round_trips_inside_a_union(tmp_path: pat
             file_filter="Samples (*.sample)",
         )
     )
-    ld.register_python_type(Sample, kind)
-    union = ld.Record | kind
-    ld.register_cast(kind, ld.Array, lambda sample: np.array([sample.count]))
+    ld.register_python_type(Sample, wire_type)
+    union = ld.Record | wire_type
+    ld.register_cast(wire_type, ld.Array, lambda sample: np.array([sample.count]))
     widget = Mock()
-    ld.ui.register_preview(kind, widget)
+    ld.ui.register_preview(wire_type, widget)
 
     class Source(ld.Node):
         KIND = "test.contract_sample"
         value = ld.In(union)
-        out = ld.Out(kind)
+        out = ld.Out(wire_type)
 
-        def update(self, _ports: set[str]) -> None:
+        def update(self, _ports: set[str]):
             value = self.value
             assert value is None or isinstance(value, Sample)
             self.out = value
@@ -293,7 +307,7 @@ def test_custom_type_casts_converts_and_round_trips_inside_a_union(tmp_path: pat
     assert union.load_file is not None
     assert union.load_file(str(path)) == Sample(5)
     assert union.file_filter.endswith("All files (*)")
-    assert ld.ui.preview_for(union, Sample(5)) is widget
+    assert ld.ui.find_preview(union, Sample(5)) is widget
     source.value, convert.to = Sample(7), "Array"
     graph.play()
     graph.flush()
@@ -340,7 +354,7 @@ assert date.out == date.value
 button.fire("out")
 graph.flush()
 assert stopwatch.elapsed >= 0
-assert Shape((Point(0, 0), Point(2, 0))).center() == Point(1, 0)
+assert Shape((Point(0, 0), Point(2, 0))).find_center() == Point(1, 0)
 circle = Ellipse((Point(0, 0), Point(2, 2)))
 assert is_intersecting(circle, offset(circle, 1))
 graph.pause()
@@ -362,24 +376,24 @@ def test_entry_inspection_follows_row_moves_and_wires():
     source, rows = graph.add(Source), graph.add(Rows)
     graph.push(rows, "fields")
     entry = rows.fields[1]
-    graph.connect(source, "out", rows, entry.port("value"))
+    graph.connect(source, "out", rows, entry.format_port("value"))
     graph.move(rows, "fields", entry.key, 0)
     assert (entry.index, entry.key) == (0, 1)
     assert entry.is_wired("value")
-    assert entry.input_type("value") is ld.Number
-    assert entry.has_changed({entry.port("value")}, "value")
-    assert not rows.fields[1].has_changed({entry.port("value")}, "value")
+    assert entry.resolve_input_type("value") is ld.Number
+    assert entry.has_changed({entry.format_port("value")}, "value")
+    assert not rows.fields[1].has_changed({entry.format_port("value")}, "value")
 
 
 def test_failed_start_releases_resources_and_keeps_the_running_graph():
     events = []
 
     class Broken(ld.Node):
-        def start(self) -> None:
+        def start(self):
             events.append("start")
             raise LookupError("device unavailable")
 
-        def stop(self) -> None:
+        def stop(self):
             events.append("stop")
 
     graph = ld.Graph()

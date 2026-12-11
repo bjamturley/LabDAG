@@ -18,7 +18,7 @@ from labdag.types import DataType, Trigger
 if TYPE_CHECKING:
     from labdag.graph import Graph
 
-Returned = TypeVar("Returned")
+ReturnedT = TypeVar("ReturnedT")
 # The editor widget that a node builds in figure().
 FigureT = TypeVar("FigureT")
 
@@ -39,6 +39,10 @@ class Node(Generic[FigureT]):
     USED: ClassVar[set[str]] = {
         "graph",
         "port_specs",
+        "run_token",
+        "background_executor",
+        "stack_choices",
+        "locked",
         "inputs",
         "outputs",
         "stacks",
@@ -47,10 +51,10 @@ class Node(Generic[FigureT]):
         "sent",
         "sent_types",
         "files",
-        "locked",
+        "background_jobs",
     }
 
-    def __init_subclass__(cls) -> None:
+    def __init_subclass__(cls):
         super().__init_subclass__()
         declared = {name: port for name, port in vars(cls).items() if isinstance(port, In | Out | Stack)}
         for name in declared:
@@ -60,7 +64,7 @@ class Node(Generic[FigureT]):
         last = {name: port for name, port in ports.items() if getattr(port, "place", "") == "bottom"}
         cls.ports = {name: port for name, port in ports.items() if name not in last} | last
 
-    def __init__(self, graph: Graph, *, port_specs: dict[str, In | Out | Stack] | None = None) -> None:
+    def __init__(self, graph: Graph, *, port_specs: dict[str, In | Out | Stack] | None = None):
         self.graph = graph
         self.port_specs = self.ports if port_specs is None else port_specs
         self.run_token: object | None = None
@@ -69,14 +73,14 @@ class Node(Generic[FigureT]):
         self.locked: set[str] = set()
         self.inputs = {name: copy.copy(port) for name, port in self.port_specs.items() if isinstance(port, In)}
         self.outputs = {name: port for name, port in self.port_specs.items() if isinstance(port, Out)}
-        # Stable row keys in display order.
+        # Stable entry keys in display order.
         self.stacks: dict[str, list[int]] = {
             name: [] for name, port in self.port_specs.items() if isinstance(port, Stack)
         }
         # The key that the next new entry of each stack takes.
         self.next_keys = dict.fromkeys(self.stacks, 0)
         # The latest value of each input.
-        self.values = {name: port.initial_value() for name, port in self.inputs.items()}
+        self.values = {name: port.copy_default() for name, port in self.inputs.items()}
         # The file selected for each input that accepts one.
         self.files: dict[str, str] = {}
         # The latest value of each output.
@@ -86,44 +90,44 @@ class Node(Generic[FigureT]):
         # The future of each background job, by job token, until its result reaches the graph thread.
         self.background_jobs: dict[object, Future[None]] = {}
 
-    def start(self) -> None:
+    def start(self):
         """Acquire resources for this run. The graph calls stop() on pause or removal."""
 
     def update(self, ports: set[str], /) -> Generator[None, None, None] | None:
-        """Compute outputs from changed inputs, stack rows, or explicit dirty flags.
+        """Compute outputs from changed inputs, stack entries, or explicit dirty flags.
 
         The first update can receive an empty set. A generator can yield to let queued work
         and downstream nodes finish. New input or a stopped node cancels the generator.
         """
 
-    def stop(self) -> None:
+    def stop(self):
         """Release resources for this run when the graph pauses or removes the node."""
 
-    def relinked(self) -> None:
+    def rewired(self):
         """Update port settings after a topology change, even while the graph pauses."""
 
-    def hidden_ports(self) -> set[str]:
+    def find_hidden_ports(self) -> set[str]:
         """Return the names of ports or stacks to hide for the current inputs."""
         return set()
 
-    def figure(self) -> FigureT | None:
+    def make_figure(self) -> FigureT | None:
         """Build an optional widget for the node in the editor.
 
         An interactive figure can implement bind_editor(scene) to edit inputs and stack entries.
         It appears above the stack and redraws on input edits even while the graph pauses.
         """
 
-    def draw(self, figure: FigureT, /) -> None:
+    def draw(self, figure: FigureT, /):
         """Refresh the figure that figure() built with the node's state.
 
         The editor calls this after update().
         """
 
-    def touch(self, name: str | None = None) -> None:
+    def touch(self, name: str | None = None):
         """Mark the node dirty. The next update receives the optional name in its ports set."""
         self.graph.mark_dirty(self, name)
 
-    def fire(self, port: str) -> None:
+    def fire(self, port: str):
         """Fire a Trigger port once."""
         self.graph.fire(self, port)
 
@@ -131,28 +135,28 @@ class Node(Generic[FigureT]):
         """Return whether all required inputs hold a value."""
         return all(self.values[name] is not None for name, port in self.inputs.items() if port.is_required)
 
-    def set_local(self, port: str, value: object) -> None:
+    def set_local(self, port: str, value: object):
         """Set an input's displayed and saved value without scheduling an update."""
         self.values[port] = self.inputs[port].receive(value)
         self.graph.changed(self, port)
 
-    def set_stack_choices(self, stack: str, port: str, choices: tuple | dict[str, str], default: object) -> None:
-        """Configure a choice input for current and future rows of this instance."""
+    def set_stack_choices(self, stack: str, port: str, choices: tuple | dict[str, str], default: object):
+        """Configure a choice input for current and future entries of this instance."""
         self.stack_choices[stack, port] = choices, default
         for entry in getattr(self, stack):
-            name = entry.port(port)
+            name = entry.format_port(port)
             self.inputs[name].default = default
             self.set_choices(name, choices, self.values[name] if self.values[name] in choices else default)
 
     def is_wired(self, port: str) -> bool:
-        """Return whether a link feeds this input."""
-        return bool(self.graph.sources(self, port))
+        """Return whether a wire feeds this input."""
+        return bool(self.graph.find_sources(self, port))
 
-    def emit(self, port: str, value: object, kind: DataType | None = None) -> None:
-        """Send a value through the named output. For an Any output, kind sets the wire type."""
-        self.graph.emit(self, port, value, kind)
+    def emit(self, port: str, value: object, wire_type: DataType | None = None):
+        """Send a value through the named output. For an Any output, wire_type sets the wire type."""
+        self.graph.emit(self, port, value, wire_type)
 
-    def set_choices(self, port: str, choices: tuple | dict[str, str], value: object = ...) -> None:
+    def set_choices(self, port: str, choices: tuple | dict[str, str], value: object = ...):
         """Set the input's choices and optional current value without scheduling an update."""
         is_changed = self.inputs[port].choices != choices
         self.inputs[port].choices = choices
@@ -162,7 +166,7 @@ class Node(Generic[FigureT]):
         if is_changed:
             self.graph.changed(self, port)
 
-    def report(self, message: object) -> None:
+    def report(self, message: object):
         """Send a node failure to the graph's failure callback. Any thread may call this method."""
         failure = Failure(f": {message}", self)
         if threading.get_ident() == self.graph.owner:
@@ -174,37 +178,37 @@ class Node(Generic[FigureT]):
         self,
         action: Callable,
         *args: object,
-        active: Callable[[], bool] | None = None,
+        is_active: Callable[[], bool] | None = None,
         should_block: bool = True,
     ) -> bool:
         """Queue action(*args) for the graph thread. Any thread may call this method.
 
-        The graph skips the action if the node stops first or active() returns false. When the
+        The graph skips the action if the node stops first or is_active() returns false. When the
         queue is full, a worker waits for space unless should_block=False requests an immediate
         False. The graph handles exceptions from the action as node failures.
         """
         run_token = self.run_token
 
         def is_current() -> bool:
-            return run_token is not None and self.run_token is run_token and (active is None or active())
+            return run_token is not None and self.run_token is run_token and (is_active is None or is_active())
 
-        return self.graph.queue(partial(action, *args), self, active=is_current, should_block=should_block)
+        return self.graph.queue(partial(action, *args), self, is_active=is_current, should_block=should_block)
 
-    def background(
+    def run_in_background(
         self,
-        work: Callable[[], Returned],
-        done: Callable[[Returned], object] | None = None,
+        work: Callable[[], ReturnedT],
+        done: Callable[[ReturnedT], object] | None = None,
         *,
         should_keep_latest: bool = False,
-        active: Callable[[], bool] | None = None,
+        is_active: Callable[[], bool] | None = None,
         on_error: Callable[[], None] | None = None,
-    ) -> None:
+    ):
         """Run work() on the node's worker thread, one job at a time.
 
         Call this method on the graph thread. That thread calls done(result) or handles
         the exception as a node failure. Set should_keep_latest=True to replace queued jobs.
         When the node stops, it cancels queued jobs and discards outstanding results. An upstream
-        generator that yields waits for these jobs. If active() returns false when a job
+        generator that yields waits for these jobs. If is_active() returns false when a job
         finishes, the graph discards its result or exception. If work or done raises,
         the graph calls on_error() before it reports the exception.
         """
@@ -218,28 +222,28 @@ class Node(Generic[FigureT]):
             raise ValueError("The job queue is full.")
         run_token, token = self.run_token, object()
 
-        def settle(outcome: Returned | Exception, /, *, has_failed: bool) -> None:
+        def settle(outcome: ReturnedT | Exception, /, *, has_failed: bool):
             """Deliver the outcome or raise the worker exception on the graph thread."""
             self.background_jobs.pop(token, None)
             self.graph.release_suspended()
-            if active is not None and not active():
+            if is_active is not None and not is_active():
                 return
             try:
                 if has_failed:
                     raise cast("Exception", outcome)
                 if done is not None:
-                    done(cast("Returned", outcome))
+                    done(cast("ReturnedT", outcome))
             except Exception:
                 if on_error is not None:
                     on_error()
                 raise
 
-        def job() -> None:
+        def job():
             try:
                 outcome, has_failed = work(), False
             except Exception as error:  # noqa: BLE001 - Deliver worker failures on the graph thread.
                 outcome, has_failed = error, True
-            self.post(partial(settle, has_failed=has_failed), outcome, active=lambda: self.run_token is run_token)
+            self.post(partial(settle, has_failed=has_failed), outcome, is_active=lambda: self.run_token is run_token)
 
         self.background_jobs[token] = self.background_executor.submit(job)
 
@@ -251,7 +255,7 @@ class SaveQueue:
     finish() in the node's stop(), so that a pause waits until every save is on disk.
     """
 
-    def __init__(self, node: Node) -> None:
+    def __init__(self, node: Node):
         self.node = node
         # The target and the work of each save. The worker thread runs the first one.
         self.saves: deque[tuple[Hashable, Callable[[], object]]] = deque()
@@ -260,7 +264,7 @@ class SaveQueue:
         # The thread that runs a save holds this lock.
         self.lock = threading.Lock()
 
-    def add(self, target: Hashable, save: Callable[[], object]) -> None:
+    def add(self, target: Hashable, save: Callable[[], object]):
         """Queue a save. Call this method on the graph thread."""
         if len(self.saves) > 1 and self.saves[-1][0] == target:
             self.saves[-1] = target, save
@@ -268,30 +272,30 @@ class SaveQueue:
             self.saves.append((target, save))
             self.start()
 
-    def start(self) -> None:
+    def start(self):
         """Hand the first save to the worker thread unless a job already holds it."""
         if self.saves and not self.is_running:
             self.is_running = True
-            self.node.background(partial(self.run, self.saves), lambda _: self.wrote(), on_error=self.drop)
+            self.node.run_in_background(partial(self.run, self.saves), lambda _: self.wrote(), on_error=self.drop)
 
-    def run(self, saves: deque[tuple[Hashable, Callable[[], object]]]) -> None:
+    def run(self, saves: deque[tuple[Hashable, Callable[[], object]]]):
         """Run the first save on the worker thread. A failed save stays first until drop() runs."""
         with self.lock:
             if saves:
                 saves[0][1]()
                 saves.popleft()
 
-    def wrote(self) -> None:
+    def wrote(self):
         """Start the next save once the worker thread ends one."""
         self.is_running = False
         self.start()
 
-    def drop(self) -> None:
+    def drop(self):
         """Discard the save that failed on the worker thread, then start the next one."""
         self.saves.popleft()
         self.wrote()
 
-    def finish(self) -> None:
+    def finish(self):
         """Wait for the save on the worker thread, then run the waiting saves on this thread."""
         with self.lock:
             try:
@@ -307,28 +311,28 @@ class SaveQueue:
 class ObjectNode(Node[FigureT]):
     """Uses a whole value while its input has a wire or holds a local value."""
 
-    def __init__(self, graph: Graph) -> None:
+    def __init__(self, graph: Graph):
         super().__init__(graph)
         self.is_value_wired = False
 
-    def relinked(self) -> None:
+    def rewired(self):
         is_wired = self.is_wired("value")
         if is_wired != self.is_value_wired:
             self.is_value_wired = is_wired
             self.touch("value")
 
     @property
-    def uses_value(self) -> bool:
+    def is_value_supplied(self) -> bool:
         return self.is_value_wired or self.values["value"] is not None
 
 
 class Missing(Node):
     """Preserve a saved node when its plugin is unavailable.
 
-    The saved links supply the input and output port names.
+    The saved wires supply the input and output port names.
     """
 
-    def __init__(self, graph: Graph, saved: dict, inputs: Iterable[str], outputs: Iterable[str]) -> None:
+    def __init__(self, graph: Graph, saved: dict, inputs: Iterable[str], outputs: Iterable[str]):
         self.saved = {key: saved[key] for key in SAVED if key in saved}
         self.TITLE = f"{saved['kind'].rpartition('.')[2]} (missing)"
         ports: dict[str, In | Out | Stack] = {
@@ -341,12 +345,14 @@ class Missing(Node):
 
 
 # An output of a node and an input of a node that receives its values.
-Link = tuple[Node, str, Node, str]
+Wire = tuple[Node, str, Node, str]
 # The parts of a saved node that belong to the graph.
 SAVED = ("kind", "stacks", "values", "locked", "files")
 
 
-def node_kinds(classes: Iterable[type[Node]], known: dict[str, type[Node]] | None = None) -> dict[str, type[Node]]:
+def index_node_kinds(
+    classes: Iterable[type[Node]], known: dict[str, type[Node]] | None = None
+) -> dict[str, type[Node]]:
     """Index concrete classes by the plugin-qualified names they declare for saved graphs."""
     kinds = {} if known is None else known.copy()
     for cls in classes:
@@ -376,5 +382,5 @@ class Failure(str):
         return message
 
 
-def raise_failure(message: str) -> None:
+def raise_failure(message: str):
     raise RuntimeError(message)

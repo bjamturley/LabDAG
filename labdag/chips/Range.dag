@@ -72,42 +72,42 @@
       ]
     }
   ],
-  "links": [
+  "wires": [
     [
       0,
       "out",
       2,
-      "a"
+      "first"
     ],
     [
       0,
       "out",
       4,
-      "a"
+      "first"
     ],
     [
       1,
       "out",
       2,
-      "b"
+      "second"
     ],
     [
       3,
       "out",
       4,
-      "b"
+      "second"
     ],
     [
       2,
       "out",
       5,
-      "a"
+      "first"
     ],
     [
       4,
       "out",
       5,
-      "b"
+      "second"
     ]
   ],
   "chips": []

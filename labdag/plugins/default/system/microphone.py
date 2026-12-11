@@ -21,14 +21,14 @@ MENU = "system"
 
 
 class Microphone(CaptureSource[int], ld.Node[Chart]):
-    """Sends each block of mono samples as a signal at the chosen capture rate."""
+    """Sends each block of `block_size` mono samples as a signal at the chosen sample rate."""
 
     KIND = "labdag.microphone"
-    samples = ld.In(ld.Number, 1024)
+    block_size = ld.In(ld.Number, 1024)
     sample_rate = ld.In(ld.Number, SAMPLE_RATE)
     out = ld.Out(SignalType)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.dropped = 0
         self.overflows = 0
@@ -37,7 +37,7 @@ class Microphone(CaptureSource[int], ld.Node[Chart]):
         self.settings = None
         self.stream = None
 
-    def available_devices(self) -> Iterator[tuple[str, int]]:
+    def list_devices(self) -> Iterator[tuple[str, int]]:
         import sounddevice as sd
 
         try:
@@ -54,16 +54,16 @@ class Microphone(CaptureSource[int], ld.Node[Chart]):
 
     def start(self):
         self.stop()
-        samples, rate = self.samples, self.sample_rate
-        if samples is None or not float(samples).is_integer() or samples <= 0:
-            raise ValueError("Samples must be a positive whole number.")
+        block_size, rate = self.block_size, self.sample_rate
+        if block_size is None or not float(block_size).is_integer() or block_size <= 0:
+            raise ValueError("Block size must be a positive whole number.")
         if rate is None or not isfinite(rate) or rate <= 0:
             raise ValueError("Sample rate must be a positive, finite number.")
 
         import sounddevice as sd
 
         capture = {
-            "device": self.selected_device(),
+            "device": self.resolve_device(),
             "samplerate": rate,
             "channels": 1,
             "dtype": "float32",
@@ -76,21 +76,21 @@ class Microphone(CaptureSource[int], ld.Node[Chart]):
         def is_current() -> bool:
             return self.stream is stream
 
-        def publish(channel: np.ndarray) -> None:
+        def publish(channel: np.ndarray):
             self.report_loss()
             self.out = Signal(channel, rate)
 
-        def record(block: np.ndarray, frames: int, _time: object, status: sd.CallbackFlags) -> None:
+        def record(block: np.ndarray, frames: int, _time: object, status: sd.CallbackFlags):
             if not is_current():
                 return
             if status and status.input_overflow:
                 self.overflows += 1
-            if not self.post(publish, block[:, 0].copy(), active=is_current, should_block=False):
+            if not self.post(publish, block[:, 0].copy(), is_active=is_current, should_block=False):
                 self.dropped += frames
 
         stream = sd.InputStream(
             **capture,
-            blocksize=int(samples),
+            blocksize=int(block_size),
             callback=record,
         )
         self.stream = stream
@@ -101,10 +101,10 @@ class Microphone(CaptureSource[int], ld.Node[Chart]):
         except Exception:
             self.stop()
             raise
-        self.settings = samples, rate, self.device
+        self.settings = block_size, rate, self.device
 
     def update(self, _ports: set[str]):
-        if self.settings != (self.samples, self.sample_rate, self.device):
+        if self.settings != (self.block_size, self.sample_rate, self.device):
             self.graph.call(self.start)
 
     def stop(self):
@@ -127,7 +127,7 @@ class Microphone(CaptureSource[int], ld.Node[Chart]):
             messages.append("The input device dropped audio samples during capture.")
         self.report(" ".join(messages))
 
-    def figure(self) -> Chart:
+    def make_figure(self) -> Chart:
         return Chart(has_bars=False, has_dots=False)
 
     def draw(self, figure: Chart):

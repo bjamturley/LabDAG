@@ -102,7 +102,7 @@ def test_video_plays_buffer_snapshots_loops_and_tracks_live_frames():
         graph.flush()
     seen = []
 
-    def changed(node: Node, port: str) -> None:
+    def changed(node: Node, port: str):
         if node is relay and port == "out":
             seen.append(node.sent[port])
 
@@ -154,7 +154,7 @@ def test_video_reads_the_pixels_of_the_newest_frame_alone(tmp_path: pathlib.Path
     video = graph.add(Video)
     sent = []
 
-    def changed(node: Node, port: str) -> None:
+    def changed(node: Node, port: str):
         if port == "out":
             sent.append(node.sent[port])
 
@@ -187,7 +187,7 @@ def test_save_video_records_new_buffer_frames_and_restarts_on_overwrite(tmp_path
     buffer.capacity, buffer.fps = 3, 12.5
     graph.play()
 
-    def record(level: int) -> None:
+    def record(level: int):
         buffer.image = frame(level)
         graph.flush()
 
@@ -235,7 +235,7 @@ def test_video_plays_a_file_at_its_recorded_frame_rate(tmp_path: pathlib.Path):
     video = graph.add(Video)
     frames = []
 
-    def changed(_node: Node, port: str) -> None:
+    def changed(_node: Node, port: str):
         if port == "out":
             frames.append(video.sent[port])
 
@@ -265,7 +265,7 @@ def test_save_video_writes_mpeg4_at_high_frame_rates(tmp_path: pathlib.Path, mon
     camera, save = graph.add(Camera), graph.add(SaveVideo)
     graph.connect(camera, "out", save, "frames")
     path = tmp_path / "fast.mp4"
-    save.path, save.format, save.fps = str(path), "MPEG-4", math.inf
+    save.path, save.codec, save.fps = str(path), "MPEG-4", math.inf
     graph.play()
     camera.capture(QVideoFrame(frame(0)))
     graph.flush()
@@ -274,10 +274,10 @@ def test_save_video_writes_mpeg4_at_high_frame_rates(tmp_path: pathlib.Path, mon
     for level in (0, 120, 240):
         camera.capture(QVideoFrame(frame(level)))
         graph.flush()
-    save.format = "H.264"
+    save.codec = "H.264"
     camera.capture(QVideoFrame(frame(60)))
     graph.flush()
-    assert "change the format" in errors.pop()
+    assert "change the codec" in errors.pop()
     graph.pause()
     assert not errors
     assert b"mp4v" in path.read_bytes()

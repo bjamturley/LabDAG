@@ -12,10 +12,11 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QApplication, QMenuBar, QPushButton, QToolButton
 
 from labdag import loader
-from labdag.loader import Plugin, list_optional_plugins, load
+from labdag.loader import load
+from labdag.node import Node
 from labdag.plugins.default.values import Path
 from labdag.plugins.matlab import MATLABFunction
-from labdag.ui.plugins import PluginDialog, enabled_plugins, set_enabled_plugins
+from labdag.ui.plugin_dialog import PluginDialog, read_enabled_plugins, set_enabled_plugins
 from labdag.ui.window import Window
 
 
@@ -28,10 +29,6 @@ def window(app: QApplication):
     yield window
     window.close()
     set_enabled_plugins(set())
-
-
-def plugin(name: str) -> Plugin:
-    return next(plugin for plugin in list_optional_plugins() if plugin.name == name)
 
 
 def list_plugin_menus(window: Window) -> list[str]:
@@ -77,14 +74,14 @@ def test_enable_and_disable_update_the_plugin_menu(window: Window):
     dialog = window.plugin_dialog
     assert dialog is not None
     dialog.rows["ponemah"][3].click()
-    assert enabled_plugins() == {"ponemah"}
+    assert read_enabled_plugins() == {"ponemah"}
     assert list_plugin_menus(window) == ["Ponemah"]
     assert not dialog.rows["ponemah"][0].pixmap().isNull()
     window.search.open()
-    assert any(entry[1] == "Ponemah" for entry in window.search.entries)
+    assert any(entry[1] == "Ponemah" for entry in window.search.menu_actions)
     window.search.close()
     dialog.rows["ponemah"][3].click()
-    assert enabled_plugins() == set()
+    assert read_enabled_plugins() == set()
     assert list_plugin_menus(window) == []
     assert dialog.rows["ponemah"][0].pixmap().isNull()
 
@@ -96,11 +93,11 @@ def test_file_drops_follow_plugin_changes_on_the_open_canvas(window: Window, tmp
     window.manage_plugins()
     dialog = window.plugin_dialog
     assert dialog is not None
-    assert scene.file_node(path) == (Path, "value")
+    assert scene.find_file_node(path) == (Path, "value")
     dialog.rows["matlab"][3].click()
-    assert scene.file_node(path) == (MATLABFunction, "file")
+    assert scene.find_file_node(path) == (MATLABFunction, "file")
     dialog.rows["matlab"][3].click()
-    assert scene.file_node(path) == (Path, "value")
+    assert scene.find_file_node(path) == (Path, "value")
 
 
 def test_install_fetches_missing_libraries_before_turning_the_plugin_on(
@@ -113,7 +110,7 @@ def test_install_fetches_missing_libraries_before_turning_the_plugin_on(
         commands.append(extra)
         return [sys.executable, "-c", "print('fetched', end='')"], None
 
-    monkeypatch.setattr("labdag.ui.plugins.build_install_command", record_install)
+    monkeypatch.setattr("labdag.ui.plugin_dialog.build_install_command", record_install)
     window.manage_plugins()
     dialog = window.plugin_dialog
     assert dialog is not None
@@ -124,7 +121,7 @@ def test_install_fetches_missing_libraries_before_turning_the_plugin_on(
     wait_for_install(app, dialog)
     assert dialog.output.isVisible()
     assert dialog.output.toPlainText().endswith("fetched")
-    assert enabled_plugins() == {"mne"}
+    assert read_enabled_plugins() == {"mne"}
     assert "MNE" in list_plugin_menus(window)
     assert dialog.rows["ponemah"][3].isEnabled()
 
@@ -134,7 +131,7 @@ def test_failed_install_leaves_the_plugin_off_and_shows_why(
 ):
     monkeypatch.setattr(loader, "is_installed", lambda _package: False)
     monkeypatch.setattr(
-        "labdag.ui.plugins.build_install_command",
+        "labdag.ui.plugin_dialog.build_install_command",
         lambda _extra: ([sys.executable, "-c", "import sys; sys.exit(3)"], None),
     )
     window.manage_plugins()
@@ -142,7 +139,7 @@ def test_failed_install_leaves_the_plugin_off_and_shows_why(
     assert dialog is not None
     dialog.rows["basler"][3].click()
     wait_for_install(app, dialog)
-    assert enabled_plugins() == set()
+    assert read_enabled_plugins() == set()
     assert list_plugin_menus(window) == []
     assert dialog.rows["basler"][2].text() == "Install failed: exit code 3"
     assert dialog.rows["basler"][3].text() == "Install"
@@ -160,6 +157,24 @@ def test_dialog_shows_why_an_enabled_plugin_did_not_load():
         window.close()
     finally:
         set_enabled_plugins(set())
+
+
+@pytest.mark.usefixtures("app")
+def test_window_records_reload_failures_in_the_dict_of_its_caller(monkeypatch: pytest.MonkeyPatch):
+    failed: dict[str, str] = {}
+    window = Window(load(enabled=set()), failed)
+
+    def load_with_failure(*, failed: dict[str, str], enabled: set[str]) -> dict[str, list[type[Node]]]:
+        failed["mne"] = "No module named 'mne'"
+        return load(enabled=enabled)
+
+    monkeypatch.setattr("labdag.ui.window.load", load_with_failure)
+    window.reload_plugins()
+    assert failed == {"mne": "No module named 'mne'"}
+    window.manage_plugins()
+    assert window.plugin_dialog is not None
+    assert window.plugin_dialog.failed is failed
+    window.close()
 
 
 @pytest.mark.usefixtures("app")

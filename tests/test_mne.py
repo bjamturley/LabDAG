@@ -30,7 +30,7 @@ from labdag.plugins.mne import _plots  # noqa: E402 - The plugin imports MNE, so
 RATE = 250
 
 
-def recording(seed: int = 0) -> mne.io.RawArray:
+def make_recording(seed: int = 0) -> mne.io.RawArray:
     """Builds a minute of 32-channel EEG with a 6 uV response to targets and 2 uV to standards.
 
     Each response peaks 0.4 s after its event.
@@ -54,7 +54,7 @@ def files(tmp_path_factory: pytest.TempPathFactory) -> list[str]:
     folder = tmp_path_factory.mktemp("recordings")
     paths = [str(folder / f"sub-{subject}_raw.fif") for subject in range(3)]
     for subject, path in enumerate(paths):
-        recording(subject).save(path)
+        make_recording(subject).save(path)
     return paths
 
 
@@ -71,7 +71,7 @@ def chain(graph: Graph, *nodes: Node):
         graph.connect(source, "out", target, next(iter(target.inputs)))
 
 
-def collected(node: Node) -> list:
+def read_collected(node: Node) -> list:
     """Returns the values that a List node collected so far."""
     values = node.sent.get("out", [])
     assert isinstance(values, list)
@@ -100,8 +100,8 @@ def test_contrast_waits_for_both_crops_from_each_recording(graph: Graph, monkeyp
     chain(graph, source, crop, relay)
     slow, contrast = graph.add(plugin.Crop), graph.add(plugin.Contrast)
     graph.connect(source, "out", slow, "signal")
-    graph.connect(relay, "out", contrast, "a")
-    graph.connect(slow, "out", contrast, "b")
+    graph.connect(relay, "out", contrast, "first")
+    graph.connect(slow, "out", contrast, "second")
     sent = []
     graph.changed = lambda node, port: (
         sent.append(node.sent[port].data[0, 0]) if node is contrast and port == "out" else None
@@ -114,7 +114,7 @@ def test_contrast_waits_for_both_crops_from_each_recording(graph: Graph, monkeyp
     gate = threading.Event()
     compute = slow.compute
 
-    def delayed(work: Callable, *args: object) -> None:
+    def delayed(work: Callable, *args: object):
         def wait() -> object:
             assert gate.wait(5)
             return work(*args)
@@ -142,7 +142,7 @@ def test_contrast_waits_for_both_crops_from_each_recording(graph: Graph, monkeyp
 def test_first_read_obeys_pause_and_path_changes(graph: Graph, monkeypatch: pytest.MonkeyPatch, action: str):
     entered, release = threading.Event(), threading.Event()
     reads = []
-    raw = recording()
+    raw = make_recording()
 
     def read(path: str, **_options: object) -> mne.io.BaseRaw:
         reads.append(path)
@@ -174,7 +174,7 @@ def test_first_read_obeys_pause_and_path_changes(graph: Graph, monkeypatch: pyte
     else:
         assert reads == ["first.fif"]
         assert node.sent.get("out") is None
-    assert not graph.failures()
+    assert not graph.copy_failures()
     assert not graph.blocked
 
 
@@ -187,7 +187,7 @@ def test_failed_read_clears_the_recording_and_releases_downstream_updates(
         recording = ld.In(plugin.RecordingType)
         label = ld.In(ld.Text)
 
-        def update(self, _ports: set[str]) -> None:
+        def update(self, _ports: set[str]):
             seen.append((self.recording, self.label))
 
     errors = []
@@ -219,7 +219,7 @@ def test_failed_read_clears_the_recording_and_releases_downstream_updates(
 def test_plot_queue_releases_old_values_and_survives_scene_disposal(graph: Graph, monkeypatch: pytest.MonkeyPatch):
     scene = Scene({})
     old, current = scene.graph.add(plugin.Recording), graph.add(plugin.Recording)
-    old_view, view = old.figure(), current.figure()
+    old_view, view = old.make_figure(), current.make_figure()
     entered, release = threading.Event(), threading.Event()
     seen = []
     image = Image.from_array(np.zeros((2, 2, 3), dtype=np.uint8))
@@ -256,7 +256,7 @@ def test_failed_plot_marks_its_node_until_a_new_plot_succeeds(graph: Graph, monk
     errors = []
     graph.failed = errors.append
     node = graph.add(plugin.Montage)
-    view = node.figure()
+    view = node.make_figure()
     graph.updated = lambda updated: graph.call(updated.draw, view)
     image = Image.from_array(np.zeros((2, 2, 3), dtype=np.uint8))
     render_image = Mock(side_effect=[image, ValueError("missing positions"), image])
@@ -266,7 +266,7 @@ def test_failed_plot_marks_its_node_until_a_new_plot_succeeds(graph: Graph, monk
         graph.call(node.draw, view)
         wait_for(graph, lambda: not node.is_rendering)
         assert view.image is image
-        assert ((node, "draw") in graph.failures()) == (count == 2)
+        assert ((node, "draw") in graph.copy_failures()) == (count == 2)
     assert errors == ["Montage: missing positions"]
 
 
@@ -280,8 +280,8 @@ def test_erp_flows_along_data_wires_and_survives_a_save(graph: Graph, files: lis
     chain(graph, load, filt, epoch, target)
     standard, contrast, measure = graph.add(plugin.Average), graph.add(plugin.Contrast), graph.add(plugin.Measure)
     graph.connect(epoch, "out", standard, "epochs")
-    graph.connect(target, "out", contrast, "a")
-    graph.connect(standard, "out", contrast, "b")
+    graph.connect(target, "out", contrast, "first")
+    graph.connect(standard, "out", contrast, "second")
     graph.connect(contrast, "out", measure, "evoked")
     load.path = files[0]
     filt.low, filt.high = 0.5, 30
@@ -289,7 +289,7 @@ def test_erp_flows_along_data_wires_and_survives_a_save(graph: Graph, files: lis
     graph.play()
     settle(graph)
 
-    assert all(node.inputs[port].type != ld.Trigger for *_, node, port in graph.links)
+    assert all(node.inputs[port].type != ld.Trigger for *_, node, port in graph.wires)
     assert target.inputs["condition"].choices == ("", "standard", "target")
     channels = measure.inputs["channel"].choices
     assert isinstance(channels, tuple)
@@ -340,7 +340,7 @@ def test_cleaning_nodes_pass_on_the_type_they_receive(graph: Graph):
     assert graph.resolve(pick, "out") == plugin.RecordingType
     assert graph.resolve(reference, "out") == plugin.EpochsType
     with pytest.raises(ValueError, match="Recording -> Evoked input mismatch"):
-        graph.connect(pick, "out", contrast, "a")
+        graph.connect(pick, "out", contrast, "first")
     with pytest.raises(ValueError, match="Epochs -> Recording input mismatch"):
         graph.connect(reference, "out", filt, "signal")
 
@@ -354,7 +354,7 @@ def test_mne_values_enter_typed_inputs_from_any_wires():
     source, measure = graph.add(Source), graph.add(plugin.Measure)
     graph.connect(source, "out", measure, "evoked")
     graph.play()
-    raw = recording()
+    raw = make_recording()
     source.out = mne.Epochs(raw, preload=True).average()
     graph.flush()
     assert not errors
@@ -369,7 +369,7 @@ def test_cleaning_nodes_change_a_copy(graph: Graph):
     class Source(ld.Node):
         out = ld.Out(plugin.RecordingType)
 
-    raw = recording()
+    raw = make_recording()
     raw.apply_function(lambda samples: samples + 5e-6 * np.sin(2 * np.pi * 60 * raw.times))
     raw.info["bads"] = ["Oz"]
     before = raw.get_data()
@@ -540,7 +540,7 @@ def test_ica_fits_in_the_background_and_excludes_without_a_new_fit(graph: Graph)
 def test_ica_restarts_an_interrupted_fit_on_play(graph: Graph, monkeypatch: pytest.MonkeyPatch):
     ica = graph.add(plugin.ICA)
     background = Mock()
-    monkeypatch.setattr(ica, "background", background)
+    monkeypatch.setattr(ica, "run_in_background", background)
     ica.components = 2
     ica.signal = mne.io.RawArray(np.zeros((2, 10)), mne.create_info(["Fp1", "Fp2"], RATE, "eeg"))
     graph.play()
@@ -605,7 +605,7 @@ def test_nodes_draw_mne_figures(graph: Graph, files: list):
     drawn = []
     graph.updated = drawn.append
     for node in (load, montage, epoch, average, ica, spectrum):
-        view = node.figure()
+        view = node.make_figure()
         node.draw(view)
         assert view.image is None
         wait_for(graph, lambda node=node: node in drawn)
@@ -613,7 +613,7 @@ def test_nodes_draw_mne_figures(graph: Graph, files: list):
         image = view.image
         assert image is not None
         assert image.width() > 100, type(node).__name__
-    view = topomap.figure()
+    view = topomap.make_figure()
     topomap.draw(view)
     image = view.image
     assert image is topomap.sent["out"]
@@ -653,7 +653,7 @@ def test_iterator_runs_the_pipeline_once_per_file(graph: Graph, files: list):
     average.condition = "target"
     graph.send(paths, "value", files)
     graph.play()
-    wait_for(graph, lambda: len(collected(peaks)) == len(files))
+    wait_for(graph, lambda: len(read_collected(peaks)) == len(files))
     assert peaks.sent["out"] == pytest.approx([6, 6, 6], abs=0.6)
 
 
@@ -672,5 +672,5 @@ def test_iterator_waits_for_the_ica_fit_of_each_file(graph: Graph, files: list):
     average.condition = "target"
     graph.send(paths, "value", files)
     graph.play()
-    wait_for(graph, lambda: len(collected(peaks)) == len(files))
+    wait_for(graph, lambda: len(read_collected(peaks)) == len(files))
     assert peaks.sent["out"] == pytest.approx([6, 6, 6], abs=0.6)

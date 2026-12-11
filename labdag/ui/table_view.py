@@ -3,7 +3,7 @@
 from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PyQt6.QtWidgets import QTableView
 
-from labdag.preview import format_value
+from labdag.previews import format_value
 from labdag.tables import Table
 
 
@@ -13,7 +13,7 @@ class Cells(QAbstractTableModel):
     table: Table | None = None
     names: tuple[str, ...] = ()
 
-    def show(self, table: Table | None) -> None:
+    def show(self, table: Table | None):
         self.beginResetModel()
         self.table = table
         self.names = tuple(table.columns) if table is not None else ()
@@ -45,7 +45,7 @@ class Cells(QAbstractTableModel):
 class TableView(QTableView):
     """Displays the cells and the column names of a Table."""
 
-    def __init__(self) -> None:
+    def __init__(self):
         super().__init__()
         self._cells = Cells(self)
         self.setModel(self._cells)
@@ -53,5 +53,5 @@ class TableView(QTableView):
         if (header := self.horizontalHeader()) is not None:
             header.setStretchLastSection(True)
 
-    def display(self, table: Table | None) -> None:
+    def display(self, table: Table | None):
         self._cells.show(table)

@@ -18,7 +18,7 @@ from PyQt6.QtGui import QPainter
 
 import labdag as ld
 from labdag.geometry import BoxType, PointType, ShapeType
-from labdag.media.images import Image, ImagePreview, ImageType, ImageView, draw_label, drawing_application
+from labdag.media.images import Image, ImagePreview, ImageType, ImageView, draw_label, ensure_drawing_application
 
 if TYPE_CHECKING:
     from labdag.plugins.mouselite._worker import TrackRecord
@@ -57,12 +57,12 @@ class InferenceWorker:
         self.frames = cast("IO[bytes]", self.process.stdin)
         self.replies = cast("IO[bytes]", self.process.stdout)
 
-    def track(self, frame: Frame, status: Callable[[str], None]) -> tuple[Image, list[TrackRecord]]:
+    def track(self, frame: Frame, report_status: Callable[[str], None]) -> tuple[Image, list[TrackRecord]]:
         try:
             pickle.dump(frame, self.frames, protocol=pickle.HIGHEST_PROTOCOL)
             self.frames.flush()
             while isinstance(reply := pickle.load(self.replies), str):  # noqa: S301 - The private worker process writes this pipe.
-                status(reply)
+                report_status(reply)
         except (OSError, EOFError) as error:
             code = self.process.poll()
             detail = f" (exit code {code})" if code is not None else ""
@@ -154,16 +154,16 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
         self.visible_ids: tuple[str, ...] = ()
         self.is_session_failed = False
 
-    def draw(self, figure: ImageView, /) -> None:
+    def draw(self, figure: ImageView, /):
         figure.set_image(self.annotated if self.session == self.current_session else None)
 
-    def hidden_ports(self) -> set[str]:
+    def find_hidden_ports(self) -> set[str]:
         hidden = {"size"} if self.model == "Keypoints" else set()
-        for row in self.mice:
+        for entry in self.mice:
             if self.model != "Segmentation":
-                hidden.add(row.port("mask"))
+                hidden.add(entry.format_port("mask"))
             if self.model != "Keypoints":
-                hidden.update((row.port("keypoints_xy"), row.port("keypoints_visible")))
+                hidden.update((entry.format_port("keypoints_xy"), entry.format_port("keypoints_visible")))
         return hidden
 
     def start(self):
@@ -175,7 +175,7 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
             self.graph.queue(
                 partial(self.touch, "image"),
                 self,
-                active=lambda: self.graph.is_playing and self.settings is not None and self.next_index == 0,
+                is_active=lambda: self.graph.is_playing and self.settings is not None and self.next_index == 0,
                 should_defer=True,
             )
 
@@ -196,24 +196,24 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
 
     def clear_bindings(self):
         self.visible_ids = ()
-        for row in self.mice:
-            self.set_choices(row.port("track"), (UNBOUND,), UNBOUND)
+        for entry in self.mice:
+            self.set_choices(entry.format_port("track"), (UNBOUND,), UNBOUND)
 
     def set_track_choices(self):
-        selected = {row.track for row in self.mice}
-        for row in self.mice:
-            track = row.track
+        selected = {entry.track for entry in self.mice}
+        for entry in self.mice:
+            track = entry.track
             choices = [key for key in self.visible_ids if key == track or key not in selected]
             if isinstance(track, str) and track != UNBOUND and track not in choices:
                 choices.append(track)
-            self.set_choices(row.port("track"), (UNBOUND, *choices))
+            self.set_choices(entry.format_port("track"), (UNBOUND, *choices))
 
     def update(self, ports: set[str]):
         size = "Nano" if self.model == "Keypoints" else self.size
         model = self.model, size, self.custom_weights
         tracker = self.tracker.lower().replace("-", "")
         limit = self.max_mice
-        settings = model, tracker, limit, self.graph.sources(self, "image")
+        settings = model, tracker, limit, self.graph.find_sources(self, "image")
         if self.settings != settings:
             if self.is_busy and self.status in STARTING:
                 self.stop_worker()
@@ -225,9 +225,9 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
             self.is_session_failed = False
             self.has_seen_multiple_mice = False
             self.status = "Waiting for image"
-            for row in self.mice:
-                self.send_mouse(row, None)
-        if "mice" in ports or any(row.has_changed(ports, "track") for row in self.mice):
+            for entry in self.mice:
+                self.send_mouse(entry, None)
+        if "mice" in ports or any(entry.has_changed(ports, "track") for entry in self.mice):
             self.set_track_choices()
 
         if "image" not in ports or self.is_session_failed or self.image is None or self.image.isNull():
@@ -267,15 +267,15 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
                 self.fail(error)
             executor = self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="MouseLite")
         self.is_busy = True
-        status = partial(self.post_status, worker)
-        future = executor.submit(worker.track, frame, status)
+        report_status = partial(self.post_status, worker)
+        future = executor.submit(worker.track, frame, report_status)
         future.add_done_callback(partial(self.post_completion, worker, frame))
 
     def post_status(self, worker: InferenceWorker, status: str):
-        self.post(setattr, self, "status", status, active=lambda: self.worker is worker)
+        self.post(setattr, self, "status", status, is_active=lambda: self.worker is worker)
 
     def post_completion(self, worker: InferenceWorker, frame: Frame, future: Future[tuple[Image, list[TrackRecord]]]):
-        self.post(self.receive, frame, future, active=lambda: self.worker is worker)
+        self.post(self.receive, frame, future, is_active=lambda: self.worker is worker)
 
     def receive(self, frame: Frame, future: Future[tuple[Image, list[TrackRecord]]]):
         self.is_busy = False
@@ -296,16 +296,16 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
         self.is_session_failed = True
         self.status = f"Error: {error}"
         self.clear_bindings()
-        for row in self.mice:
-            self.send_mouse(row, None)
+        for entry in self.mice:
+            self.send_mouse(entry, None)
         raise error
 
     @staticmethod
-    def send_mouse(row: ld.Entry, record: TrackRecord | None) -> None:
+    def send_mouse(entry: ld.Entry, record: TrackRecord | None):
         """Sends the outputs of a tracked mouse, or clears them for None."""
-        row.present = record is not None
+        entry.present = record is not None
         for key in ("center", "box", "score", "mask", "keypoints_xy", "keypoints_visible"):
-            setattr(row, key, record.get(key) if record is not None else None)
+            setattr(entry, key, record.get(key) if record is not None else None)
 
     def publish(self, frame: Frame, annotated: Image, records: list[TrackRecord]):
         # The tracker gives an unconfirmed detection a negative ID.
@@ -317,28 +317,28 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
         self.visible_ids = tuple(confirmed)
         self.set_track_choices()
         self.has_seen_multiple_mice |= len(records) > 1
-        rows = self.mice
-        if frame.limit is None and len(rows) == 1 and not self.has_seen_multiple_mice and confirmed:
+        entries = self.mice
+        if frame.limit is None and len(entries) == 1 and not self.has_seen_multiple_mice and confirmed:
             (track,) = confirmed
-            (row,) = rows
-            if row.track not in (UNBOUND, track):
-                row.track = track
+            (entry,) = entries
+            if entry.track not in (UNBOUND, track):
+                entry.track = track
         matches = []
-        for row in rows:
-            track = row.track
-            matches.append((row, confirmed.get(track) if isinstance(track, str) else None))
-        labels = [
-            (label, record["box"].bounds)
-            for row, record in matches
-            if record is not None and isinstance(label := row.label, str) and label
-        ]
+        for entry in entries:
+            track = entry.track
+            matches.append((entry, confirmed.get(track) if isinstance(track, str) else None))
+        labels = []
+        for entry, record in matches:
+            label = entry.label
+            if record is not None and isinstance(label, str) and label:
+                labels.append((label, record["box"].bounds))
         if labels:
-            drawing_application()
+            ensure_drawing_application()
             with QPainter(annotated) as painter:
                 for label, box in labels:
                     draw_label(painter, annotated, box.left(), box.bottom(), label, Qt.GlobalColor.white)
-        for row, record in matches:
-            self.send_mouse(row, record)
+        for entry, record in matches:
+            self.send_mouse(entry, record)
         self.session = frame.session
         self.frame_index, self.time_s, self.skipped = frame.index, frame.time_s, frame.skipped
         self.out = frame.image

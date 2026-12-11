@@ -6,7 +6,7 @@ import pathlib
 import numpy as np
 import pytest
 import soundfile as sf
-from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtCore import QEvent, QPointF, QSizeF, Qt
 from PyQt6.QtGui import QColor, QContextMenuEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
@@ -32,6 +32,7 @@ from labdag.ui import chips as library
 from labdag.ui.chips import Chip, Element
 from labdag.ui.items import NodeItem
 from labdag.ui.scene import LEAD, Scene
+from labdag.ui.view import SWATCH
 from labdag.ui.window import SETTLE, Window
 
 
@@ -57,7 +58,7 @@ class Sum(ld.Node):
 PLUGINS = {"values": [Feed, Sum]}
 
 
-def adder(scene: Scene) -> tuple[Feed, Feed, Sum, Feed, Chip]:
+def build_adder(scene: Scene) -> tuple[Feed, Feed, Sum, Feed, Chip]:
     """Builds two feeds, a sum of the first feed, and a feed of the sum.
 
     Puts the first feed and the sum in a chip, and returns the nodes and the chip.
@@ -71,28 +72,28 @@ def adder(scene: Scene) -> tuple[Feed, Feed, Sum, Feed, Chip]:
     assert isinstance(last, Feed)
     scene.graph.connect(first, "out", total, "a")
     scene.graph.connect(total, "out", last, "value")
-    scene.rewire()
+    scene.sync_canvas()
     for node in (first, total):
         scene.node_items[node].setSelected(True)
-    scene.chip()
-    chip = selected_element(scene)
+    scene.chip_selection()
+    chip = find_selected_element(scene)
     assert isinstance(chip, Chip)
     return first, second, total, last, chip
 
 
-def selected_element(scene: Scene) -> Element:
+def find_selected_element(scene: Scene) -> Element:
     """Returns the node or the chip of the first selected item."""
     item = scene.selectedItems()[0]
     assert isinstance(item, NodeItem)
     return item.node
 
 
-def chips(scene: Scene) -> list[Chip]:
+def list_chips(scene: Scene) -> list[Chip]:
     return [element for element in scene.styles if isinstance(element, Chip)]
 
 
 @pytest.mark.usefixtures("app")
-def test_create_chip_shows_for_selected_nodes_that_links_join():
+def test_create_chip_shows_for_selected_nodes_that_wires_join():
     window = Window(PLUGINS)
     window.show()
     scene, creator = window.scene, window.view.create_button
@@ -109,15 +110,15 @@ def test_create_chip_shows_for_selected_nodes_that_links_join():
     scene.node_items[second].setSelected(False)
     assert creator.isVisible()
     creator.click()
-    assert isinstance(selected_element(scene), Chip)
+    assert isinstance(find_selected_element(scene), Chip)
     assert not creator.isVisible()
     window.close()
 
 
 @pytest.mark.usefixtures("app")
-def test_chip_shows_the_ports_without_a_link_and_those_linked_outside():
+def test_chip_shows_the_ports_without_a_wire_and_those_wired_outside():
     scene = Scene(PLUGINS)
-    first, second, total, last, chip = adder(scene)
+    first, second, total, last, chip = build_adder(scene)
     item = scene.node_items[chip]
     assert list(item.ports) == [(first, "value"), (total, "b"), (total, "out")]
     assert [label.text() for label in item.panel_widget.findChildren(QLabel)] == [
@@ -130,27 +131,27 @@ def test_chip_shows_the_ports_without_a_link_and_those_linked_outside():
         last,
         chip,
     ]
-    assert list(scene.wires) == [(total, "out", last, "value")]
-    assert scene.wires[total, "out", last, "value"].source is item.ports[total, "out"]
-    scene.link(scene.node_items[second].ports[second, "out"], item.ports[total, "b"])
-    scene.rewire()
-    assert scene.graph.links[-1] == (second, "out", total, "b")
+    assert list(scene.wire_items) == [(total, "out", last, "value")]
+    assert scene.wire_items[total, "out", last, "value"].source is item.ports[total, "out"]
+    scene.wire(scene.node_items[second].ports[second, "out"], item.ports[total, "b"])
+    scene.sync_canvas()
+    assert scene.graph.wires[-1] == (second, "out", total, "b")
     assert not item.fields[total, "b"][0].isEnabled()
-    assert len(scene.wires) == 2
+    assert len(scene.wire_items) == 2
     scene.graph.connect(first, "out", total, "b")
-    scene.rewire()
+    scene.sync_canvas()
     assert list(scene.node_items[chip].ports) == [(first, "value"), (total, "out")]
-    assert list(scene.wires) == [(total, "out", last, "value")]
+    assert list(scene.wire_items) == [(total, "out", last, "value")]
 
 
 def test_right_click_locks_ports_and_keeps_values_and_external_wires(app: QApplication):
     window = Window(PLUGINS)
     window.show()
     scene, view = window.scene, window.view
-    first, _, total, last, chip = adder(scene)
+    first, _, total, last, chip = build_adder(scene)
     scene.enter(chip)
 
-    def right_click(name: str) -> None:
+    def right_click(name: str):
         handle = scene.node_items[total].ports[total, name]
         point = view.mapFromScene(handle.scenePos())
         event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, view.viewport_widget.mapToGlobal(point))
@@ -163,21 +164,21 @@ def test_right_click_locks_ports_and_keeps_values_and_external_wires(app: QAppli
     right_click("out")
     assert total.locked == {"b", "out"}
     assert last.value == 89
-    assert scene.exposed(chip) == [(first, "value"), (total, "out")]
+    assert scene.list_exposed_ports(chip) == [(first, "value"), (total, "out")]
 
-    restored = Scene.from_data(PLUGINS, scene.dump())
+    restored = Scene.load(PLUGINS, scene.dump())
     copied = restored.graph.nodes[2]
     assert isinstance(copied, Sum)
     assert copied.locked == {"b", "out"}
     assert copied.b == 89
-    assert (copied, "b") not in restored.exposed(chips(restored)[0])
+    assert (copied, "b") not in restored.list_exposed_ports(list_chips(restored)[0])
 
     scene.graph.disconnect(total, "out", last, "value")
-    assert (total, "out") not in scene.exposed(chip)
+    assert (total, "out") not in scene.list_exposed_ports(chip)
     right_click("b")
-    assert (total, "b") in scene.exposed(chip)
+    assert (total, "b") in scene.list_exposed_ports(chip)
     scene.undo()
-    assert (total, "b") not in scene.exposed(chip)
+    assert (total, "b") not in scene.list_exposed_ports(chip)
     window.close()
 
 
@@ -202,7 +203,7 @@ def test_chip_orders_exposed_rows_left_to_right_then_top_to_bottom():
 @pytest.mark.usefixtures("app")
 def test_value_set_on_a_chip_reaches_the_node_inside():
     scene = Scene(PLUGINS)
-    first, _, total, last, chip = adder(scene)
+    first, _, total, last, chip = build_adder(scene)
     scene.graph.play()
     field = scene.node_items[chip].fields[first, "value"][0]
     assert isinstance(field, QLineEdit)
@@ -245,27 +246,27 @@ def test_chip_can_disconnect_an_array_source_from_a_signal_transform(
     graph.connect(gain, "out", convert, "value")
     convert.to = "Array"
     graph.connect(convert, "out", length, "array")
-    scene.rewire()
+    scene.sync_canvas()
     for node in (gain, convert, length):
         scene.node_items[node].setSelected(True)
-    scene.chip()
-    chip = selected_element(scene)
+    scene.chip_selection()
+    chip = find_selected_element(scene)
     if has_remembered_file:
         path = tmp_path / "source.wav"
         sf.write(path, np.array([0.25, 0.5, 0.75]), 8000)
         scene.select_file(gain, "signal", str(path))
-    output = scene.handle(source, "out")
+    output = scene.find_handle(source, "out")
     assert output is not None
-    scene.link(output, scene.handle(gain, "signal"))
+    scene.wire(output, scene.find_handle(gain, "signal"))
     graph.play()
     graph.send(source, "append", 0.25)
     graph.flush()
     assert length.sent["out"] == 1
     graph.disconnect(source, "out", gain, "signal")
     graph.flush()
-    scene.rewire()
-    assert graph.links == [(gain, "out", convert, "value"), (convert, "out", length, "array")]
-    signal = scene.handle(gain, "signal")
+    scene.sync_canvas()
+    assert graph.wires == [(gain, "out", convert, "value"), (convert, "out", length, "array")]
+    signal = scene.find_handle(gain, "signal")
     assert signal is not None
     assert signal.parentItem() is scene.node_items[chip]
     assert graph.resolve(gain, "out").name == "Signal"
@@ -283,7 +284,7 @@ def test_enter_shows_the_inside_of_a_chip_and_escape_leads_back(app: QApplicatio
     window = Window(PLUGINS)
     window.show()
     scene, view = window.scene, window.view
-    first, _, total, _, chip = adder(scene)
+    first, _, total, _, chip = build_adder(scene)
     assert view.save_button.isVisible()
     assert not view.pill.isVisible()
     scene.clearSelection()
@@ -298,8 +299,8 @@ def test_enter_shows_the_inside_of_a_chip_and_escape_leads_back(app: QApplicatio
         first,
         total,
     ]
-    assert list(scene.wires) == [(first, "out", total, "a")]
-    assert [wire.source.name for wire in scene.leads] == ["out"]
+    assert list(scene.wire_items) == [(first, "out", total, "a")]
+    assert [wire_item.source.name for wire_item in scene.leads] == ["out"]
     assert view.pill.isVisible()
     assert view.pill.text() == "Chip"
     scene.add(Feed, QPointF(0, 300))
@@ -318,9 +319,9 @@ def test_enter_shows_the_inside_of_a_chip_and_escape_leads_back(app: QApplicatio
 @pytest.mark.usefixtures("app")
 def test_chip_and_inner_node_flip_independently():
     scene = Scene(PLUGINS)
-    first, second, total, _, chip = adder(scene)
+    first, second, total, _, chip = build_adder(scene)
     scene.graph.connect(second, "out", total, "b")
-    scene.rewire()
+    scene.sync_canvas()
     shell = scene.node_items[chip]
     shell.flipper.click()
     assert shell.ports[total, "out"].x() == 0
@@ -330,7 +331,7 @@ def test_chip_and_inner_node_flip_independently():
     item = scene.node_items[total]
     assert not item.flipper.isChecked()
     item.flipper.click()
-    leads = {wire.source.name: wire.path() for wire in scene.leads}
+    leads = {wire_item.source.name: wire_item.path() for wire_item in scene.leads}
     inlet = item.ports[total, "b"].scenePos()
     outlet = item.ports[total, "out"].scenePos()
     assert leads["b"].pointAtPercent(0) == inlet + QPointF(LEAD, 0)
@@ -343,7 +344,7 @@ def test_pill_edits_only_the_current_chip_title(app: QApplication):
     window = Window(PLUGINS)
     window.show()
     scene, pill = window.scene, window.view.pill
-    *_, last, inner = adder(scene)
+    *_, last, inner = build_adder(scene)
     outer = scene.create_chip([inner, last], None)
     scene.styles[outer]["title"] = "Outer"
     scene.styles[inner].update(title="Inner", color="#235789")
@@ -371,7 +372,7 @@ def test_pill_edits_only_the_current_chip_title(app: QApplication):
     QTest.keyClicks(pill, "Discard")
     QTest.keyClick(pill, Qt.Key.Key_Escape)
     assert pill.isReadOnly()
-    assert scene.title(inner) == "Zone"
+    assert scene.read_title(inner) == "Zone"
     scene.enter(outer)
     assert scene.node_items[inner].title.text() == "Zone"
     assert scene.dump()["chips"][0]["title"] == "Zone"
@@ -381,21 +382,21 @@ def test_pill_edits_only_the_current_chip_title(app: QApplication):
 @pytest.mark.usefixtures("app")
 def test_failed_figure_blames_its_node_and_the_chip_still_opens(monkeypatch: pytest.MonkeyPatch):
     scene = Scene(PLUGINS)
-    adder(scene)
-    restored = Scene.from_data(PLUGINS, scene.dump())
-    (chip,) = chips(restored)
+    build_adder(scene)
+    restored = Scene.load(PLUGINS, scene.dump())
+    (chip,) = list_chips(restored)
     before = restored.dump()
     errors = []
     restored.failed.connect(errors.append)
 
-    def fail(_node: Node) -> None:
+    def fail(_node: Node):
         raise RuntimeError("figure failed")
 
     with monkeypatch.context() as patch:
-        patch.setattr(Feed, "figure", fail)
+        patch.setattr(Feed, "make_figure", fail)
         restored.enter(chip)
     assert restored.level is chip
-    assert len(restored.wires) == 1
+    assert len(restored.wire_items) == 1
     assert errors == ["Feed: figure failed"]
     assert restored.dump() == before
 
@@ -403,47 +404,47 @@ def test_failed_figure_blames_its_node_and_the_chip_still_opens(monkeypatch: pyt
 @pytest.mark.usefixtures("app")
 def test_chip_in_a_chip_returns_from_a_file_a_delete_and_a_copy():
     scene = Scene(PLUGINS)
-    first, second, total, last, inner = adder(scene)
+    first, second, total, last, inner = build_adder(scene)
     for element in (inner, last):
         scene.node_items[element].setSelected(True)
     assert scene.is_selection_joined()
-    scene.chip()
-    outer = selected_element(scene)
+    scene.chip_selection()
+    outer = find_selected_element(scene)
     assert isinstance(outer, Chip)
-    assert scene.path(first) == [inner, outer]
+    assert scene.list_outer_chips(first) == [inner, outer]
     assert list(scene.node_items[outer].ports) == [(first, "value"), (total, "b"), (last, "out")]
-    saved = scene.dump()
-    assert [node.get("chip") for node in saved["nodes"]] == [0, None, 0, 1]
-    assert [(chip["name"], chip.get("chip")) for chip in saved["chips"]] == [
+    saved_graph = scene.dump()
+    assert [node.get("chip") for node in saved_graph["nodes"]] == [0, None, 0, 1]
+    assert [(chip["name"], chip.get("chip")) for chip in saved_graph["chips"]] == [
         (None, 1),
         (None, None),
     ]
-    restored = Scene.from_data(PLUGINS, saved)
-    assert restored.dump() == saved
-    restored_inner, restored_outer = chips(restored)
+    restored = Scene.load(PLUGINS, saved_graph)
+    assert restored.dump() == saved_graph
+    restored_inner, restored_outer = list_chips(restored)
     assert len(restored.node_items) == 2
     assert len(restored.node_items[restored_outer].ports) == 3
     restored.node_items[restored_outer].setSelected(True)
     restored.delete()
     restored.undo()
-    assert restored.dump()["chips"] == saved["chips"]
+    assert restored.dump()["chips"] == saved_graph["chips"]
     restored.enter(restored_outer)
     assert len(restored.node_items[restored_inner].ports) == 3
     restored.enter(restored_inner)
-    assert len(restored.wires) == 1
+    assert len(restored.wire_items) == 1
 
     scene.delete()
     assert scene.graph.nodes == [second]
-    assert not chips(scene)
+    assert not list_chips(scene)
     scene.undo()
-    assert scene.dump()["chips"] == saved["chips"]
-    assert len(scene.graph.links) == 2
+    assert scene.dump()["chips"] == saved_graph["chips"]
+    assert len(scene.graph.wires) == 2
     assert scene.selectedItems() == [scene.node_items[outer]]
     scene.copy()
     scene.paste()
     assert len(scene.graph.nodes) == 7
-    assert len(chips(scene)) == 4
-    copy = selected_element(scene)
+    assert len(list_chips(scene)) == 4
+    copy = find_selected_element(scene)
     assert copy is not outer
     assert len(scene.node_items[copy].ports) == 3
     scene.enter(outer)
@@ -452,7 +453,7 @@ def test_chip_in_a_chip_returns_from_a_file_a_delete_and_a_copy():
     assert scene.graph.nodes[:2] == [second, last]
     assert scene.chips[last] is outer
     scene.undo()
-    assert scene.path(first) == [inner, outer]
+    assert scene.list_outer_chips(first) == [inner, outer]
     assert scene.node_items[inner].isVisible()
 
 
@@ -463,7 +464,7 @@ def test_save_shortcut_updates_the_open_chip(
     window = Window(PLUGINS)
     window.show()
     scene = window.scene
-    first, _, _, _, chip = adder(scene)
+    first, _, _, _, chip = build_adder(scene)
     scene.save_chip(chip, "Adder")
     canvas = tmp_path / "canvas.dag"
     if has_saved_canvas:
@@ -480,9 +481,9 @@ def test_save_shortcut_updates_the_open_chip(
     monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_kwargs: ("", False))
     QTest.keyClick(field, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
 
-    saved = json.loads((library.CHIPS / "Adder.dag").read_text(encoding="utf-8"))
-    assert len(saved["nodes"]) == 2
-    assert saved["nodes"][0]["values"]["value"] == 42
+    saved_graph = json.loads((library.CHIPS / "Adder.dag").read_text(encoding="utf-8"))
+    assert len(saved_graph["nodes"]) == 2
+    assert saved_graph["nodes"][0]["values"]["value"] == 42
     window.close()
     if has_saved_canvas:
         assert json.loads(canvas.read_text()) == scene.dump()
@@ -495,17 +496,17 @@ def test_save_shortcut_updates_the_open_chip(
 def test_save_names_the_open_chip_even_with_a_child_selected(monkeypatch: pytest.MonkeyPatch):
     window = Window(PLUGINS)
     scene = window.scene
-    *_, last, child = adder(scene)
+    *_, last, child = build_adder(scene)
     parent = scene.create_chip([child, last], None)
     scene.enter(parent)
     scene.node_items[child].setSelected(True)
     monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_kwargs: ("Outer", True))
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args: ("", ""))
     window.save()
-    saved = json.loads((library.CHIPS / "Outer.dag").read_text(encoding="utf-8"))
+    saved_graph = json.loads((library.CHIPS / "Outer.dag").read_text(encoding="utf-8"))
     assert parent.name == "Outer"
     assert child.name is None
-    assert len(saved["chips"]) == 1
+    assert len(saved_graph["chips"]) == 1
     window.close()
 
 
@@ -544,8 +545,8 @@ def test_chip_shelf_saves_and_loads_paths_relative_to_the_chip_file():
     scene.send(record, "path", str(path))
     chip = scene.create_chip([record], None)
     scene.save_chip(chip, "Reader")
-    saved = json.loads(library.chip_file("Reader").read_text())
-    assert saved["nodes"][0]["values"]["path"] == path.name
+    saved_graph = json.loads(library.find_chip_file("Reader").read_text())
+    assert saved_graph["nodes"][0]["values"]["path"] == path.name
     reopened = Scene(plugins)
     reopened.insert_chip("Reader", QPointF())
     inserted = reopened.graph.nodes[0]
@@ -557,7 +558,7 @@ def test_chip_shelf_saves_and_loads_paths_relative_to_the_chip_file():
 def test_open_library_chip_requires_an_explicit_save(monkeypatch: pytest.MonkeyPatch):
     window = Window(PLUGINS)
     path = library.CHIPS / "Adder.dag"
-    original = window.scene.dump() | {"appearance": {"color": "#235789"}}
+    original = window.scene.dump() | {"style": {"color": "#235789"}}
     library.store(path, original)
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args: (str(path), ""))
     window.open()
@@ -565,19 +566,19 @@ def test_open_library_chip_requires_an_explicit_save(monkeypatch: pytest.MonkeyP
     QTest.qWait(SETTLE + 100)
     assert json.loads(path.read_text()) == original
     window.save()
-    saved = json.loads(path.read_text())
-    assert len(saved["nodes"]) == 1
-    assert saved["appearance"] == original["appearance"]
+    saved_graph = json.loads(path.read_text())
+    assert len(saved_graph["nodes"]) == 1
+    assert saved_graph["style"] == original["style"]
     window.scene.add(Feed, QPointF())
     assert window.close()
-    assert json.loads(path.read_text()) == saved
+    assert json.loads(path.read_text()) == saved_graph
 
 
 @pytest.mark.usefixtures("app")
 def test_saving_a_nested_chip_leaves_its_library_parent_intact(tmp_path: pathlib.Path):
     window = Window(PLUGINS)
     scene = window.scene
-    first, _, _, last, inner = adder(scene)
+    first, _, _, last, inner = build_adder(scene)
     scene.save_chip(inner, "Inner")
     outer = scene.create_chip([inner, last], None)
     scene.save_chip(outer, "Outer")
@@ -601,19 +602,19 @@ def test_graph_autosave_keeps_chip_edits_local_to_the_canvas(
     window = Window(PLUGINS)
     window.show()
     scene, view = window.scene, window.view
-    first, _, _, _, chip = adder(scene)
+    first, _, _, _, chip = build_adder(scene)
     canvas = tmp_path / "canvas.dag"
     window.write(str(canvas))
     monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_options: ("Adder", True))
     view.save_button.click()
     file = library.CHIPS / "Adder.dag"
-    saved = json.loads(file.read_text(encoding="utf-8"))
+    saved_graph = json.loads(file.read_text(encoding="utf-8"))
     assert chip.name == "Adder"
     assert scene.node_items[chip].title.text() == "Adder"
-    assert saved["chips"] == []
-    assert saved["links"] == [[0, "out", 1, "a"]]
-    assert [node["position"] for node in saved["nodes"]] == [[0.0, 0.0], [300.0, 100.0]]
-    opened = Scene.from_data(PLUGINS, saved)
+    assert saved_graph["chips"] == []
+    assert saved_graph["wires"] == [[0, "out", 1, "a"]]
+    assert [node["position"] for node in saved_graph["nodes"]] == [[0.0, 0.0], [300.0, 100.0]]
+    opened = Scene.load(PLUGINS, saved_graph)
     assert len(opened.graph.nodes) == 2
     assert all(item.isVisible() for item in opened.node_items.values())
 
@@ -635,7 +636,7 @@ def test_graph_autosave_keeps_chip_edits_local_to_the_canvas(
         assert not button.text()
         assert not button.icon().pixmap(16, 16).isNull()
     add.click()
-    copy = selected_element(scene)
+    copy = find_selected_element(scene)
     assert isinstance(copy, Chip)
     assert copy is not chip
     assert copy.name == "Adder"
@@ -650,9 +651,9 @@ def test_graph_autosave_keeps_chip_edits_local_to_the_canvas(
     QTest.qWait(SETTLE + 200)
     assert json.loads(canvas.read_text()) == scene.dump()
     scene.enter(None)
-    assert json.loads(file.read_text(encoding="utf-8")) == saved
-    assert len(scene.members(chip)) == 2
-    assert len(scene.members(copy)) == 3
+    assert json.loads(file.read_text(encoding="utf-8")) == saved_graph
+    assert len(scene.list_members(chip)) == 2
+    assert len(scene.list_members(copy)) == 3
 
     monkeypatch.setattr(QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Yes)
     delete.click()
@@ -665,16 +666,16 @@ def test_graph_autosave_keeps_chip_edits_local_to_the_canvas(
 
 
 @pytest.mark.usefixtures("app")
-def test_chip_menu_edits_saved_appearance(monkeypatch: pytest.MonkeyPatch):
+def test_chip_menu_edits_saved_style(monkeypatch: pytest.MonkeyPatch):
     window = Window(PLUGINS)
     scene, view = window.scene, window.view
-    *_, chip = adder(scene)
+    *_, chip = build_adder(scene)
     scene.save_chip(chip, "Adder")
     original = scene.dump()
     scene.enter(chip)
     view.refresh_chip_shelf(is_open=True)
 
-    def click(label: str) -> None:
+    def click(label: str):
         buttons = view.shelf.findChildren(QToolButton)
         next(button for button in buttons if button.accessibleName() == label).click()
 
@@ -683,7 +684,7 @@ def test_chip_menu_edits_saved_appearance(monkeypatch: pytest.MonkeyPatch):
     click("Rename Adder")
     click("Change color of Adder")
     path = library.CHIPS / "Adder.dag"
-    assert "appearance" not in json.loads(path.read_text())
+    assert "style" not in json.loads(path.read_text())
 
     monkeypatch.setattr(QInputDialog, "getText", lambda *_args, **_kwargs: ("Sum", True))
     monkeypatch.setattr(QColorDialog, "getColor", lambda *_args: QColor("#235789"))
@@ -698,16 +699,30 @@ def test_chip_menu_edits_saved_appearance(monkeypatch: pytest.MonkeyPatch):
     assert add.text() == "Sum"
     assert not add.icon().isNull()
     add.click()
-    copy = selected_element(scene)
+    copy = find_selected_element(scene)
     assert isinstance(copy, Chip)
-    assert len(scene.members(copy)) == 2
-    assert scene.title(copy) == "Sum"
+    assert len(scene.list_members(copy)) == 2
+    assert scene.read_title(copy) == "Sum"
     assert scene.node_items[copy].color == QColor("#235789")
 
-    restored = Scene.from_data(PLUGINS, original)
-    item = restored.node_items[chips(restored)[0]]
+    restored = Scene.load(PLUGINS, original)
+    item = restored.node_items[list_chips(restored)[0]]
     assert item.title.text() == "Sum"
     assert item.color == QColor("#235789")
+    window.close()
+
+
+@pytest.mark.usefixtures("app")
+def test_chip_swatches_follow_the_pixel_ratio_of_the_view():
+    window = Window(PLUGINS)
+    scene, view = window.scene, window.view
+    *_, chip = build_adder(scene)
+    scene.save_chip(chip, "Adder")
+    shelf = view.shelf
+    QApplication.sendEvent(view, QEvent(QEvent.Type.DevicePixelRatioChange))
+    assert view.shelf is not shelf
+    (add,) = [button for button in view.shelf.findChildren(QToolButton) if button.text() == "Adder"]
+    assert add.icon().availableSizes() == [(QSizeF(SWATCH) * view.devicePixelRatioF()).toSize()]
     window.close()
 
 
@@ -715,16 +730,16 @@ def test_new_chip_library_keeps_edits_and_deletions_in_user_copies(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setattr(library, "CHIPS", tmp_path / "new_user" / "chips")
-    files = library.configurations()
+    files = library.list_configurations()
     assert set(files) == {"Counter Gate", "Input Switch", "Range"}
     for path in files.values():
         assert library.is_in_library(path)
         assert path.read_bytes() == (library.BUNDLED / path.name).read_bytes()
     original = (library.BUNDLED / "Range.dag").read_bytes()
-    library.store(library.chip_file("Range"), {"title": "User edit"})
-    library.chip_file("Input Switch").unlink()
-    assert set(library.configurations()) == {"Counter Gate", "Range"}
-    assert json.loads(library.chip_file("Range").read_text()) == {"title": "User edit"}
+    library.store(library.find_chip_file("Range"), {"title": "User edit"})
+    library.find_chip_file("Input Switch").unlink()
+    assert set(library.list_configurations()) == {"Counter Gate", "Range"}
+    assert json.loads(library.find_chip_file("Range").read_text()) == {"title": "User edit"}
     assert (library.BUNDLED / "Range.dag").read_bytes() == original
     assert (library.BUNDLED / "Input Switch.dag").is_file()
 
@@ -734,7 +749,7 @@ def test_range_chip_tells_whether_a_number_is_in_range(tmp_path: pathlib.Path, m
     monkeypatch.setattr(library, "CHIPS", tmp_path / "new_user" / "chips")
     scene = Scene(load())
     scene.insert_chip("Range", QPointF())
-    (chip,) = chips(scene)
+    (chip,) = list_chips(scene)
     item = scene.node_items[chip]
     assert item.title.text() == "Range"
     assert chip.name == "Range"
@@ -761,11 +776,11 @@ def test_range_chip_tells_whether_a_number_is_in_range(tmp_path: pathlib.Path, m
 @pytest.mark.usefixtures("app")
 def test_chip_save_requires_a_local_filename(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
     scene = Scene(PLUGINS)
-    *_, chip = adder(scene)
+    *_, chip = build_adder(scene)
     errors = []
     scene.failed.connect(errors.append)
     writes = []
-    monkeypatch.setattr("labdag.ui.chip_ops.store", lambda path, _data: writes.append(path))
+    monkeypatch.setattr("labdag.ui.chip_ops.store", lambda path, _saved_graph: writes.append(path))
     for name in ("group/child", r"group\child", str(tmp_path / "absolute")):
         scene.save_chip(chip, name)
     assert len(errors) == 3
@@ -782,13 +797,13 @@ def test_failed_chip_import_restores_the_running_canvas(monkeypatch: pytest.Monk
     class Stream(Feed):
         KIND = "test.stream"
 
-        def start(self) -> None:
+        def start(self):
             calls.append("start")
 
-        def stop(self) -> None:
+        def stop(self):
             calls.append("stop")
 
-    def fail(*_args: object) -> None:
+    def fail(*_args: object):
         raise ValueError("Unavailable chip")
 
     scene = Scene({"values": [Feed, Stream]})
@@ -809,8 +824,8 @@ def test_failed_chip_import_restores_the_running_canvas(monkeypatch: pytest.Monk
     assert "Unavailable chip" in failures[-1]
     assert calls == ["start", "stop"]
     for change, message in (
-        ({"ties": [{"position": [0, 0], "links": [[2, 0]]}]}, "wire index"),
-        ({"ties": [{"position": [None, 5], "links": []}]}, "coordinates"),
+        ({"ties": [{"position": [0, 0], "wires": [[2, 0]]}]}, "wire index"),
+        ({"ties": [{"position": [None, 5], "wires": []}]}, "coordinates"),
         ({"chips": [{"name": None, "position": [0, 0], "chip": -1}]}, "chip index"),
     ):
         library.store(path, broken | change)
@@ -825,6 +840,6 @@ def test_failed_chip_import_restores_the_running_canvas(monkeypatch: pytest.Monk
     assert scene.graph.is_playing
     assert scene.graph.nodes == [original]
     assert scene.dump() == before
-    assert scene.selected_nodes() == [original]
+    assert scene.list_selected_nodes() == [original]
     assert set(scene.node_items) == {original}
     scene.graph.pause()

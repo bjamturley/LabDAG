@@ -152,7 +152,7 @@ def test_note_button_places_a_note_at_the_next_click(window: Window):
     assert not view.note_button.isChecked()
     QTest.keyClicks(view, "Here")
     QTest.keyClick(view, Qt.Key.Key_Escape)
-    assert [note.look["text"] for note in scene.notes] == ["Here"]
+    assert [note.style["text"] for note in scene.notes] == ["Here"]
 
     QTest.mouseMove(window.play_button)
     QTest.keyClick(view, Qt.Key.Key_N)
@@ -195,21 +195,21 @@ def test_note_moves_scales_recolors_and_reopens(
     box = note.boundingRect()
     grip = note.corner.mapToScene(QPointF(-5, -5))
     drag(view, grip, grip + QPointF(box.width(), box.height()))
-    assert note.look["size"] == pytest.approx(2 * NOTE["size"], rel=0.1)
+    assert note.style["size"] == pytest.approx(2 * NOTE["size"], rel=0.1)
     assert note.boundingRect().width() == pytest.approx(2 * box.width(), rel=0.1)
     grip = note.corner.mapToScene(QPointF(-5, -5))
     drag(view, grip, note.pos())
-    assert note.look["size"] == NOTE_SIZES[0]
+    assert note.style["size"] == NOTE_SIZES[0]
     scene.undo()
-    assert note.look["size"] == pytest.approx(2 * NOTE["size"], rel=0.1)
-    assert note.font().pointSizeF() == note.look["size"]
+    assert note.style["size"] == pytest.approx(2 * NOTE["size"], rel=0.1)
+    assert note.font().pointSizeF() == note.style["size"]
 
     monkeypatch.setattr(QMenu, "exec", lambda menu, *_args: menu.actions()[0].trigger())
     monkeypatch.setattr(QColorDialog, "getColor", lambda *_args: QColor("#235789"))
     point = view.mapFromScene(note.sceneBoundingRect().center())
     event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, view.viewport_widget.mapToGlobal(point))
     QCoreApplication.sendEvent(view.viewport(), event)
-    assert note.look["color"] == "#235789"
+    assert note.style["color"] == "#235789"
     assert note.defaultTextColor() == QColor("#235789")
 
     click(window, note.sceneBoundingRect().center(), is_double=True)
@@ -218,14 +218,14 @@ def test_note_moves_scales_recolors_and_reopens(
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_args: (str(path), ""))
     window.save_as()
     assert scene.focusItem() is None
-    assert note.look["text"] == "Stage two"
-    saved = scene.dump()
-    assert json.loads(path.read_text())["notes"] == saved["notes"]
+    assert note.style["text"] == "Stage two"
+    saved_graph = scene.dump()
+    assert json.loads(path.read_text())["notes"] == saved_graph["notes"]
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args: (str(path), ""))
     window.open()
     scene = window.scene
     (reopened,) = scene.notes
-    assert scene.dump() == saved
+    assert scene.dump() == saved_graph
     assert reopened.toPlainText() == "Stage two"
     assert reopened.pos() == QPointF(50, 25)
     assert reopened.defaultTextColor() == QColor("#235789")
@@ -234,7 +234,7 @@ def test_note_moves_scales_recolors_and_reopens(
     assert not scene.notes
     assert reopened.scene() is None
     QTest.keyClick(view, Qt.Key.Key_Z, CTRL)
-    assert scene.dump() == saved
+    assert scene.dump() == saved_graph
 
 
 def test_notes_copy_with_the_selection_and_stay_at_their_level(window: Window):
@@ -244,7 +244,7 @@ def test_notes_copy_with_the_selection_and_stay_at_their_level(window: Window):
     assert first is not None
     assert second is not None
     scene.graph.connect(first, "out", second, "value")
-    scene.rewire()
+    scene.sync_canvas()
     label = write(window, QPointF(0, 25), "Relays")
     other = write(window, QPointF(-300, -150), "Apart")
 
@@ -259,8 +259,8 @@ def test_notes_copy_with_the_selection_and_stay_at_their_level(window: Window):
     assert len(scene.graph.nodes) == 4
     assert copy.isSelected()
     assert copy.pos() == QPointF(50, 75)
-    assert copy.look == label.look
-    assert copy.look is not label.look
+    assert copy.style == label.style
+    assert copy.style is not label.style
     scene.undo()
     assert scene.notes == [label, other]
     assert copy.scene() is None
@@ -268,7 +268,7 @@ def test_notes_copy_with_the_selection_and_stay_at_their_level(window: Window):
     scene.clearSelection()
     for item in (scene.node_items[first], scene.node_items[second], label):
         item.setSelected(True)
-    scene.chip()
+    scene.chip_selection()
     selected = scene.selectedItems()[0]
     assert isinstance(selected, NodeItem)
     chip = selected.node
@@ -277,8 +277,8 @@ def test_notes_copy_with_the_selection_and_stay_at_their_level(window: Window):
     assert other.level is None
     assert not label.isVisible()
     assert other.isVisible()
-    saved = scene.dump()
-    assert [(note["text"], note.get("chip")) for note in saved["notes"]] == [
+    saved_graph = scene.dump()
+    assert [(note["text"], note.get("chip")) for note in saved_graph["notes"]] == [
         ("Relays", 0),
         ("Apart", None),
     ]
@@ -290,7 +290,7 @@ def test_notes_copy_with_the_selection_and_stay_at_their_level(window: Window):
     scene.enter(None)
     assert not inside.isVisible()
 
-    restored = Scene.from_data(PLUGINS, json.loads(json.dumps(scene.dump())))
+    restored = Scene.load(PLUGINS, json.loads(json.dumps(scene.dump())))
     assert restored.dump() == scene.dump()
     assert [note.isVisible() for note in restored.notes] == [False, True, False]
 
@@ -302,7 +302,7 @@ def test_notes_copy_with_the_selection_and_stay_at_their_level(window: Window):
     selected = scene.selectedItems()[0]
     assert isinstance(selected, NodeItem)
     fetched = selected.node
-    assert [note.look["text"] for note in scene.notes if note.level is fetched] == [
+    assert [note.style["text"] for note in scene.notes if note.level is fetched] == [
         "Relays",
         "Inside",
     ]
@@ -312,7 +312,7 @@ def test_notes_copy_with_the_selection_and_stay_at_their_level(window: Window):
     scene.delete()
     assert label.scene() is None
     assert inside.scene() is None
-    assert [note.look["text"] for note in scene.notes] == ["Apart", "Relays", "Inside"]
+    assert [note.style["text"] for note in scene.notes] == ["Apart", "Relays", "Inside"]
     scene.undo()
     assert label.level is chip
     assert inside.level is chip
@@ -331,12 +331,12 @@ def test_notes_copy_with_the_selection_and_stay_at_their_level(window: Window):
 @pytest.mark.usefixtures("app")
 def test_canvas_file_requires_text_in_each_note():
     scene = Scene(PLUGINS)
-    description = {"nodes": [], "links": [], "chips": [], "notes": [{**NOTE, "position": [0, 0]}]}
+    saved_graph = {"nodes": [], "wires": [], "chips": [], "notes": [{**NOTE, "position": [0, 0]}]}
     with pytest.raises(ValueError, match="A note requires text"):
-        scene.insert(description, QPointF())
-    description["notes"] = [{**NOTE, "text": "Kept", "position": [0, 0]}, {"text": "Bare"}]
+        scene.insert(saved_graph, QPointF())
+    saved_graph["notes"] = [{**NOTE, "text": "Kept", "position": [0, 0]}, {"text": "Bare"}]
     with pytest.raises(KeyError):
-        scene.insert(description, QPointF())
+        scene.insert(saved_graph, QPointF())
     assert not scene.notes
     assert not scene.items()
     assert not scene.undos

@@ -106,7 +106,7 @@ def test_shell_dropdown_controls_next_trigger_and_survives_reopen(monkeypatch: p
         assert node.process is None
         assert not node.sent
     graph.pause()
-    restored = Scene.from_data(plugins, scene.dump())
+    restored = Scene.load(plugins, scene.dump())
     (saved,) = restored.graph.nodes
     saved_box = restored.node_items[saved].fields[saved, "shell"][0]
     assert isinstance(saved_box, QComboBox)

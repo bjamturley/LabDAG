@@ -22,20 +22,20 @@ class Camera(ImagePreview, CaptureSource["QCameraDevice"]):
     KIND = "labdag.camera"
     out = ld.Out(ImageType, should_keep_latest=True)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         # The value of the device input that started the camera.
         self.active_device = None
         # The capture session of the current run, with its camera and video sink.
         self.session: tuple[QMediaCaptureSession, QCamera, QVideoSink] | None = None
 
-    def available_devices(self) -> Iterator[tuple[str, QCameraDevice]]:
+    def list_devices(self) -> Iterator[tuple[str, QCameraDevice]]:
         from PyQt6.QtMultimedia import QMediaDevices
 
         for device in sorted(QMediaDevices.videoInputs(), key=lambda device: bytes(device.id())):
             yield device.description(), device
 
-    def device_key(self, _label: str, device: QCameraDevice) -> str:
+    def identify_device(self, _label: str, device: QCameraDevice) -> str:
         return bytes(device.id()).hex()
 
     def capture(self, frame: QVideoFrame):
@@ -44,7 +44,7 @@ class Camera(ImagePreview, CaptureSource["QCameraDevice"]):
             if not image.isNull():
                 self.out = Image(image)
 
-    def media_error(self, _error: object, message: str):
+    def report_media_error(self, _error: object, message: str):
         self.active_device = None
         self.report(message)
 
@@ -52,7 +52,7 @@ class Camera(ImagePreview, CaptureSource["QCameraDevice"]):
         self.stop()
         from PyQt6.QtMultimedia import QCamera, QMediaCaptureSession, QMediaDevices, QVideoSink
 
-        device = self.selected_device()
+        device = self.resolve_device()
         if device is None:
             device = QMediaDevices.defaultVideoInput()
         if device.isNull():
@@ -62,7 +62,7 @@ class Camera(ImagePreview, CaptureSource["QCameraDevice"]):
         sink = QVideoSink(session)
         session.setCamera(camera)
         session.setVideoSink(sink)
-        camera.errorOccurred.connect(self.media_error)
+        camera.errorOccurred.connect(self.report_media_error)
         sink.videoFrameChanged.connect(self.capture)
         self.session = session, camera, sink
         self.active_device = self.device

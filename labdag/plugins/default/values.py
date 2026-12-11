@@ -49,7 +49,7 @@ class Path(Holder[str]):
 class Textfield(ld.Node):
     """Edit multiline text and send it to connected nodes."""
 
-    KIND = "labdag.note"
+    KIND = "labdag.textfield"
     resizable_field = "text"
     text = ld.In(ld.Text, is_multiline=True)
     out = ld.Out(ld.Text, like="text")

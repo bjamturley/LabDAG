@@ -46,7 +46,7 @@ class FileDrop:
                         else:
                             targets[match] = cls, name
 
-    def file_node(self: Scene, path: pathlib.Path) -> tuple[type[ld.Node], str] | None:
+    def find_file_node(self: Scene, path: pathlib.Path) -> tuple[type[ld.Node], str] | None:
         """Finds the node and the input that take a path.
 
         A folder matches by its contents. A file matches by a test, its suffix, or its media type.
@@ -80,7 +80,7 @@ class FileDrop:
         event.setDropAction(Qt.DropAction.CopyAction)
         event.accept()
 
-    def dragEnterEvent(self: Scene, event: QGraphicsSceneDragDropEvent | None) -> None:
+    def dragEnterEvent(self: Scene, event: QGraphicsSceneDragDropEvent | None):
         if event is None:
             return
         self.clear_file_previews()
@@ -95,7 +95,7 @@ class FileDrop:
             if not url.isLocalFile():
                 continue
             path = pathlib.Path(url.toLocalFile())
-            if not (path.is_file() or path.is_dir()) or not (target := self.file_node(path)):
+            if not (path.is_file() or path.is_dir()) or not (target := self.find_file_node(path)):
                 continue
             cls, port = target
             node = self.graph.create_for_file(cls, port, str(path))
@@ -108,7 +108,7 @@ class FileDrop:
         if self.file_previews:
             self.move_file_previews(event)
 
-    def dragMoveEvent(self: Scene, event: QGraphicsSceneDragDropEvent | None) -> None:
+    def dragMoveEvent(self: Scene, event: QGraphicsSceneDragDropEvent | None):
         if event is None:
             return
         if self.file_previews:
@@ -116,7 +116,7 @@ class FileDrop:
         else:
             super().dragMoveEvent(event)
 
-    def dragLeaveEvent(self: Scene, event: QGraphicsSceneDragDropEvent | None) -> None:
+    def dragLeaveEvent(self: Scene, event: QGraphicsSceneDragDropEvent | None):
         if event is None:
             return
         if self.file_previews:
@@ -125,7 +125,7 @@ class FileDrop:
         else:
             super().dragLeaveEvent(event)
 
-    def dropEvent(self: Scene, event: QGraphicsSceneDragDropEvent | None) -> None:
+    def dropEvent(self: Scene, event: QGraphicsSceneDragDropEvent | None):
         if event is None:
             return
         if not self.file_previews:
@@ -138,10 +138,10 @@ class FileDrop:
             self.graph.attach([item.node for item in items if isinstance(item.node, ld.Node)])
             for item in items:
                 self.hold(item.node)
-                self.styles[item.node] = item.look
+                self.styles[item.node] = item.style
                 self.node_items[item.node] = item
                 item.setOpacity(1)
                 item.setSelected(True)
                 self.bring_to_front(item)
-        self.rewire()
+        self.sync_canvas()
         self.edited.emit()

@@ -19,7 +19,7 @@ import mne
 from labdag.media.images import Image, ImageView
 
 # The MNE value that a node plots.
-Plotted = TypeVar("Plotted", bound=mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked | mne.time_frequency.Spectrum)
+PlottedT = TypeVar("PlottedT", bound=mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked | mne.time_frequency.Spectrum)
 
 # The thread that draws a plot holds this lock, as all threads share the one state of pyplot.
 PYPLOT = threading.Lock()
@@ -58,37 +58,37 @@ def render_image(plot: Callable[[], Figure], shape: tuple[int, int] | None = Non
             plt.close(figure)
 
 
-class Plot(ld.Node[ImageView], Generic[Plotted]):
+class Plot(ld.Node[ImageView], Generic[PlottedT]):
     """Shows MNE's plot of the value on `out`.
 
     A worker thread draws the plot, and the figure keeps its plot until the next one is ready.
     """
 
-    out: ld.Out[Plotted]
+    out: ld.Out[PlottedT]
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         # The value and the shape of the plot that the figure asked for last.
-        self.asked: tuple[Plotted, tuple[int, int]] | None = None
+        self.asked: tuple[PlottedT, tuple[int, int]] | None = None
         # The newest plot.
         self.image: Image | None = None
         self.is_rendering = False
         self.plot_error: str | None = None
 
-    def figure(self) -> ImageView:
+    def make_figure(self) -> ImageView:
         return ImageView()
 
-    def plotted(self) -> Plotted | None:
+    def read_plotted_value(self) -> PlottedT | None:
         """Returns the value that the figure shows."""
         return self.out
 
-    def plot(self, value: Plotted) -> Figure:
+    def plot(self, value: PlottedT) -> Figure:
         if isinstance(value, mne.Evoked):
             return value.plot(show=False)
         return value.plot(show=False, show_scrollbars=False)
 
-    def draw(self, figure: ImageView, /) -> None:
-        value, shape = self.plotted(), (figure.width(), figure.height())
+    def draw(self, figure: ImageView, /):
+        value, shape = self.read_plotted_value(), (figure.width(), figure.height())
         if value is None:
             self.asked = self.image = self.plot_error = None
         elif self.asked is None or self.asked[0] is not value or self.asked[1] != shape:
@@ -113,7 +113,7 @@ class Plot(ld.Node[ImageView], Generic[Plotted]):
             message = str(error) or type(error).__name__
         self.graph.queue(partial(self.show, request, image, message), self)
 
-    def show(self, request: tuple[Plotted, tuple[int, int]] | None, image: Image | None, message: str | None):
+    def show(self, request: tuple[PlottedT, tuple[int, int]] | None, image: Image | None, message: str | None):
         if request is self.asked:
             self.plot_error = message
             if message is None:

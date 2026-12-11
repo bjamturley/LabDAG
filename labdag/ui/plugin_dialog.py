@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
 )
 
 from labdag.loader import BUNDLED, Plugin, build_install_command, list_optional_plugins
-from labdag.ui.widgets import icon
+from labdag.ui.editors import load_icon
 
 log = logging.getLogger(__name__)
 
@@ -45,7 +45,7 @@ OUTPUT_HEIGHT = 120
 PROCESS_ERROR = -1
 
 
-def enabled_plugins() -> set[str]:
+def read_enabled_plugins() -> set[str]:
     """Returns the names of the optional plugins that the editor loads."""
     return set(QSettings().value(SETTING, [], list))
 
@@ -68,10 +68,11 @@ class PluginDialog(QDialog):
 
     changed = pyqtSignal(arguments=[])
 
-    def __init__(self, parent: QWidget | None = None, failed: dict[str, str] | None = None):
+    def __init__(self, parent: QWidget, failed: dict[str, str]):
         super().__init__(parent)
         self.setWindowTitle("Plugins")
-        self.failed = failed if failed is not None else {}
+        # The reason that each enabled plugin failed to load, which the window shares.
+        self.failed = failed
         self.process: QProcess | None = None
         self.rows: dict[str, PluginRow] = {}
         layout = QVBoxLayout(self)
@@ -93,7 +94,7 @@ class PluginDialog(QDialog):
         self.output.setFixedHeight(OUTPUT_HEIGHT)
         self.output.hide()
         layout.addWidget(self.output)
-        folder = QPushButton(icon("open"), "Plugins Folder")
+        folder = QPushButton(load_icon("open"), "Plugins Folder")
         folder.setAccessibleName("Plugins Folder")
         folder.setToolTip(str(BUNDLED))
         folder.clicked.connect(self.open_folder)
@@ -114,7 +115,7 @@ class PluginDialog(QDialog):
             if widget := item.widget():
                 widget.deleteLater()
         self.rows.clear()
-        enabled = enabled_plugins()
+        enabled = read_enabled_plugins()
         for row, plugin in enumerate(list_optional_plugins()):
             is_enabled = plugin.name in enabled
             missing = plugin.missing
@@ -122,7 +123,7 @@ class PluginDialog(QDialog):
             check.setFixedWidth(CHECK_WIDTH)
             check.setAccessibleName(f"{plugin.title} {'enabled' if is_enabled else 'disabled'}")
             if is_enabled:
-                check.setPixmap(icon("check").pixmap(CHECK_SIZE, CHECK_SIZE))
+                check.setPixmap(load_icon("check").pixmap(CHECK_SIZE, CHECK_SIZE))
             text = QLabel(f"<b>{plugin.title}</b><br>{plugin.summary}")
             text.setWordWrap(True)
             text.setTextFormat(Qt.TextFormat.RichText)
@@ -194,7 +195,7 @@ class PluginDialog(QDialog):
             self.rows[plugin.name].status.setText(f"Install failed: {reason}")
 
     def set_plugin_enabled(self, plugin: Plugin, *, is_enabled: bool):
-        names = enabled_plugins()
+        names = read_enabled_plugins()
         if is_enabled:
             names.add(plugin.name)
         else:

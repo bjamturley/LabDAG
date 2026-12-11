@@ -1,6 +1,6 @@
 # MATLAB Function
 
-Drop a standalone MATLAB function file onto the LabDAG canvas, or choose **MATLAB → MATLAB Function** and select the file. Add one `args` row per input and one `returns` row per return value. Click the trigger beside the title or connect an event to it.
+Drop a standalone MATLAB function file onto the LabDAG canvas, or choose **MATLAB → MATLAB Function** and select the file. Add one `arguments` row per input and one `returns` row per return value. Click the trigger beside the title or connect an event to it.
 
 ## Peak sample example
 
@@ -32,7 +32,7 @@ You can edit, save, and open the graph on any LabDAG workstation. The first acce
 | Port | Type | Behavior |
 | --- | --- | --- |
 | `file` | Path | Choose a standalone `.m` file whose primary function matches the filename. MATLAB uses the parent folder as its current folder. Before each call, the node checks which file MATLAB resolves. |
-| `args` | Stack of Any inputs | Each row supplies one positional argument. Remove all rows for a zero-argument call. |
+| `arguments` | Stack of Any inputs | Each row supplies one positional argument. Remove all rows for a zero-argument call. |
 | `trigger` | Trigger input | Captures the file, the argument values, and the `returns` rows. Only a trigger runs the function. |
 | `returns` | Stack of Any outputs | Each row requests one return value, including unwired rows. Remove all rows for a call with zero return values. |
 | `busy` | Bool output | True from acceptance through completion. Another trigger during this period reports a busy error. |

@@ -53,7 +53,7 @@ class Delay(ld.Node):
     duration = ld.In(ld.Number, 1.0, is_required=True)
     unit = ld.In(ld.Text, "seconds", choices=tuple(SECONDS), is_required=True)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.changed = threading.Condition()
         # A heap of the monotonic times of the pending fires.
@@ -110,14 +110,14 @@ class Clock(Ticker):
     enabled = ld.In(ld.Bool, default=True)
     out = ld.Out(ld.Trigger)
 
-    def on_tick(self):
+    def tick(self):
         self.out = True
 
 
 class Scheduler(ld.Node):
-    """Fires once per Datetime in chronological order. Each signal empties its row.
+    """Fires once per Datetime in chronological order. Each fire empties its row.
 
-    Next shows the earliest pending time. Previous shows the time of the last signal.
+    Next shows the earliest pending time. Previous shows the time of the last fire.
     Clear empties all rows and both outputs. Play skips times that passed during a pause.
     """
 
@@ -128,7 +128,7 @@ class Scheduler(ld.Node):
     previous = ld.Out(DatetimeType)
     out = ld.Out(ld.Trigger)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.alarm = None
         self.armed = {}
@@ -143,7 +143,7 @@ class Scheduler(ld.Node):
             self.armed.clear()
             for entry in self.times:
                 if entry.datetime is not None:
-                    self.set_local(entry.port("datetime"), None)
+                    self.set_local(entry.format_port("datetime"), None)
             self.next = self.previous = None
             return
 
@@ -155,9 +155,9 @@ class Scheduler(ld.Node):
             if not isinstance(moment, dt.datetime):
                 continue
             seconds = (moment - (local_now if moment.tzinfo is None else now)).total_seconds()
-            # An armed row stays due until its signal gets a turn on the graph.
+            # An armed row stays due until its fire gets a turn on the graph.
             if seconds < 0 and self.armed.get(entry.key) != moment:
-                self.set_local(entry.port("datetime"), None)
+                self.set_local(entry.format_port("datetime"), None)
             else:
                 pending.append((seconds, entry, moment))
         pending.sort(key=lambda row: row[0])
@@ -166,7 +166,7 @@ class Scheduler(ld.Node):
         if should_fire:
             _, entry, moment = pending.pop(0)
             self.previous = moment
-            self.set_local(entry.port("datetime"), None)
+            self.set_local(entry.format_port("datetime"), None)
         self.armed = {entry.key: moment for _, entry, moment in pending}
         upcoming = pending[0][2] if pending else None
         scheduled = self.next
@@ -181,8 +181,8 @@ class Scheduler(ld.Node):
         if not pending:
             return
 
-        def wake() -> None:
-            self.post(self.touch, "due", active=lambda: self.alarm is alarm)
+        def wake():
+            self.post(self.touch, "due", is_active=lambda: self.alarm is alarm)
 
         self.alarm = alarm = threading.Timer(min(CLOCK_CHECK_SECONDS, max(0, pending[0][0])), wake)
         alarm.daemon = True

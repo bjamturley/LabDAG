@@ -8,11 +8,12 @@ from typing import Protocol
 import numpy as np
 
 import labdag as ld
+from labdag.types import NUMERIC_DTYPE_KINDS
 
 
 def to_numbers(value: object) -> np.ndarray:
     numbers = np.asarray(value)
-    if numbers.dtype.kind not in "biuf" or not np.isfinite(numbers).all():
+    if numbers.dtype.kind not in NUMERIC_DTYPE_KINDS or not np.isfinite(numbers).all():
         raise ValueError("Use finite, real numbers for every observation.")
     return numbers
 
@@ -29,7 +30,8 @@ def to_sample(value: object, minimum: int = 1, *, should_flatten: bool = False) 
     return observations
 
 
-def matched(*samples: np.ndarray) -> tuple[np.ndarray, ...]:
+def pair_samples(*samples: np.ndarray) -> tuple[np.ndarray, ...]:
+    """Returns the samples, or raises ValueError when their lengths differ."""
     if len({len(sample) for sample in samples}) != 1:
         raise ValueError("Paired samples must have the same length.")
     return samples
@@ -55,7 +57,7 @@ class SampleStatistic(ld.Node):
         """Reduces the sample to the statistic. update() calls it while every input holds a value."""
         raise NotImplementedError
 
-    def update(self, _ports: set[str]) -> None:
+    def update(self, _ports: set[str]):
         statistic = None
         try:
             if all(value is not None for value in self.values.values()):
@@ -76,7 +78,7 @@ class HypothesisTest(ld.Node):
         """Runs the test. update() calls it while every input outside optional_inputs holds a value."""
         raise NotImplementedError
 
-    def update(self, _ports: set[str]) -> None:
+    def update(self, _ports: set[str]):
         statistic = p_value = None
         try:
             if all(value is not None or name in self.optional_inputs for name, value in self.values.items()):

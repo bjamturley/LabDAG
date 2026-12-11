@@ -6,12 +6,11 @@ from PyQt6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPalette
 
 import labdag as ld
 from labdag.media.images import RGBA_CHANNELS, Image
+from labdag.types import MATRIX_DIMENSIONS
 from labdag.ui.chart import paint_chart
 
 from ._figure import FigureNode, SeriesPlot
 
-# A heatmap takes a matrix of rows and columns.
-HEATMAP_DIMENSIONS = 2
 # Viridis colors at equal steps from low to high. Missing cells use the figure background.
 HEAT_COLORS = ("#440154", "#3b528b", "#21918c", "#5ec962", "#fde725")
 # The space left of the matrix and between the matrix and the color bar, in pixels.
@@ -28,7 +27,7 @@ LABEL_PADDING = 2
 HEATMAP_RIGHT_MARGIN = 7
 
 
-def make_plot(kind_id: str, name: str, *, has_bars: bool = False, has_dots: bool = False) -> type[SeriesPlot]:
+def make_plot(kind: str, name: str, *, has_bars: bool = False, has_dots: bool = False) -> type[SeriesPlot]:
     class Plot(SeriesPlot):
         """Plot one or more Y series on the same axes. Add a series and label it in the legend.
 
@@ -38,16 +37,16 @@ def make_plot(kind_id: str, name: str, *, has_bars: bool = False, has_dots: bool
         Clear empties the figure until the next X or Y input.
         """
 
-        KIND = kind_id
+        KIND = kind
         paint = staticmethod(paint_chart)
         share_scale = ld.In(ld.Bool)
         axes = ld.Stack(x=ld.In(ld.List), label=ld.In(ld.Text, beside="x"))
 
-        def hidden_ports(self) -> set[str]:
+        def find_hidden_ports(self) -> set[str]:
             return {"share_scale"} if len(self.stacks["axes"]) <= 1 else set()
 
         def has_plot_input(self, ports: set[str]) -> bool:
-            return super().has_plot_input(ports) or any(row.has_changed(ports, "x") for row in self.axes)
+            return super().has_plot_input(ports) or any(entry.has_changed(ports, "x") for entry in self.axes)
 
         def read_plot(self) -> tuple:
             series = self.read_series()
@@ -132,7 +131,7 @@ class Heatmap(FigureNode):
         if self.matrix is None:
             return ()
         matrix = np.asarray(self.matrix, float)
-        if matrix.ndim != HEATMAP_DIMENSIONS:
+        if matrix.ndim != MATRIX_DIMENSIONS:
             raise ValueError("Heatmap requires a two-dimensional array.")
         is_finite = np.isfinite(matrix)
         if not is_finite.any():

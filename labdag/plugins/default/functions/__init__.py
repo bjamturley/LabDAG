@@ -12,10 +12,7 @@ import labdag as ld
 from labdag.geometry import POINT_DIMENSIONS, BoxType, EllipseType, LineType, Point, PointType, Shape, ShapeType
 from labdag.signals import Signal, SignalType
 from labdag.tables import Table, TableType
-from labdag.types import find_converters, format_number, registered_type
-
-# The axes of an array of vertices: one row per vertex and one column per coordinate.
-VERTEX_ARRAY_DIMENSIONS = 2
+from labdag.types import MATRIX_DIMENSIONS, NUMERIC_DTYPE_KINDS, find_converters, find_registered_type, format_number
 
 # Each operation takes two operands of the types that it supports.
 OPERATIONS: dict[str, Callable[..., object]] = {
@@ -30,8 +27,8 @@ OPERATIONS: dict[str, Callable[..., object]] = {
 }
 
 
-def absolute(value: object) -> object:
-    """Return an exact unsigned magnitude for signed integer samples."""
+def take_absolute(value: object) -> object:
+    """Returns an exact unsigned magnitude for signed integer samples."""
     if type(value) is int:
         return abs(value)
     elements = np.asarray(value)
@@ -42,7 +39,7 @@ def absolute(value: object) -> object:
 
 
 UNARY_OPERATIONS = {
-    "Abs": absolute,
+    "Abs": take_absolute,
     "√": np.sqrt,
     "exp": np.exp,
     "log": np.log,
@@ -65,7 +62,7 @@ def to_bool(value: object) -> bool:
 
 
 def to_text(value: object) -> str:
-    """Writes a value as text. A whole number has no fraction, as on a wire into a Text input."""
+    """Writes a value as text. A whole number takes integer form, as on a wire into a Text input."""
     return format_number(value) if isinstance(value, float) else str(value)
 
 
@@ -92,7 +89,7 @@ def to_array(value: object) -> np.ndarray:
     if isinstance(value, Shape):
         if value.other_rings:
             raise ValueError("A compound shape has several lists of points.")
-        return np.array([(vertex.x, vertex.y) for vertex in value.outline()]).reshape(-1, POINT_DIMENSIONS)
+        return np.array([(vertex.x, vertex.y) for vertex in value.trace_outline()]).reshape(-1, POINT_DIMENSIONS)
     if isinstance(value, Table):
         return np.asarray(list(value.columns.values()), float).T
     return np.atleast_1d(np.asarray(value, float))
@@ -101,7 +98,7 @@ def to_array(value: object) -> np.ndarray:
 def to_shape(value: object) -> Shape:
     """Reads the vertices of a shape from a list of points or the rows of an array."""
     if isinstance(value, np.ndarray):
-        if value.ndim != VERTEX_ARRAY_DIMENSIONS or value.shape[1] != POINT_DIMENSIONS:
+        if value.ndim != MATRIX_DIMENSIONS or value.shape[1] != POINT_DIMENSIONS:
             raise ValueError("Shape conversion requires an array with a row of x, y per point.")
         value = value.tolist()
     return Shape.from_list(value)
@@ -141,9 +138,9 @@ ld.register_converter(PointType, to_point, (ld.Array, ld.List, ld.Text))
 ld.register_converter(TableType, to_table, (ld.Array, ld.List, ld.Record))
 
 
-def conversion_choices(kind: ld.DataType, value: object, selected: str | None = None) -> tuple[str, ...]:
-    """List registered targets and check value-dependent built-in conversions."""
-    source = ld.value_type(value) if kind is ld.Any else kind
+def list_targets(wire_type: ld.DataType, value: object, selected: str | None = None) -> tuple[str, ...]:
+    """Lists registered targets and checks value-dependent built-in conversions."""
+    source = ld.find_value_type(value) if wire_type is ld.Any else wire_type
     choices = find_converters(None if source is ld.Any and value is None else source)
     ordered = [name for name in TARGET_ORDER if name in choices]
     ordered.extend(sorted(choices.keys() - TARGET_ORDER))
@@ -153,7 +150,7 @@ def conversion_choices(kind: ld.DataType, value: object, selected: str | None = 
     if source is ld.Text:
         checked.update((float, to_bool, to_array))
     elif source is ld.List or (
-        source is ld.Array and not (isinstance(value, np.ndarray) and value.dtype.kind in "biuf")
+        source is ld.Array and not (isinstance(value, np.ndarray) and value.dtype.kind in NUMERIC_DTYPE_KINDS)
     ):
         checked.add(to_array)
     if source in (ld.Array, ld.List, ld.Text):
@@ -171,23 +168,23 @@ def conversion_choices(kind: ld.DataType, value: object, selected: str | None = 
 
 
 class Operation(ld.Node):
-    """Combines its rows from left to right. With +, texts join end to end.
+    """Combines the operands in row order. With +, texts join end to end.
 
-    Abs, √, exp, log, log10, sin, cos, tan, floor, and ceil use the first row and apply to
+    Abs, √, exp, log, log10, sin, cos, tan, floor, and ceil use the first operand and apply to
     each element of an array. Log is the natural log. Angles are in radians.
-    Median uses all elements of a single array, or takes the median across input rows at
-    each position. Empty, unwired rows are optional for median.
+    Median uses all elements of a single array, or takes the median across operands at
+    each position. Median skips empty, unwired operands.
     A signal takes part by its samples. A result of the same layout is a signal of the same
     rate and channels.
     """
 
     KIND = "labdag.operation"
     operation = ld.In(ld.Text, "+", choices=(*OPERATIONS, *UNARY_OPERATIONS, "median"), is_required=True)
-    numbers = ld.Stack(minimum=2, value=ld.In(ld.Number | ld.Text | ld.Array | SignalType, None))
+    operands = ld.Stack(minimum=2, value=ld.In(ld.Number | ld.Text | ld.Array | SignalType, None))
     out = ld.Out(ld.Any)
 
     def update(self, ports: set[str]):
-        signals = [row.value for row in self.numbers if isinstance(row.value, Signal)]
+        signals = [entry.value for entry in self.operands if isinstance(entry.value, Signal)]
         if len({signal.sample_rate for signal in signals}) > 1:
             raise ValueError("Signals must have the same sample rate. Resample them first.")
         value = self.compute(ports)
@@ -198,13 +195,13 @@ class Operation(ld.Node):
         self.out = value
 
     def compute(self, ports: set[str]) -> object:
-        """Computes the operation, or returns None while a row it needs is empty."""
-        rows = self.numbers
-        values = [row.value.samples if isinstance(row.value, Signal) else row.value for row in rows]
+        """Computes the operation, or returns None while an operand it needs is empty."""
+        entries = self.operands
+        values = [entry.value.samples if isinstance(entry.value, Signal) else entry.value for entry in entries]
         if self.operation in UNARY_OPERATIONS:
             first = values[0]
             if first is None or (
-                ports and not ports & {"operation", "numbers"} and not rows[0].has_changed(ports, "value")
+                ports and not ports & {"operation", "operands"} and not entries[0].has_changed(ports, "value")
             ):
                 return None
             if isinstance(first, str):
@@ -214,7 +211,9 @@ class Operation(ld.Node):
             return np.asarray(applied) if isinstance(first, np.ndarray) else applied
         if self.operation == "median":
             values = [
-                value for row, value in zip(rows, values, strict=True) if value is not None or row.is_wired("value")
+                value
+                for entry, value in zip(entries, values, strict=True)
+                if value is not None or entry.is_wired("value")
             ]
             if not values or any(value is None for value in values):
                 return None
@@ -234,7 +233,8 @@ class Operation(ld.Node):
             raise ValueError("Text only joins text, with +.") from None
 
 
-def argument_name(index: int) -> str:
+def name_argument(index: int) -> str:
+    """Returns the name of the argument in the row at index."""
     return ascii_lowercase[index] if index < len(ascii_lowercase) else f"arg{index + 1}"
 
 
@@ -247,13 +247,15 @@ class Python(ld.Node):
 
     KIND = "labdag.python"
     code = ld.In(ld.Text, "out = a", is_multiline=True, is_required=True)
-    args = ld.Stack(minimum=1, value=ld.In(ld.Any, row_label=argument_name))
+    arguments = ld.Stack(minimum=1, value=ld.In(ld.Any, row_label=name_argument))
     out = ld.Out(ld.Any, should_show_label=True)
 
     def update(self, _ports: set[str]):
-        scope = {"np": np} | {argument_name(i): row.value for i, row in enumerate(self.args)}
+        scope = {"np": np} | {name_argument(i): entry.value for i, entry in enumerate(self.arguments)}
         exec(self.code, scope)  # noqa: S102 - The Python node runs the user-authored code in this graph.
-        self.out = scope.get("out")
+        if "out" not in scope:
+            raise ValueError("Assign the result to out.")
+        self.out = scope["out"]
 
 
 class Round(ld.Node):
@@ -299,10 +301,10 @@ class Type(ld.Node):
 
     def update(self, ports: set[str]):
         if "value" in ports:
-            kind = self.graph.input_type(self, "value")
-            if kind == ld.Any:
-                kind = ld.value_type(self.value, None)
-            self.out = kind.name if kind is not None else type(self.value).__name__
+            wire_type = self.graph.resolve_input_type(self, "value")
+            if wire_type == ld.Any:
+                wire_type = ld.find_value_type(self.value, None)
+            self.out = wire_type.name if wire_type is not None else type(self.value).__name__
 
 
 class TypeCheck(ld.Node):
@@ -313,17 +315,17 @@ class TypeCheck(ld.Node):
     out = ld.Out(ld.Bool)
 
     def is_uniform(self) -> bool:
-        kinds = set()
+        wire_types = set()
         for port, value in self.values.items():
-            kind = self.graph.input_type(self, port)
-            if kind == ld.Any:
+            wire_type = self.graph.resolve_input_type(self, port)
+            if wire_type == ld.Any:
                 if value is None and not self.is_wired(port):
                     continue
-                kind = ld.value_type(value, type(value))
-            kinds.add(kind)
-        return len(kinds) <= 1
+                wire_type = ld.find_value_type(value, type(value))
+            wire_types.add(wire_type)
+        return len(wire_types) <= 1
 
-    def relinked(self):
+    def rewired(self):
         if self.is_uniform() != self.out:
             self.touch()
 
@@ -352,26 +354,26 @@ class Convert(ld.Node):
         self.source_type = ld.Any
         self.inputs["to"].choices = tuple(find_converters())
 
-    def relinked(self):
-        source = next(iter(self.graph.sources(self, "value")), None)
-        kind = self.graph.resolve(*source) if source else ld.Any
-        if (source, kind) == (self.source, self.source_type):
+    def rewired(self):
+        source = next(iter(self.graph.find_sources(self, "value")), None)
+        wire_type = self.graph.resolve(*source) if source else ld.Any
+        if (source, wire_type) == (self.source, self.source_type):
             return
-        self.source, self.source_type = source, kind
+        self.source, self.source_type = source, wire_type
         value = source[0].sent.get(source[1]) if source else None
-        self.set_targets(kind, value)
+        self.set_targets(wire_type, value)
 
-    def set_targets(self, kind: ld.DataType, value: object):
-        choices = conversion_choices(kind, value, self.to)
+    def set_targets(self, wire_type: ld.DataType, value: object):
+        choices = list_targets(wire_type, value, self.to)
         self.set_choices("to", choices, self.to if self.to in choices else choices[0])
 
     def update(self, _ports: set[str]):
-        source = self.graph.input_type(self, "value")
+        source = self.graph.resolve_input_type(self, "value")
         if source is ld.Any:
-            source = ld.value_type(self.value)
+            source = ld.find_value_type(self.value)
         self.set_targets(source, self.value)
         convert = find_converters(source)[self.to]
-        self.emit("out", convert(self.value), registered_type(self.to))
+        self.emit("out", convert(self.value), find_registered_type(self.to))
 
 
 class Gate(ld.Node):
@@ -385,7 +387,7 @@ class Gate(ld.Node):
     out = ld.Out(ld.Bool, beside="enabled")
     entries = ld.Stack(value=ld.In(ld.Any), out=ld.Out(ld.Any, like="value"))
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.is_open = False
 
@@ -410,4 +412,4 @@ class Merge(ld.Node):
     def update(self, ports: set[str]):
         for entry in self.entries:
             if entry.has_changed(ports, "value"):
-                self.emit("out", entry.value, entry.input_type("value"))
+                self.emit("out", entry.value, entry.resolve_input_type("value"))

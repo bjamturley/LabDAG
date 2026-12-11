@@ -33,7 +33,7 @@ from labdag.ui.window import Window
 from labdag.widgets import GeometryEditor
 
 
-def shape(kind: type[geo.Shape], *coordinates: tuple[float, float]) -> geo.Shape:
+def make_shape(kind: type[geo.Shape], *coordinates: tuple[float, float]) -> geo.Shape:
     return kind(tuple(geo.Point(*pair) for pair in coordinates))
 
 
@@ -44,7 +44,7 @@ def test_public_geometry_editor_displays_a_point_before_binding_a_scene():
     point.x, point.y = 3, 4
     graph.flush()
     editor = GeometryEditor(point)
-    assert editor.preview() == geo.Shape((geo.Point(3, 4),))
+    assert editor.read_shape() == geo.Shape((geo.Point(3, 4),))
     assert editor.grab().size() == editor.size()
 
 
@@ -53,10 +53,10 @@ def test_public_geometry_editor_displays_a_point_before_binding_a_scene():
     [
         (geo.Shape(()), []),
         (geo.Point(-2, 3), [(-2, 3)]),
-        (shape(geo.Line, (4, 1), (1, 8)), [(4, 1), (1, 8)]),
-        (shape(geo.Box, (6, 4), (1, 2)), [(6, 4), (1, 4), (1, 2), (6, 2)]),
-        (shape(geo.Shape, (1, 1), (3, 4), (2, 6)), [(1, 1), (3, 4), (2, 6)]),
-        (shape(geo.Ellipse, (0, 2), (4, 2)), [(0, 2), (4, 2)]),
+        (make_shape(geo.Line, (4, 1), (1, 8)), [(4, 1), (1, 8)]),
+        (make_shape(geo.Box, (6, 4), (1, 2)), [(6, 4), (1, 4), (1, 2), (6, 2)]),
+        (make_shape(geo.Shape, (1, 1), (3, 4), (2, 6)), [(1, 1), (3, 4), (2, 6)]),
+        (make_shape(geo.Ellipse, (0, 2), (4, 2)), [(0, 2), (4, 2)]),
     ],
 )
 def test_convert_shape_to_ordered_points_and_back(source: geo.Point | geo.Shape, expected: list):
@@ -68,11 +68,11 @@ def test_convert_shape_to_ordered_points_and_back(source: geo.Point | geo.Shape,
     graph.play()
     graph.flush()
     assert as_list.sent["out"] == [geo.Point(x, y) for x, y in expected]
-    assert as_shape.sent["out"] == shape(geo.Shape, *expected)
+    assert as_shape.sent["out"] == make_shape(geo.Shape, *expected)
 
 
 def test_convert_lists_preserve_ellipse_boundaries_and_compound_contours():
-    oval = shape(geo.Ellipse, (-4, -2), (4, 2))
+    oval = make_shape(geo.Ellipse, (-4, -2), (4, 2))
     points = oval.to_list()
     assert len(points) == 4 * geo.ARC_SEGMENTS
     assert points[0] != points[-1]
@@ -109,7 +109,7 @@ def test_convert_reports_bad_point_lists_and_recovers():
         assert not convert.sent
     convert.value = [geo.Point(1, 2), [4, 5], [0.5, -2], (3, 0)]
     graph.flush()
-    assert convert.sent["out"] == shape(geo.Shape, (1, 2), (4, 5), (0.5, -2), (3, 0))
+    assert convert.sent["out"] == make_shape(geo.Shape, (1, 2), (4, 5), (0.5, -2), (3, 0))
     assert not errors
 
 
@@ -131,8 +131,8 @@ def test_convert_point_list_in_the_editor_and_reopen():
         selector.textActivated.emit(target)
     scene.graph.flush()
     scene.graph.connect(to_list, "out", to_shape, "value")
-    saved = json.loads(json.dumps(scene.dump()))
-    restored = Scene.from_data(plugins, saved)
+    saved_graph = json.loads(json.dumps(scene.dump()))
+    restored = Scene.load(plugins, saved_graph)
     restored.graph.play()
     restored.graph.flush()
     restored.refresh()
@@ -163,8 +163,8 @@ def test_shape_graph_connections_and_round_trip():
     graph.connect(x, "out", point, "x")
     graph.connect(point, "out", polygon, "vertices.1.point")
     graph.connect(polygon, "out", center, "shape")
-    graph.connect(point, "out", distance, "a")
-    graph.connect(center, "out", distance, "b")
+    graph.connect(point, "out", distance, "first")
+    graph.connect(center, "out", distance, "second")
     graph.connect(polygon, "out", contains, "outer")
     graph.connect(center, "out", contains, "inner")
     graph.play()
@@ -173,9 +173,9 @@ def test_shape_graph_connections_and_round_trip():
     assert distance.sent["out"] == pytest.approx(73**0.5)
     assert contains.sent["out"]
 
-    saved = json.loads(json.dumps(graph.dump()))
+    saved_graph = json.loads(json.dumps(graph.dump()))
     loaded = Graph(failed=pytest.fail)
-    nodes = loaded.load(saved, classes)
+    nodes = loaded.load(saved_graph, classes)
     loaded.play()
     loaded.flush()
     assert [node.sent for node in nodes] == [node.sent for node in graph.nodes]
@@ -194,7 +194,7 @@ def test_shape_accepts_point_lists_on_its_value_wire():
     source, polygon = graph.add(List), graph.add(geometry.Shape)
     polygon.vertices[0].point = geo.Point(9, 7)
     graph.connect(source, "out", polygon, "value")
-    preview = polygon.figure()
+    preview = polygon.make_figure()
     graph.play()
     graph.flush()
     assert polygon.sent == {"out": geo.Shape(()), "points": []}
@@ -202,14 +202,14 @@ def test_shape_accepts_point_lists_on_its_value_wire():
     vertices = [geo.Point(0, 0), [12, 0], (0, 9)]
     graph.send(source, "value", vertices)
     graph.flush()
-    triangle = shape(geo.Shape, (0, 0), (12, 0), (0, 9))
+    triangle = make_shape(geo.Shape, (0, 0), (12, 0), (0, 9))
     assert polygon.sent == {"out": triangle, "points": list(triangle.points)}
-    assert preview.preview() is polygon.sent["out"]
+    assert preview.read_shape() is polygon.sent["out"]
 
     graph.send(source, "value", [geo.Point(1, 2), "invalid"])
     graph.flush()
     assert errors.pop().startswith("Shape.value:")
-    assert preview.preview() == polygon.sent["out"] == triangle
+    assert preview.read_shape() == polygon.sent["out"] == triangle
 
     hole = [geo.Point(1, 1), geo.Point(2, 1), geo.Point(1, 2)]
     graph.send(source, "value", [vertices, hole])
@@ -220,7 +220,7 @@ def test_shape_accepts_point_lists_on_its_value_wire():
 
     graph.disconnect(source, "out", polygon, "value")
     graph.flush()
-    assert polygon.sent["out"] == preview.preview() == geo.Shape((geo.Point(9, 7),))
+    assert polygon.sent["out"] == preview.read_shape() == geo.Shape((geo.Point(9, 7),))
 
 
 @pytest.mark.parametrize(
@@ -294,7 +294,7 @@ def test_mouse_center_updates_visible_point_axes_and_their_wires():
     graph.connect(mouse, "mice.0.center", point, "value")
     graph.connect(point, "x_out", x, "value")
     graph.connect(point, "y_out", y, "value")
-    scene.rewire()
+    scene.sync_canvas()
     graph.play()
     graph.flush()
 
@@ -313,7 +313,7 @@ def test_mouse_center_updates_visible_point_axes_and_their_wires():
 
     graph.disconnect(mouse, "mice.0.center", point, "value")
     graph.flush()
-    scene.rewire()
+    scene.sync_canvas()
     assert (x.sent["out"], y.sent["out"]) == (10, 20)
     for axis in ("x", "y"):
         item = scene.node_items[point]
@@ -337,7 +337,7 @@ def test_shape_preview_follows_a_wired_ellipse():
         scene.graph.connect(ellipse, "out", box, "value")
     scene.graph.play()
     scene.graph.flush()
-    scene.rewire()
+    scene.sync_canvas()
     item = scene.node_items[polygon]
     figure = item.figure
     assert isinstance(figure, VertexEditor)
@@ -346,19 +346,19 @@ def test_shape_preview_follows_a_wired_ellipse():
     assert (polygon, "vertices.0.point") not in item.ports
     assert polygon.sent["out"] is oval
     assert polygon.sent["points"] == oval.to_list()
-    assert figure.preview() is oval
-    _, transform, target, _ = figure.layout_canvas()
+    assert figure.read_shape() is oval
+    _, transform, target, _ = figure.lay_out_canvas()
     assert transform.inverted()[0].mapRect(target).left() == pytest.approx(-50)
     QTest.mouseClick(figure, Qt.MouseButton.LeftButton, pos=target.center().toPoint())
     assert polygon.stacks["vertices"] == [0]
     scene.graph.disconnect(ellipse, "out", polygon, "value")
     scene.graph.flush()
-    scene.rewire()
+    scene.sync_canvas()
     item = scene.node_items[polygon]
     figure = item.figure
     assert isinstance(figure, VertexEditor)
     assert (polygon, "vertices.0.point") in item.ports
-    assert figure.preview() == geo.Shape((geo.Point(3, 4),))
+    assert figure.read_shape() == geo.Shape((geo.Point(3, 4),))
     scene.graph.pause()
     scene.deleteLater()
 
@@ -377,7 +377,7 @@ def test_primitive_bounds_and_containment():
     assert isinstance(box, geo.Box)
     assert isinstance(oval, geo.Ellipse)
     assert isinstance(line, geo.Line)
-    assert all(primitive.center() == geo.Point(0, 0) for primitive in (box, oval, line))
+    assert all(primitive.find_center() == geo.Point(0, 0) for primitive in (box, oval, line))
     assert geo.is_covering(box, oval)
     assert geo.is_covering(oval, oval)
     assert geo.is_covering(oval, line)
@@ -387,30 +387,30 @@ def test_primitive_bounds_and_containment():
     assert not geo.is_covering(line, geo.Point(0, 1))
     assert not geo.is_covering(geo.Point(0, 0), line)
     assert geo.is_covering(geo.Point(0, 0), geo.Point(0, 0))
-    thin = shape(geo.Ellipse, (0, 3), (2, 3))
+    thin = make_shape(geo.Ellipse, (0, 3), (2, 3))
     assert geo.is_covering(thin, geo.Point(1, 3))
     assert not geo.is_covering(thin, geo.Point(1, 4))
 
 
 def test_concave_shape_checks_edges_and_interior():
-    outer = shape(geo.Shape, (0, 0), (6, 0), (6, 6), (4, 6), (4, 2), (2, 2), (2, 6), (0, 6))
+    outer = make_shape(geo.Shape, (0, 0), (6, 0), (6, 6), (4, 6), (4, 2), (2, 2), (2, 6), (0, 6))
     assert geo.is_covering(outer, outer)
-    assert geo.is_covering(outer, shape(geo.Line, (1, 2), (5, 2)))
-    assert not geo.is_covering(outer, shape(geo.Line, (1, 4), (5, 4)))
-    assert not geo.is_covering(outer, shape(geo.Box, (1, 1), (5, 5)))
-    assert not geo.is_covering(outer, shape(geo.Ellipse, (1, 1), (5, 5)))
-    assert geo.is_covering(outer, shape(geo.Ellipse, (0, 0), (2, 2)))
+    assert geo.is_covering(outer, make_shape(geo.Line, (1, 2), (5, 2)))
+    assert not geo.is_covering(outer, make_shape(geo.Line, (1, 4), (5, 4)))
+    assert not geo.is_covering(outer, make_shape(geo.Box, (1, 1), (5, 5)))
+    assert not geo.is_covering(outer, make_shape(geo.Ellipse, (1, 1), (5, 5)))
+    assert geo.is_covering(outer, make_shape(geo.Ellipse, (0, 0), (2, 2)))
     assert geo.is_covering(outer, geo.Point(0, 3))
     assert not geo.is_covering(outer, geo.Point(3, 3))
 
 
 def test_center_uses_the_same_fill_as_the_preview():
-    bow = shape(geo.Shape, (0, 0), (4, 4), (0, 4), (2, 0))
+    bow = make_shape(geo.Shape, (0, 0), (4, 4), (0, 4), (2, 0))
     # The two triangles meet at (4/3, 4/3). Their areas have a 4:1 ratio.
-    center = bow.center()
+    center = bow.find_center()
     assert center is not None
     assert (center.x, center.y) == pytest.approx((74 / 45, 116 / 45))
-    ring = shape(
+    ring = make_shape(
         geo.Shape,
         (0, 0),
         (8, 0),
@@ -424,31 +424,31 @@ def test_center_uses_the_same_fill_as_the_preview():
         (1, 1),
         (0, 0),
     )
-    assert ring.center() == geo.Point(248 / 60, 248 / 60)
-    assert not geo.is_covering(ring, shape(geo.Box, (0, 0), (4, 4)))
-    assert not geo.is_covering(ring, shape(geo.Ellipse, (0, 0), (6, 6)))
+    assert ring.find_center() == geo.Point(248 / 60, 248 / 60)
+    assert not geo.is_covering(ring, make_shape(geo.Box, (0, 0), (4, 4)))
+    assert not geo.is_covering(ring, make_shape(geo.Ellipse, (0, 0), (6, 6)))
 
 
 def test_ellipses_touch_away_from_axis():
-    outer = shape(geo.Ellipse, (-2, -2), (2, 2))
+    outer = make_shape(geo.Ellipse, (-2, -2), (2, 2))
     for delta, is_covered in ((0, True), (0.00001, False)):
         offset = 0.5**0.5 + delta
-        inner = shape(geo.Ellipse, (offset - 1, offset - 1), (offset + 1, offset + 1))
+        inner = make_shape(geo.Ellipse, (offset - 1, offset - 1), (offset + 1, offset + 1))
         assert geo.is_covering(outer, inner) == is_covered
 
 
 @pytest.mark.parametrize(
     ("first", "second", "should_intersect"),
     [
-        (shape(geo.Line, (0, 0), (2, 2)), shape(geo.Line, (0, 2), (2, 0)), True),
-        (shape(geo.Line, (0, 0), (2, 0)), shape(geo.Line, (1, 0), (3, 0)), True),
-        (shape(geo.Box, (0, 0), (2, 2)), shape(geo.Box, (2, 2), (3, 3)), True),
-        (shape(geo.Box, (0, 0), (2, 2)), geo.Point(1, 1), True),
+        (make_shape(geo.Line, (0, 0), (2, 2)), make_shape(geo.Line, (0, 2), (2, 0)), True),
+        (make_shape(geo.Line, (0, 0), (2, 0)), make_shape(geo.Line, (1, 0), (3, 0)), True),
+        (make_shape(geo.Box, (0, 0), (2, 2)), make_shape(geo.Box, (2, 2), (3, 3)), True),
+        (make_shape(geo.Box, (0, 0), (2, 2)), geo.Point(1, 1), True),
         (geo.Point(0, 0), geo.Point(1, 1), False),
-        (shape(geo.Ellipse, (-2, -1), (2, 1)), shape(geo.Line, (-5, 1), (5, 1)), True),
-        (shape(geo.Ellipse, (-2, -1), (2, 1)), shape(geo.Line, (-5, 1.01), (5, 1.01)), False),
-        (shape(geo.Ellipse, (1, 3), (4, 3)), geo.Point(2, 3), True),
-        (geo.Shape(()), shape(geo.Ellipse, (0, 0), (2, 2)), False),
+        (make_shape(geo.Ellipse, (-2, -1), (2, 1)), make_shape(geo.Line, (-5, 1), (5, 1)), True),
+        (make_shape(geo.Ellipse, (-2, -1), (2, 1)), make_shape(geo.Line, (-5, 1.01), (5, 1.01)), False),
+        (make_shape(geo.Ellipse, (1, 3), (4, 3)), geo.Point(2, 3), True),
+        (geo.Shape(()), make_shape(geo.Ellipse, (0, 0), (2, 2)), False),
     ],
 )
 def test_intersects_in_both_orders(
@@ -459,19 +459,19 @@ def test_intersects_in_both_orders(
 
 
 def test_ellipse_intersection_includes_tangency_between_axes():
-    first = shape(geo.Ellipse, (-3, -2), (3, 2))
+    first = make_shape(geo.Ellipse, (-3, -2), (3, 2))
     # The two ellipses meet where their outward normals point along (1, 1) and (-1, -1).
     x = 9 / sqrt(13) + 1 / sqrt(17)
     y = 4 / sqrt(13) + 16 / sqrt(17)
     for gap, expected in ((0, True), (0.001, False), (-0.001, True)):
-        second = shape(geo.Ellipse, (x - 1 + gap, y - 4), (x + 1 + gap, y + 4))
+        second = make_shape(geo.Ellipse, (x - 1 + gap, y - 4), (x + 1 + gap, y + 4))
         assert geo.is_intersecting(first, second) == geo.is_intersecting(second, first) == expected
 
 
 def test_line_meets_its_computed_midpoint():
-    line = shape(geo.Line, (0.2, 0.3), (3.7, 0.4))
-    assert geo.is_covering(line, line.center())
-    assert geo.is_intersecting(line, line.center())
+    line = make_shape(geo.Line, (0.2, 0.3), (3.7, 0.4))
+    assert geo.is_covering(line, line.find_center())
+    assert geo.is_intersecting(line, line.find_center())
 
 
 @pytest.mark.usefixtures("app")
@@ -487,32 +487,32 @@ def test_line_list_updates_follow_the_open_path():
     empty = line.sent["out"]
     assert isinstance(empty, geo.Line)
     assert empty.geometry.is_empty
-    assert empty.center() is None
+    assert empty.find_center() is None
     for pairs in ([[1, 2]], [[1, 2], [1, 2]]):
         graph.send(source, "value", pairs)
         graph.flush()
         repeated = line.sent["out"]
         assert isinstance(repeated, geo.Line)
-        assert repeated.center() == geo.Point(1, 2)
+        assert repeated.find_center() == geo.Point(1, 2)
     graph.send(source, "value", [geo.Point(0, 0), [9, 0], (9, 3), [9, 7]])
     graph.flush()
     path = line.sent["out"]
     assert isinstance(path, geo.Line)
-    assert path == shape(geo.Line, (0, 0), (9, 0), (9, 3), (9, 7))
+    assert path == make_shape(geo.Line, (0, 0), (9, 0), (9, 3), (9, 7))
     reference = Image(12, 12, Image.Format.Format_RGB32)
     reference.fill(Qt.GlobalColor.black)
     relay.reference = reference
     graph.flush()
-    preview = relay.figure()
+    preview = relay.make_figure()
     preview.resize(240, 300)
-    assert preview.preview() is path
-    _, transform, _, _ = preview.layout_canvas()
+    assert preview.read_shape() is path
+    _, transform, _, _ = preview.lay_out_canvas()
     rendered = preview.grab().toImage()
     assert rendered.pixelColor(transform.map(QPointF(9, 5)).toPoint()) != Qt.GlobalColor.black
     assert rendered.pixelColor(transform.map(QPointF(6, 2)).toPoint()) == Qt.GlobalColor.black
     assert line.sent["points"] == relay.sent["points"] == list(path.points)
-    assert path.center() == geo.Point(8, 0)
-    assert path.path().currentPosition() == QPointF(9, 7)
+    assert path.find_center() == geo.Point(8, 0)
+    assert path.build_path().currentPosition() == QPointF(9, 7)
     assert geo.is_covering(path, geo.Point(9, 5))
     assert not geo.is_covering(path, geo.Point(6, 2))
     assert not geo.is_intersecting(path, geo.Point(4.5, 3.5))
@@ -525,12 +525,12 @@ def test_line_list_updates_follow_the_open_path():
     assert line.sent == {"out": geo.Line(()), "points": []}
     graph.disconnect(source, "out", line, "value")
     graph.flush()
-    assert line.sent["out"] == shape(geo.Line, (-1, -2))
+    assert line.sent["out"] == make_shape(geo.Line, (-1, -2))
     assert not errors
 
 
 def test_offsets_preserve_holes_and_disconnected_parts():
-    neck = shape(
+    neck = make_shape(
         geo.Shape,
         (0, 0),
         (4, 0),
@@ -547,16 +547,16 @@ def test_offsets_preserve_holes_and_disconnected_parts():
     )
     parts = geo.offset(neck, -1)
     assert isinstance(parts, geo.Shape)
-    center = parts.center()
+    center = parts.find_center()
     assert center is not None
     assert len(parts.other_rings) == 1
     assert (center.x, center.y) == pytest.approx((6, 2))
     assert geo.is_covering(parts, geo.Point(2, 2))
     assert geo.is_covering(parts, geo.Point(10, 2))
-    assert not geo.is_intersecting(parts, shape(geo.Line, (6, 0), (6, 4)))
+    assert not geo.is_intersecting(parts, make_shape(geo.Line, (6, 0), (6, 4)))
     assert geo.offset(parts, -10) == geo.Shape(())
 
-    ring = shape(
+    ring = make_shape(
         geo.Shape,
         (0, 0),
         (10, 0),
@@ -579,14 +579,14 @@ def test_offsets_preserve_holes_and_disconnected_parts():
 
 
 def test_offsets_measure_perpendicular_distance():
-    line = shape(geo.Line, (0, 0), (10, 0))
+    line = make_shape(geo.Line, (0, 0), (10, 0))
     band = geo.offset(line, 2)
     assert geo.is_covering(band, geo.Point(5, 2))
     assert geo.is_covering(band, geo.Point(-2, 0))
     assert not geo.is_covering(band, geo.Point(-2, 1))
     assert geo.offset(line, -1) == geo.Shape(())
     assert geo.offset(line, 0) is line
-    oval = shape(geo.Ellipse, (-10, -2), (10, 2))
+    oval = make_shape(geo.Ellipse, (-10, -2), (10, 2))
     band = geo.offset(oval, 1)
     for distance, is_covered in ((0.99, True), (1.01, False)):
         point = geo.Point(10 / sqrt(2) + distance / sqrt(26), 2 / sqrt(2) + 5 * distance / sqrt(26))
@@ -600,17 +600,17 @@ def test_offset_nodes_propagate_changes_and_reload():
     point, grow, shrink, hit = graph.add(geometry.Point), graph.add(Grow), graph.add(Shrink), graph.add(Intersects)
     graph.connect(point, "out", grow, "shape")
     graph.connect(grow, "out", shrink, "shape")
-    graph.connect(shrink, "out", hit, "a")
-    graph.connect(point, "out", hit, "b")
+    graph.connect(shrink, "out", hit, "first")
+    graph.connect(point, "out", hit, "second")
     graph.send(grow, "distance", 5)
     graph.send(shrink, "distance", 2)
     graph.play()
     graph.flush()
-    assert shrink.sent["out"] == shape(geo.Ellipse, (-3, -3), (3, 3))
+    assert shrink.sent["out"] == make_shape(geo.Ellipse, (-3, -3), (3, 3))
     assert hit.sent["out"]
-    saved = json.loads(json.dumps(graph.dump()))
+    saved_graph = json.loads(json.dumps(graph.dump()))
     loaded = Graph(failed=pytest.fail)
-    nodes = loaded.load(saved, classes)
+    nodes = loaded.load(saved_graph, classes)
     loaded.play()
     loaded.flush()
     assert [node.sent for node in nodes] == [node.sent for node in graph.nodes]
@@ -670,13 +670,13 @@ def test_primitive_editor_places_and_drags_over_an_image(kind: type[GeometryNode
     figure = scene.node_items[node].figure
     assert isinstance(figure, GeometryEditor)
     figure.setFixedSize(500, 320)
-    _, transform, _, reference = figure.layout_canvas()
+    _, transform, _, reference = figure.lay_out_canvas()
     assert reference == frame
 
     def position(x: int, y: int) -> QPoint:
         return transform.map(QPointF(x, y)).toPoint()
 
-    def drag(start: tuple, end: tuple) -> None:
+    def drag(start: tuple, end: tuple):
         QTest.mousePress(figure, Qt.MouseButton.LeftButton, pos=position(*start))
         QTest.mouseMove(figure, position(*end))
         QTest.mouseRelease(figure, Qt.MouseButton.LeftButton, pos=position(*end))
@@ -716,11 +716,11 @@ def test_primitive_editor_places_and_drags_over_an_image(kind: type[GeometryNode
     original = node.construct()
     graph.connect(supplied, "out", node, "value")
     graph.flush()
-    scene.rewire()
+    scene.sync_canvas()
     figure = scene.node_items[node].figure
     assert isinstance(figure, GeometryEditor)
     assert (node, "reference") in scene.node_items[node].ports
-    assert figure.layout_canvas()[3] == frame
+    assert figure.lay_out_canvas()[3] == frame
     QTest.mouseClick(figure, Qt.MouseButton.LeftButton, pos=figure.rect().center())
     graph.flush()
     assert node.construct() == original
@@ -744,7 +744,7 @@ def test_editor_over_video_uses_source_pixels_while_paused(app: QApplication, ki
     assert isinstance(node, kind)
     assert isinstance(video, Video)
     scene.graph.connect(video, "out", node, "reference")
-    scene.rewire()
+    scene.sync_canvas()
     frame = Image(640, 240, Image.Format.Format_RGB32)
     frame.fill(Qt.GlobalColor.darkBlue)
     second = Image(frame)
@@ -768,7 +768,7 @@ def test_editor_over_video_uses_source_pixels_while_paused(app: QApplication, ki
 
     def position(x: float, y: float) -> QPoint:
         figure = refresh()
-        _, transform, _, _ = figure.layout_canvas()
+        _, transform, _, _ = figure.lay_out_canvas()
         item = scene.node_items[node]
         offset = item.proxy.subWidgetRect(figure).topLeft()
         return window.view.mapFromScene(item.mapToScene(offset + transform.map(QPointF(x, y))))
@@ -776,13 +776,13 @@ def test_editor_over_video_uses_source_pixels_while_paused(app: QApplication, ki
     surface = window.view.viewport_widget
     left = Qt.MouseButton.LeftButton
     figure = refresh()
-    _, _, target, image = figure.layout_canvas()
+    _, _, target, image = figure.lay_out_canvas()
     assert image == second
     assert figure.grab().toImage().pixelColor(target.center().toPoint()) == Qt.GlobalColor.darkRed
     for x, y in ((80, 40), (560, 40), (320, 200)):
         QTest.mouseClick(surface, left, pos=position(x, y))
     figure = refresh()
-    assert len(figure.vertices()) == 3
+    assert len(figure.list_vertices()) == 3
     item = scene.node_items[node]
     for key in node.stacks["vertices"]:
         assert item.anchors[node, f"vertices.{key}.point"].y() < item.anchors[node, "reference"].y()
@@ -811,7 +811,7 @@ def test_editor_over_video_uses_source_pixels_while_paused(app: QApplication, ki
     refresh()
     assert node.stacks["vertices"] == [0, 3, 1, 2]
     scene.graph.connect(source, "out", node, "vertices.0.point")
-    scene.rewire()
+    scene.sync_canvas()
     window.play_button.click()
     scene.graph.flush()
     window.play_button.click()
@@ -824,7 +824,7 @@ def test_editor_over_video_uses_source_pixels_while_paused(app: QApplication, ki
     QTest.mouseRelease(surface, left, pos=new)
     figure = refresh()
     assert node.vertices[0].point == locked
-    points = figure.vertices()
+    points = figure.list_vertices()
     scene.node_items[node].resize(QSize(480, 280))
-    assert refresh().vertices() == points
+    assert refresh().list_vertices() == points
     window.close()

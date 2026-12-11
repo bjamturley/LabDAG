@@ -22,7 +22,7 @@ UNDOS = 100
 ABSENT = object()
 
 
-def differences(before: dict, after: dict) -> dict:
+def diff_states(before: dict, after: dict) -> dict:
     """Lists the parts that differ between two states of the canvas, with both values of each."""
     changes = {}
     for key in before | after:
@@ -35,23 +35,23 @@ def differences(before: dict, after: dict) -> dict:
 
 
 class History:
-    def state(self: Scene) -> dict:
+    def capture_state(self: Scene) -> dict:
         """Describes each part of the canvas that an edit changes.
 
-        The parts are the look, the place, and the chip of each node and of each chip, the
+        The parts are the style, the place, and the chip of each node and of each chip, the
         stacks, the files, the locks, and the own value of each unwired input of each node,
-        the links, the ties, and the notes.
+        the wires, the ties, and the notes.
         """
-        ties = {tie: (dict(tie.links), tie.x(), tie.y(), tie.level) for tie in self.ties}
-        notes = {note: (dict(note.look), note.x(), note.y(), note.level) for note in self.notes}
+        ties = {tie: (dict(tie.wires), tie.x(), tie.y(), tie.level) for tie in self.ties}
+        notes = {note: (dict(note.style), note.x(), note.y(), note.level) for note in self.notes}
         state = {
-            (None, "links"): tuple(self.graph.links),
+            (None, "wires"): tuple(self.graph.wires),
             (None, "ties"): ties,
             (None, "notes"): notes,
         }
-        for element, look in self.styles.items():
-            position = self.position(element)
-            state[element, "look"] = dict(look)
+        for element, style in self.styles.items():
+            position = self.find_position(element)
+            state[element, "style"] = dict(style)
             state[element, "place"] = position.x(), position.y()
             state[element, "chip"] = self.chips.get(element)
             if isinstance(element, Chip):
@@ -61,7 +61,7 @@ class History:
             state[element, "files"] = dict(element.files)
             state[element, "locked"] = frozenset(element.locked)
             for port, value in element.values.items():
-                if port not in element.files and not self.graph.sources(element, port):
+                if port not in element.files and not self.graph.find_sources(element, port):
                     state[element, "value", port] = value
         return state
 
@@ -69,7 +69,7 @@ class History:
         """Starts an edit that `commit` ends. Returns False inside another edit, which it joins."""
         if self.edit_start_state is not None:
             return False
-        self.edit_start_state = self.state()
+        self.edit_start_state = self.capture_state()
         return True
 
     def commit(self: Scene):
@@ -78,16 +78,16 @@ class History:
         before, self.edit_start_state = self.edit_start_state, None
         if before is None:
             return
-        self.record(differences(before, self.state()))
+        self.record(diff_states(before, self.capture_state()))
 
     @contextmanager
     def edit(self: Scene) -> Generator[None]:
         """Keeps what the edit inside changes, for `undo`."""
-        outermost = self.begin()
+        is_outermost = self.begin()
         try:
             yield
         finally:
-            if outermost:
+            if is_outermost:
                 self.commit()
 
     def record(self: Scene, changes: dict):
@@ -112,14 +112,16 @@ class History:
     def restore(self: Scene, changes: dict, side: int):
         """Gives each part that an edit changed the value it had before or after the edit.
 
-        A node or a chip that this side lacks leaves the canvas, and one that it has returns,
-        selected. The links stay as they are, with a message, if those of this side close a
-        loop or join ports whose types disagree by now.
+        A node or a chip that this side lacks leaves the canvas. One that it has returns to the
+        canvas, and the canvas selects it. The wires stay as they are, with a message, if those of
+        this side close a loop or join ports whose types disagree by now.
         """
         target = {key: values[side] for key, values in changes.items()}
-        looks = {key[0]: look for key, look in target.items() if key[1] == "look"}
-        self.discard([element for element, look in looks.items() if look is ABSENT])
-        returned = [element for element, look in looks.items() if look is not ABSENT and element not in self.styles]
+        target_styles = {key[0]: style for key, style in target.items() if key[1] == "style"}
+        self.discard([element for element, style in target_styles.items() if style is ABSENT])
+        returned = [
+            element for element, style in target_styles.items() if style is not ABSENT and element not in self.styles
+        ]
         self.graph.readmit([element for element in returned if isinstance(element, ld.Node)], [])
         for element in returned:
             self.styles[element] = {}
@@ -131,15 +133,15 @@ class History:
             if part == "stacks" and node not in returned:
                 self.restack(node, stacks)
                 rebuilt.add(node)
-        if (None, "links") in target:
-            links, others = list(target[None, "links"]), changes[None, "links"][1 - side]
-            if tuple(self.graph.links) != others:
-                # The links changed after the edit. The current links stay, except those that the
-                # other side has and this side lacks, and the links of this side return.
-                links = [link for link in self.graph.links if link in links or link not in others]
-                links += [link for link in target[None, "links"] if link not in links]
+        if (None, "wires") in target:
+            wires, others = list(target[None, "wires"]), changes[None, "wires"][1 - side]
+            if tuple(self.graph.wires) != others:
+                # The wires changed after the edit. The current wires stay, except those that the
+                # other side has and this side lacks, and the wires of this side return.
+                wires = [wire for wire in self.graph.wires if wire in wires or wire not in others]
+                wires += [wire for wire in target[None, "wires"] if wire not in wires]
             try:
-                self.graph.adopt(links)
+                self.graph.adopt(wires)
             except ValueError as error:
                 self.failed.emit(str(error))
         for (element, part, *port), value in kept.items():
@@ -148,7 +150,7 @@ class History:
                     self.node_items[element].setPos(*value)
                 else:
                     self.unplaced[element] = QPointF(*value)
-            elif part == "look":
+            elif part == "style":
                 self.styles[element] = dict(value)
                 rebuilt.add(element)
             elif part == "name":
@@ -171,8 +173,8 @@ class History:
             for tie in self.ties:
                 if tie not in ties:
                     self.removeItem(tie)
-            for tie, (tie_links, x, y, level) in ties.items():
-                tie.links, tie.level = dict(tie_links), level
+            for tie, (tie_wires, x, y, level) in ties.items():
+                tie.wires, tie.level = dict(tie_wires), level
                 tie.setPos(x, y)
                 tie.resize()
                 if tie.scene() is not self:
@@ -183,10 +185,10 @@ class History:
             for note in self.notes:
                 if note not in notes:
                     self.removeItem(note)
-            for note, (look, x, y, level) in notes.items():
-                note.look, note.level = dict(look), level
-                note.setPlainText(look["text"])
-                note.apply_look()
+            for note, (style, x, y, level) in notes.items():
+                note.style, note.level = dict(style), level
+                note.setPlainText(style["text"])
+                note.apply_style()
                 note.setPos(x, y)
                 if note.scene() is not self:
                     self.addItem(note)
@@ -203,7 +205,7 @@ class History:
         for element, item in self.node_items.items():
             item.setVisible(self.chips.get(element) is self.level)
             item.setSelected(element in returned and item.isVisible())
-        self.rewire()
+        self.sync_canvas()
         self.edited.emit()
 
     def restack(self: Scene, node: ld.Node, stacks: dict[str, list[int]]):

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, ClassVar, SupportsIndex, overload
 import numpy as np
 
 import labdag as ld
+from labdag.ports import EMPTY_CHOICES
 
 if TYPE_CHECKING:
     from labdag.ui.table_view import TableView
@@ -90,14 +91,14 @@ class LogColumn:
             self.array = np.concatenate([self.array, room])
         self.array[count - 1] = cell
 
-    def snapshot(self) -> np.ndarray:
+    def take_snapshot(self) -> np.ndarray:
         """Returns the cells as a read-only array that keeps its values while the column grows."""
         cells = self.array[: len(self.cells)]
         cells.flags.writeable = False
         return cells
 
 
-def distinct_names(names: Sequence[str]) -> Iterator[str]:
+def deduplicate_names(names: Sequence[str]) -> Iterator[str]:
     """Yields each name, and numbers a duplicate with the first suffix that no other column takes."""
     reserved = set(names)
     counts = {}
@@ -115,7 +116,7 @@ def distinct_names(names: Sequence[str]) -> Iterator[str]:
 
 
 def read_columns(header: Sequence[str], rows: Iterable[Sequence]) -> dict[str, list]:
-    columns: dict[str, list] = {name: [] for name in distinct_names(header)}
+    columns: dict[str, list] = {name: [] for name in deduplicate_names(header)}
     for number, row in enumerate(rows, HEADER_ROW + 1):
         if len(row) != len(columns):
             raise ValueError(f"Expected {len(columns)} fields in row {number}, found {len(row)}.")
@@ -168,7 +169,7 @@ class Table:
         row_count: int | None = None,
         log_token: object | None = None,
         log_position: tuple | None = None,
-    ) -> None:
+    ):
         if not all(isinstance(name, str) for name in columns):
             raise ValueError("Table column names must be strings.")
         self.columns = {name: build_column(values) for name, values in columns.items()}
@@ -279,9 +280,9 @@ def read_table_file(
         return read_sqlite(db, names) if read_sqlite else read_relation(db, names[0])
 
 
-def table_preview() -> tuple[TableView, Callable[[Table | None], None]]:
+def make_table_preview() -> tuple[TableView, Callable[[Table | None], None]]:
     """Builds a view of a table, and returns it with the function that shows a table in it."""
-    from labdag.ui.table_view import TableView  # noqa: PLC0415 - Imports Qt when the editor opens a table preview.
+    from labdag.ui.table_view import TableView  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
     view = TableView()
     return view, view.display
@@ -302,8 +303,8 @@ class TablePreview(ld.Node["TableView"]):
 
     out: ld.Out[Table]
 
-    def figure(self) -> TableView:
-        return table_preview()[0]
+    def make_figure(self) -> TableView:
+        return make_table_preview()[0]
 
     def draw(self, figure: TableView):
         figure.display(self.out)
@@ -313,19 +314,19 @@ class Name(ld.In[str | None]):
     """Accept a saved or wired name before the source supplies its choices."""
 
     def __init__(self):
-        super().__init__(ld.Text, None, choices=("",), should_sort_choices=False)
+        super().__init__(ld.Text, None, choices=EMPTY_CHOICES, should_sort_choices=False)
 
     def check(self, value: object):
         if value is not None and not isinstance(value, str):
             raise ValueError(f"{self.name} expects a name.")
-        if self.choices != ("",) and value is not None:
+        if self.choices != EMPTY_CHOICES and value is not None:
             super().check(value)
 
 
-def offer_names(node: ld.Node, port: str, names: tuple[str, ...]) -> None:
+def offer_names(node: ld.Node, port: str, names: tuple[str, ...]):
     """Offers names on a Name input, and chooses the first name while the input holds none."""
     value = node.values[port]
-    node.set_choices(port, names or ("",), names[0] if names and value is None else value)
+    node.set_choices(port, names or EMPTY_CHOICES, names[0] if names and value is None else value)
 
 
 def replace_cells(
@@ -353,10 +354,10 @@ class TableSelection(TablePreview):
     row = ld.In(ld.Number, 1)
     out = ld.Out(TableType)
 
-    def hidden_ports(self) -> set[str]:
+    def find_hidden_ports(self) -> set[str]:
         return {"column"} if self.scope == "Row" else {"row"}
 
-    def positions(self, cells: np.ndarray) -> np.ndarray:
+    def find_positions(self, cells: np.ndarray) -> np.ndarray:
         """Return a permutation for a sort, or mark rejected indexes with CLEARED for a filter."""
         raise NotImplementedError
 
@@ -375,7 +376,7 @@ class TableSelection(TablePreview):
             row = int(number) - 1
             cells = np.fromiter(table[row].values(), dtype=object, count=len(names))
             columns = table.columns.copy()
-            for target, source in enumerate(self.positions(cells)):
+            for target, source in enumerate(self.find_positions(cells)):
                 if target == source:
                     continue
                 name = names[target]
@@ -388,7 +389,7 @@ class TableSelection(TablePreview):
         if self.column not in table.columns:
             raise ValueError(f"Unknown column {self.column!r}.")
         cells = table[self.column]
-        positions = self.positions(cells)
+        positions = self.find_positions(cells)
         if self.scope == "Table":
             rows = positions[positions != CLEARED]
             self.out = Table({name: values[rows] for name, values in table.columns.items()})

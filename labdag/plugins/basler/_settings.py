@@ -11,7 +11,8 @@ from PyQt6.QtCore import QSignalBlocker, Qt
 from PyQt6.QtWidgets import QLabel, QPushButton, QSizePolicy, QSlider, QVBoxLayout, QWidget
 
 import labdag as ld
-from labdag.ui.widgets import beside, choice_editor, line_editor
+from labdag.ports import EMPTY_CHOICES
+from labdag.ui.editors import make_choice_editor, make_line_editor, place_side_by_side
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -58,8 +59,8 @@ class CameraChoice(ld.In[str | None]):
     def restore(self, value: object) -> str:
         return str(value)
 
-    def check(self, value: object) -> None:
-        if self.name != "serial" and self.choices and tuple(self.choices) != ("",):
+    def check(self, value: object):
+        if self.name != "serial" and self.choices and tuple(self.choices) != EMPTY_CHOICES:
             super().check(value)
 
 
@@ -71,16 +72,16 @@ class DeviceInput(CameraChoice):
 
     def make_editor(self, send: Callable) -> tuple[QWidget, Callable]:
         if self.name == "serial":
-            box, display = choice_editor(self, send)
+            box, display = make_choice_editor(self, send)
             button = QPushButton("Refresh")
             button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
             box.setAccessibleName("Camera serial number")
             button.clicked.connect(lambda: self.refresh(should_force=True))
-            field = beside(box, button)
+            field = place_side_by_side(box, button)
         else:
-            field, display = line_editor(str, send)
+            field, display = make_line_editor(str, send)
 
-        def show(value: object) -> None:
+        def show(value: object):
             self.refresh()
             display(value)
             if self.name == "serial":
@@ -98,7 +99,7 @@ class Limits:
     step: float | None
     current: float | None = None
 
-    def label(self) -> str:
+    def format_bounds(self) -> str:
         def format_number(value: float) -> str:
             return f"{int(value):,}" if float(value).is_integer() else f"{value:,}"
 
@@ -111,16 +112,16 @@ class Limits:
 class CameraNumber(ld.In[float | None]):
     limits: Limits | None = None
 
-    def check(self, value: object) -> None:
+    def check(self, value: object):
         if value == USE_CAMERA or self.limits is None or not isinstance(value, Real):
             return
         number, limits = float(value), self.limits
         if not limits.low <= number <= limits.high:
-            raise ValueError(f"{self.name} expects {limits.label()}.")
+            raise ValueError(f"{self.name} expects {limits.format_bounds()}.")
         if limits.step:
             steps = (number - limits.low) / limits.step
             if not isclose(steps, round(steps), abs_tol=STEP_TOLERANCE):
-                raise ValueError(f"{self.name} expects {limits.label()}.")
+                raise ValueError(f"{self.name} expects {limits.format_bounds()}.")
 
     def make_editor(self, send: Callable) -> tuple[QWidget, Callable]:
         def parse(text: str) -> float:
@@ -128,7 +129,7 @@ class CameraNumber(ld.In[float | None]):
             self.check(value)
             return value
 
-        edit, display = line_editor(parse, send)
+        edit, display = make_line_editor(parse, send)
         edit.setMinimumWidth(FIELD_MIN_WIDTH)
         edit.setMaximumWidth(FIELD_MAX_WIDTH)
         slider = QSlider(Qt.Orientation.Horizontal)
@@ -143,12 +144,12 @@ class CameraNumber(ld.In[float | None]):
         layout = QVBoxLayout(field)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(beside(slider, edit))
-        layout.addWidget(beside(label, reset))
+        layout.addWidget(place_side_by_side(slider, edit))
+        layout.addWidget(place_side_by_side(label, reset))
         limits = None
         is_logarithmic = False
 
-        def move(position: int) -> None:
+        def move(position: int):
             if not limits or not slider.maximum():
                 return
             fraction = position / slider.maximum()
@@ -174,7 +175,7 @@ class CameraNumber(ld.In[float | None]):
 
         slider.valueChanged.connect(move)
 
-        def show(value: object) -> None:
+        def show(value: object):
             nonlocal limits, is_logarithmic
             limits = self.limits
             # Both editors show the camera's current value in place of the saved USE_CAMERA.
@@ -198,7 +199,7 @@ class CameraNumber(ld.In[float | None]):
             if self.name == "frame_rate":
                 label.setText(f"{limits.low:.{FRAME_RATE_LOW_DIGITS}g} to {limits.high:.{FRAME_RATE_HIGH_DIGITS}g} fps")
             else:
-                label.setText(limits.label() + (" · log scale" if is_logarithmic else ""))
+                label.setText(limits.format_bounds() + (" · log scale" if is_logarithmic else ""))
             with QSignalBlocker(slider):
                 slider.setRange(
                     0, round(span / limits.step) if limits.step and not is_logarithmic else SLIDER_POSITIONS
@@ -220,7 +221,7 @@ class CameraNumber(ld.In[float | None]):
 class FrameRate:
     """An acquisition rate limit for the duration of a continuous capture."""
 
-    def __init__(self, camera: pylon.InstantCamera) -> None:
+    def __init__(self, camera: pylon.InstantCamera):
         from pypylon import genicam
 
         nodes = camera.GetNodeMap()
@@ -242,7 +243,7 @@ class FrameRate:
         self.is_originally_enabled = self.enable.Value if self.enable is not None else None
         self.is_overridden = False
 
-    def limits(self, *, should_measure: bool = False) -> Limits | None:
+    def read_limits(self, *, should_measure: bool = False) -> Limits | None:
         control = self.control
         if control is None:
             return None
@@ -272,7 +273,7 @@ class FrameRate:
             high = floor(high * 10**FRAME_RATE_HIGH_DECIMALS) / 10**FRAME_RATE_HIGH_DECIMALS
         return Limits(low, high, step, current)
 
-    def set_rate(self, rate: float) -> None:
+    def set_rate(self, rate: float):
         if rate == USE_CAMERA:
             self.restore()
             return
@@ -283,7 +284,7 @@ class FrameRate:
             self.enable.Value = True
         self.control.Value = rate
 
-    def restore(self) -> None:
+    def restore(self):
         if self.is_overridden and self.control is not None:
             self.control.Value = self.original_rate
             if self.enable is not None:
@@ -331,5 +332,5 @@ class Features:
             read_options("ChunkSelector"),
             read_limits("ExposureTime", "ExposureTimeAbs"),
             read_limits("Gain", "GainRaw"),
-            FrameRate(camera).limits(),
+            FrameRate(camera).read_limits(),
         )

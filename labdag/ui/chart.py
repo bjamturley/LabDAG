@@ -10,7 +10,7 @@ from PyQt6.QtCore import QLineF, QPointF, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPaintEvent, QPalette, QPen, QPolygonF, QResizeEvent
 from PyQt6.QtWidgets import QWidget
 
-from labdag.preview import SMALLEST_FIGURE, format_value
+from labdag.previews import SMALLEST_FIGURE, format_value
 from labdag.signals import Signal
 
 # The most intervals between the ticks of an axis.
@@ -76,19 +76,19 @@ class FigureView(QWidget):
         self.args = args
         self.update()
 
-    def resizeEvent(self, event: QResizeEvent | None) -> None:
+    def resizeEvent(self, event: QResizeEvent | None):
         if event is None:
             return
         self.resized.emit(event.size())
 
-    def paintEvent(self, _event: QPaintEvent | None) -> None:
+    def paintEvent(self, _event: QPaintEvent | None):
         with QPainter(self) as painter:
             painter.fillRect(self.rect(), self.palette().base())
             if self.args:
                 self.paint(painter, self.rect(), self.palette(), *self.args)
 
 
-def ticks(low: float, high: float) -> np.ndarray:
+def list_ticks(low: float, high: float) -> np.ndarray:
     """Lists round values across a range. The range spans at most TICK_INTERVALS steps."""
     step = 10 ** np.floor(np.log10((high - low) / TICK_INTERVALS))
     step *= next(scale for scale in TICK_MULTIPLES if (high - low) / (step * scale) <= TICK_INTERVALS)
@@ -111,17 +111,17 @@ def thin(y: np.ndarray, columns: int) -> tuple[np.ndarray, np.ndarray]:
 class Chart(FigureView):
     """A single-series chart for array and signal previews."""
 
-    def __init__(self, *, has_bars: bool, has_dots: bool) -> None:
+    def __init__(self, *, has_bars: bool, has_dots: bool):
         super().__init__(paint_chart)
         self.has_bars, self.has_dots = has_bars, has_dots
         self.samples = np.empty(0)
 
-    def plot(self, axes: Sequence[tuple[str, Sequence[object] | np.ndarray]], y: np.ndarray) -> None:
+    def plot(self, axes: Sequence[tuple[str, Sequence[object] | np.ndarray]], y: np.ndarray):
         self.samples = y
         self.set_plot(axes, [Series(y, "", QColor(INK))], self.has_bars, self.has_dots, False)
 
 
-def plot_waveform(chart: Chart, signal: Signal | None) -> None:
+def plot_waveform(chart: Chart, signal: Signal | None):
     """Plots the first channel of a signal against time in seconds."""
     if signal is None:
         chart.plot([], np.empty(0))
@@ -131,18 +131,18 @@ def plot_waveform(chart: Chart, signal: Signal | None) -> None:
     chart.plot([("s", positions / signal.sample_rate)], levels)
 
 
-def line_preview() -> tuple[Chart, Callable[[object], None]]:
+def make_line_preview() -> tuple[Chart, Callable[[object], None]]:
     """Builds a line chart of the values of an array."""
     chart = Chart(has_bars=False, has_dots=False)
     return chart, lambda y: chart.plot([], np.asarray([] if y is None else y, float).ravel())
 
 
-def waveform_preview() -> tuple[Chart, Callable[[Signal | None], None]]:
+def make_waveform_preview() -> tuple[Chart, Callable[[Signal | None], None]]:
     chart = Chart(has_bars=False, has_dots=False)
     return chart, lambda signal: plot_waveform(chart, signal)
 
 
-def numeric_positions(values: Sequence | np.ndarray) -> np.ndarray | None:
+def read_numeric_positions(values: Sequence | np.ndarray) -> np.ndarray | None:
     """Reads a one-dimensional numeric axis."""
     try:
         positions = np.asarray(values, float)
@@ -151,7 +151,7 @@ def numeric_positions(values: Sequence | np.ndarray) -> np.ndarray | None:
     return positions if positions.ndim == 1 else None
 
 
-def sample_ticks(places: np.ndarray, valid: np.ndarray, spacing: float) -> Iterator[int]:
+def pick_tick_samples(places: np.ndarray, valid: np.ndarray, spacing: float) -> Iterator[int]:
     """Picks samples in X order with enough space between their labels."""
     indexes = np.flatnonzero(valid)
     indexes = indexes[np.argsort(places[indexes], kind="stable")]
@@ -195,7 +195,7 @@ def paint_chart(
         -LABEL / 2,
         -PLOT_BOTTOM - extra,
     )
-    places = numeric_positions(axes[0][1]) if is_shared or not has_bars or bin_edges is not None else None
+    places = read_numeric_positions(axes[0][1]) if is_shared or not has_bars or bin_edges is not None else None
     is_numbered = places is not None and places.size == size
     if not is_numbered:
         places = np.arange(size)
@@ -237,7 +237,7 @@ def paint_chart(
     rows = [(places, valid)] * len(axes)
     if is_shared:
         for row, (_, values) in enumerate(axes[1:], 1):
-            positions = numeric_positions(values[:size]) if len(values) else np.arange(size)
+            positions = read_numeric_positions(values[:size]) if len(values) else np.arange(size)
             if positions is None:
                 continue
             finite = valid[: len(positions)] & np.isfinite(positions)
@@ -279,7 +279,7 @@ def paint_chart(
                 label,
             )
     side = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-    for tick in ticks(low, high):
+    for tick in list_ticks(low, high):
         painter.setPen(RULE)
         painter.drawLine(QPointF(frame.left(), up(tick)), QPointF(frame.right(), up(tick)))
         painter.setPen(text)
@@ -291,17 +291,17 @@ def paint_chart(
         shown = max(int(frame.width() // LABEL), 1)
         indexes = range(0, size, -(-size // shown))
     elif len(axes) > 1:
-        indexes = list(sample_ticks(places, valid, spacing))
+        indexes = list(pick_tick_samples(places, valid, spacing))
     for row, (name, values) in enumerate(axes):
         top = frame.bottom() + row * AXIS_HEIGHT
         painter.setPen(text)
         caption = metrics.elidedText(name, Qt.TextElideMode.ElideRight, int(name_width))
         painter.drawText(QRectF(0, top + NAME_TOP, name_width, LABEL_HEIGHT), side, caption)
         if is_numbered and len(axes) == 1:
-            marks = [(tick, f"{tick:g}") for tick in ticks(left, right)]
+            marks = [(tick, f"{tick:g}") for tick in list_ticks(left, right)]
         else:
             positions, finite = rows[row]
-            tick_indexes = indexes if positions is places else sample_ticks(positions, finite, spacing)
+            tick_indexes = indexes if positions is places else pick_tick_samples(positions, finite, spacing)
             labels = values if len(values) else range(size)
             marks = [
                 (positions[i], format_value(labels[i]) if i < len(labels) else str(i))

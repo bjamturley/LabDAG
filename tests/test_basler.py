@@ -16,17 +16,17 @@ from PyQt6.QtWidgets import QComboBox, QLabel, QLineEdit, QPushButton, QSlider, 
 import labdag as ld
 from labdag.graph import Graph
 from labdag.loader import load
-from labdag.media.images import pixels
+from labdag.media.images import read_pixels
 from labdag.node import Node
 from labdag.plugins.basler import BaslerCamera, convert_frame
 from labdag.plugins.basler._settings import CameraNumber, DeviceInput, Features, FrameRate, Limits
+from labdag.ui.editors import make_port_editor
 from labdag.ui.scene import Scene
-from labdag.ui.widgets import editor
 
 assert load()["basler"] == [BaslerCamera]
 
 # The kind of widget that a test looks for in an editor.
-Child = TypeVar("Child", bound=QWidget)
+ChildT = TypeVar("ChildT", bound=QWidget)
 
 
 @pytest.fixture
@@ -59,14 +59,14 @@ def wait_for(graph: Graph, condition: Callable):
     pytest.fail("Timed out waiting for the Basler camera.")
 
 
-def child(widget: QWidget, kind: type[Child]) -> Child:
+def find_child(widget: QWidget, kind: type[ChildT]) -> ChildT:
     """Returns the first widget of a kind inside an editor."""
     found = widget.findChild(kind)
     assert found is not None
     return found
 
 
-def current_limits(node: BaslerCamera, name: str) -> Limits:
+def read_editor_limits(node: BaslerCamera, name: str) -> Limits:
     """Returns the limits that the editor of a camera number shows."""
     port = node.inputs[name]
     assert isinstance(port, CameraNumber)
@@ -113,9 +113,9 @@ def test_camera_sliders_track_manual_values_and_updated_limits():
     port = node.inputs["exposure_us"]
     assert isinstance(port, CameraNumber)
     sent = []
-    widget, show = editor(port, sent.append)
-    slider = child(widget, QSlider)
-    edit = child(widget, QLineEdit)
+    widget, show = make_port_editor(port, sent.append)
+    slider = find_child(widget, QSlider)
+    edit = find_child(widget, QLineEdit)
     show(-1)
     assert not slider.isEnabled()
     assert not edit.text()
@@ -124,7 +124,7 @@ def test_camera_sliders_track_manual_values_and_updated_limits():
     assert slider.isEnabled()
     assert slider.minimum() < slider.value() < slider.maximum()
     assert edit.text() == "5000"
-    assert not child(widget, QPushButton).isEnabled()
+    assert not find_child(widget, QPushButton).isEnabled()
     assert not sent
     slider.setValue(slider.minimum())
     slider.setValue(slider.maximum())
@@ -184,17 +184,17 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
     assert isinstance(serial_input, DeviceInput)
     assert isinstance(exposure, CameraNumber)
 
-    def field(name: str) -> QWidget:
+    def find_field(name: str) -> QWidget:
         return scene.node_items[node].fields[node, name][0]
 
-    def settle() -> None:
+    def settle():
         scene.graph.flush()
         scene.refresh()
         wait_for(scene.graph, lambda: serial_input.status != "Searching…")
         scene.refresh()
 
-    def choose(serial: str) -> None:
-        picker = child(field("serial"), QComboBox)
+    def choose(serial: str):
+        picker = find_child(find_field("serial"), QComboBox)
         picker.setCurrentIndex(picker.findData(serial))
         picker.textActivated.emit(picker.currentText())
         settle()
@@ -207,12 +207,12 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
         choose("111")
         assert node.serial == "111"
         assert node.inputs["line"].choices == ("Line1", "Line3")
-        fps_widget = field("frame_rate")
-        fps_slider = child(fps_widget, QSlider)
-        fps_edit = child(fps_widget, QLineEdit)
+        fps_widget = find_field("frame_rate")
+        fps_slider = find_child(fps_widget, QSlider)
+        fps_edit = find_child(fps_widget, QLineEdit)
         assert fps_slider.value() == fps_slider.maximum()
         assert fps_edit.text() == "80"
-        assert child(field("exposure_us"), QLineEdit).text() == "5000"
+        assert find_child(find_field("exposure_us"), QLineEdit).text() == "5000"
         saved = scene.graph.dump()["nodes"][0]["values"]
         assert all(saved[name] == -1 for name in ("frame_rate", "gain", "exposure_us"))
         assert node.frame_rate == -1
@@ -227,17 +227,17 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
         for outside in (0, 81):
             with pytest.raises(ValueError, match="frame_rate"):
                 node.inputs["frame_rate"].receive(outside)
-        child(fps_widget, QPushButton).click()
+        find_child(fps_widget, QPushButton).click()
         settle()
         assert node.frame_rate == -1
         assert fps_edit.text() == "80"
         assert fps_slider.value() == fps_slider.maximum()
         assert tuple(node.inputs["pixel_format"].choices) == ("", "Mono8", "Mono10")
         assert node.inputs["metadata.0.field"].choices == ("Block ID", "Timestamp (ticks)", "Frame ID", "Gain")
-        assert "136 to 542" in child(field("gain"), QLabel).text()
-        widget = field("gain")
-        slider = child(widget, QSlider)
-        edit = child(widget, QLineEdit)
+        assert "136 to 542" in find_child(find_field("gain"), QLabel).text()
+        widget = find_field("gain")
+        slider = find_child(widget, QSlider)
+        edit = find_child(widget, QLineEdit)
         assert edit.text() == "136"
         slider.setValue(slider.maximum())
         settle()
@@ -248,7 +248,7 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
         settle()
         assert slider.value() == 14
         assert node.gain == 150
-        child(widget, QPushButton).click()
+        find_child(widget, QPushButton).click()
         settle()
         assert node.gain == -1
         assert edit.text() == "136"
@@ -262,8 +262,8 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
         choose("222")
         assert node.inputs["mode"].choices == ("Continuous", "Software")
         assert tuple(node.inputs["pixel_format"].choices) == ("", "Mono12")
-        assert "gain" in node.hidden_ports()
-        assert "frame_rate" in node.hidden_ports()
+        assert "gain" in node.find_hidden_ports()
+        assert "frame_rate" in node.find_hidden_ports()
         scene.graph.push(node, "metadata")
         assert node.inputs["metadata.1.field"].choices == ("Block ID", "Timestamp (ticks)")
         assert node.inputs["exposure_us"].receive(15) == 15
@@ -271,7 +271,7 @@ def test_paused_editor_switches_camera_features_and_refreshes(monkeypatch: pytes
             node.inputs["exposure_us"].receive(16)
         assert sdk.InstantCamera.return_value.Close.call_count == 2
         devices.clear()
-        child(field("serial"), QPushButton).click()
+        find_child(find_field("serial"), QPushButton).click()
         settle()
         assert node.serial == "222"
         assert tuple(node.inputs["serial"].choices) == ("",)
@@ -358,9 +358,9 @@ def test_camera_defaults_read_controls_without_writing(monkeypatch: pytest.Monke
     node.set_limits("gain", Limits(136, 542, 1))
     node.rate = FrameRate(camera)
     node.set_controls(camera, {"exposure_us", "gain", "frame_rate"})
-    assert current_limits(node, "exposure_us").current == 2750
-    assert current_limits(node, "gain").current == 141
-    assert current_limits(node, "frame_rate").current == 49.98
+    assert read_editor_limits(node, "exposure_us").current == 2750
+    assert read_editor_limits(node, "gain").current == 141
+    assert read_editor_limits(node, "frame_rate").current == 49.98
     assert {name: parameter.Value for name, parameter in nodes.items()} == before
 
 
@@ -383,7 +383,7 @@ def test_continuous_frame_rate_changes_live_and_resets(emulated: tuple):
     for mode in ("Software", "Hardware"):
         node.mode = mode
         graph.flush()
-        assert "frame_rate" in node.hidden_ports()
+        assert "frame_rate" in node.find_hidden_ports()
     assert not errors
 
 
@@ -400,7 +400,7 @@ def test_legacy_frame_rate_tracks_sensor_ceiling_and_restores_camera(monkeypatch
     camera.GetNodeMap.return_value.GetNode.side_effect = nodes.get
     monkeypatch.setitem(sys.modules, "pypylon", SimpleNamespace(genicam=SimpleNamespace(IsReadable=bool)))
     rate = FrameRate(camera)
-    measured = rate.limits()
+    measured = rate.read_limits()
     assert measured is not None
     assert measured.high == pytest.approx(81.41)
     rate.set_rate(30)
@@ -410,7 +410,7 @@ def test_legacy_frame_rate_tracks_sensor_ceiling_and_restores_camera(monkeypatch
     assert not enable.Value
     assert control.Value == 50
     resulting_rate.Value = 19.97
-    lowered = rate.limits()
+    lowered = rate.read_limits()
     assert lowered is not None
     assert lowered.high == pytest.approx(19.97)
 
@@ -426,7 +426,7 @@ def test_software_capture_publishes_one_complete_frame_per_trigger(emulated: tup
     graph.connect(source, "out", node, "capture")
     frames = []
 
-    def changed(owner: Node, port: str) -> None:
+    def changed(owner: Node, port: str):
         if owner is node and port == "frame_ready":
             frames.append(dict(node.sent))
 
@@ -448,7 +448,7 @@ def test_software_capture_publishes_one_complete_frame_per_trigger(emulated: tup
     raw = first["raw"]
     assert raw.dtype == np.uint16
     assert raw.max() > 255
-    np.testing.assert_array_equal(pixels(first["out"])[:, :, 0], raw >> 4)
+    np.testing.assert_array_equal(read_pixels(first["out"])[:, :, 0], raw >> 4)
     assert not np.shares_memory(raw, second["raw"])
 
     node.exposure_us = 2500
@@ -462,7 +462,7 @@ def test_mode_change_discards_queued_frames_and_releases_camera(emulated: tuple)
     graph, node, errors = emulated
     modes = []
 
-    def changed(owner: Node, port: str) -> None:
+    def changed(owner: Node, port: str):
         if owner is node and port == "frame_ready":
             modes.append(node.mode)
 
@@ -520,7 +520,7 @@ def test_capture_retries_after_camera_becomes_available(monkeypatch: pytest.Monk
     monkeypatch.setitem(sys.modules, "pypylon", SimpleNamespace(pylon=Mock()))
     available = False
 
-    def open_camera(_chunks: frozenset) -> None:
+    def open_camera(_chunks: frozenset):
         if not available:
             raise ValueError("Camera offline")
         node.camera, node.thread = camera, Mock()
@@ -560,7 +560,7 @@ def test_conversion_error_fails_only_its_frame(monkeypatch: pytest.MonkeyPatch):
     converter = Mock()
     converter.Convert.side_effect = [converted, RuntimeError("Unsupported pixel format"), converted]
 
-    def open_camera(_chunks: frozenset) -> None:
+    def open_camera(_chunks: frozenset):
         node.camera = camera
         node.thread = threading.Thread(target=node.grab, args=(camera, converter))
         node.thread.start()
@@ -568,7 +568,7 @@ def test_conversion_error_fails_only_its_frame(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(node, "open_camera", open_camera)
     blocks = []
 
-    def changed(owner: Node, port: str) -> None:
+    def changed(owner: Node, port: str):
         if owner is node and port == "frame_ready":
             blocks.append(node.sent["metadata.0.out"])
 
@@ -578,7 +578,7 @@ def test_conversion_error_fails_only_its_frame(monkeypatch: pytest.MonkeyPatch):
         wait_for(graph, lambda: len(blocks) == 2)
         assert blocks == [0, 2]
         assert errors == ["BaslerCamera: Unsupported pixel format"]
-        assert not graph.failures()
+        assert not graph.copy_failures()
         assert node.camera is camera
         assert node.connected
     finally:

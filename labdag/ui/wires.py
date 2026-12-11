@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import QGraphicsItem, QGraphicsPathItem, QStyleOptionGraphi
 from labdag.ui.canvas_style import TIE_LAYER, WIRE_LAYER
 
 if TYPE_CHECKING:
-    from labdag.node import Link
+    from labdag.node import Wire
     from labdag.ui.chips import Chip
     from labdag.ui.items import Port
     from labdag.ui.scene import Scene
@@ -36,7 +36,7 @@ CURVE_REACH = 40
 LANE_RUN = 24
 # The largest share of the distance to a tie that the straight run into its lane takes.
 LANE_RUN_SHARE = 1 / 3
-# The margin that keeps the bounds of a straight stroke or curve from being empty, in scene units.
+# The margin that gives the bounds of a straight stroke or curve a nonzero area, in scene units.
 BOUNDS_MARGIN = 1
 # The distance between two lanes of a zip tie, in scene units.
 SPACING = 5
@@ -52,7 +52,7 @@ TIE_EDGE_WIDTH = 1
 TIE_COLOR = "#afc0ce"
 
 
-class Wire(QGraphicsPathItem):
+class WireItem(QGraphicsPathItem):
     """A curve from an output port through its ties to an input port."""
 
     def __init__(self, source: Port, target: Port | None = None):
@@ -70,7 +70,7 @@ class Wire(QGraphicsPathItem):
         painter: QPainter | None,
         _option: QStyleOptionGraphicsItem | None,
         widget: QWidget | None = None,  # noqa: ARG002 - Qt passes the widget that the item paints on.
-    ) -> None:
+    ):
         if painter is None:
             return
         start = time.perf_counter()
@@ -137,7 +137,7 @@ class Wire(QGraphicsPathItem):
             start = point
         self.setPath(path)
 
-    def crossing(self, stroke: QLineF) -> tuple[int, QPointF] | None:
+    def find_crossing(self, stroke: QLineF) -> tuple[int, QPointF] | None:
         """Finds the point where a stroke crosses a curve and the tie's place on the wire."""
         margin = BOUNDS_MARGIN
         bounds = QRectF(stroke.p1(), stroke.p2()).normalized().adjusted(-margin, -margin, margin, margin)
@@ -163,13 +163,13 @@ class Wire(QGraphicsPathItem):
 
 
 class ZipTie(QGraphicsPathItem):
-    """A movable strap. Each link has a lane across the strap and an order along its wire."""
+    """A movable strap. Each wire has a lane across the strap and an order along its path."""
 
-    def __init__(self, editor: Scene, position: QPointF, level: Chip | None, links: dict[Link, int]):
+    def __init__(self, editor: Scene, position: QPointF, level: Chip | None, wires: dict[Wire, int]):
         super().__init__()
         # The scene that edits the tie.
         self.editor = editor
-        self.links = links
+        self.wires = wires
         self.level = level
         self.setPos(position)
         self.setZValue(TIE_LAYER)
@@ -182,8 +182,8 @@ class ZipTie(QGraphicsPathItem):
         self.resize()
 
     def resize(self):
-        """Fits the strap to the lanes of its links."""
-        half = (len(self.links) - 1) * SPACING / 2 + STRAP_OVERHANG
+        """Fits the strap to the lanes of its wires."""
+        half = (len(self.wires) - 1) * SPACING / 2 + STRAP_OVERHANG
         strap = QPainterPath()
         strap.addRoundedRect(QRectF(-STRAP_WIDTH / 2, -half, STRAP_WIDTH, 2 * half), STRAP_CORNER, STRAP_CORNER)
         self.setPath(strap)
@@ -193,7 +193,7 @@ class ZipTie(QGraphicsPathItem):
         painter: QPainter | None,
         _option: QStyleOptionGraphicsItem | None,
         widget: QWidget | None = None,  # noqa: ARG002 - Qt passes the widget that the item paints on.
-    ) -> None:
+    ):
         if painter is None:
             return
         pen = self.pen()
@@ -203,10 +203,10 @@ class ZipTie(QGraphicsPathItem):
         painter.setBrush(self.brush())
         painter.drawPath(self.path())
 
-    def guides(self) -> Iterator[tuple[Link, tuple[int, QPointF]]]:
-        for lane, (link, order) in enumerate(self.links.items()):
-            offset = (lane - (len(self.links) - 1) / 2) * SPACING
-            yield link, (order, self.pos() + QPointF(0, offset))
+    def list_guides(self) -> Iterator[tuple[Wire, tuple[int, QPointF]]]:
+        for lane, (wire, order) in enumerate(self.wires.items()):
+            offset = (lane - (len(self.wires) - 1) / 2) * SPACING
+            yield wire, (order, self.pos() + QPointF(0, offset))
 
     def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: object) -> object:
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged and self.scene() is not None:

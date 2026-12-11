@@ -75,7 +75,7 @@ STREAM_LOCK = threading.Lock()
 
 
 class Stream:
-    """The connection to the Ponemah at an address, for the nodes that read it to share.
+    """The connection to the Ponemah at an address. The nodes that read the address share it.
 
     A thread of its own keeps the connection open and hands each line to the nodes.
     """
@@ -92,12 +92,12 @@ class Stream:
         logged_error = None
         while not self.closed.is_set():
             try:
-                with socket.create_connection(self.address, CONNECT) as link:
-                    link.settimeout(POLL)
+                with socket.create_connection(self.address, CONNECT) as connection:
+                    connection.settimeout(POLL)
                     logged_error = None
                     log.info("Ponemah at %s:%s connected", *self.address)
                     self.tell(is_connected=True)
-                    self.read(link)
+                    self.read(connection)
             except (OSError, ValueError) as error:
                 if str(error) != logged_error:
                     logged_error = str(error)
@@ -111,14 +111,14 @@ class Stream:
             self.is_connected = is_connected
             nodes = self.nodes
         for node, active in nodes.items():
-            node.post(node.emit, "connected", is_connected, active=active.is_set)
+            node.post(node.emit, "connected", is_connected, is_active=active.is_set)
 
-    def receive_messages(self, link: socket.socket):
+    def receive_messages(self, connection: socket.socket):
         """Yields each message that arrives on a connection, until the stream closes."""
         buffer = b""
         while not self.closed.is_set():
             try:
-                chunk = link.recv(RECEIVE_BYTES)
+                chunk = connection.recv(RECEIVE_BYTES)
             except TimeoutError:
                 continue
             if not chunk:
@@ -128,11 +128,11 @@ class Stream:
                 yield buffer[LENGTH_BYTES : LENGTH_BYTES + size].decode("latin-1")
                 buffer = buffer[LENGTH_BYTES + size :]
 
-    def read(self, link: socket.socket):
+    def read(self, connection: socket.socket):
         """Has each node receive each line that arrives, on the thread of its graph."""
         # The subject, the label, and the parameters of each channel, by its number.
         channels = {}
-        for message in self.receive_messages(link):
+        for message in self.receive_messages(connection):
             kind, _, rest = message.partition(";")
             if kind == HEADER:
                 channel, _, subject, _, label, _, parameters = rest.split(";")
@@ -144,7 +144,7 @@ class Stream:
                     raise ValueError(f"A line names channel {channel}, which lacks a header.")
                 line = *channels[channel], re.split("[;,]", values)
                 for node, active in self.nodes.items():
-                    node.post(node.receive, *line, active=active.is_set)
+                    node.post(node.receive, *line, is_active=active.is_set)
 
 
 class Ponemah(ld.Node):
@@ -169,7 +169,7 @@ class Ponemah(ld.Node):
     connected = ld.Out(ld.Bool)
     received = ld.Out(ld.Trigger)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.stream: Stream | None = None
         self.address = None
@@ -191,7 +191,7 @@ class Ponemah(ld.Node):
             self.stream = stream = STREAMS[address]
             active = threading.Event()
             active.set()
-            self.post(self.emit, "connected", stream.is_connected, active=active.is_set)
+            self.post(self.emit, "connected", stream.is_connected, is_active=active.is_set)
             stream.nodes = {**stream.nodes, self: active}
             if len(stream.nodes) == 1:
                 threading.Thread(target=stream.run, daemon=True).start()
@@ -223,7 +223,7 @@ class Ponemah(ld.Node):
             raise ValueError(f"{label} sent {len(values)} values for {len(names)} parameters.")
         line = dict(zip(names, values, strict=True))
         # A row without a parameter sends nothing.
-        chosen = [(row, PARAMETERS[parameter]) for row in self.parameters if isinstance(parameter := row.name, str)]
+        chosen = [(row, PARAMETERS[row.name]) for row in self.parameters if isinstance(row.name, str)]
         missing = [name for _, name in chosen if name not in line]
         if missing:
             raise ValueError(f"{label} has no {', '.join(missing)}. It has {', '.join(names)}.")

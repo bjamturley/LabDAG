@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from functools import cached_property
@@ -15,7 +16,7 @@ from shapely import affinity
 
 import labdag as ld
 from labdag.node import FigureT
-from labdag.ports import Value
+from labdag.ports import ValueT
 
 if TYPE_CHECKING:
     from PyQt6.QtCore import QRectF
@@ -32,8 +33,9 @@ POLYGON_VERTICES = 3
 ARC_SEGMENTS = 64
 # The roundoff allowance relative to the unit radius or the bounding-box diagonal.
 RELATIVE_BOUNDARY_TOLERANCE = 1e-12
-# The bisection steps that narrow the angle of the farthest point of an inner ellipse.
-COVER_BISECTION_STEPS = 52
+# The bisection steps that narrow the angle of the farthest point of an inner ellipse. One step per
+# significand bit of a float64 narrows the quarter turn below the float spacing near 1.
+COVER_BISECTION_STEPS = sys.float_info.mant_dig
 # The bisection steps that narrow the multiplier of the nearest point between two ellipses.
 INTERSECTION_BISECTION_STEPS = 64
 ORIGIN = shapely.Point(0, 0)
@@ -45,7 +47,7 @@ class Point:
     x: float
     y: float
 
-    def __post_init__(self) -> None:
+    def __post_init__(self):
         if not all(
             isinstance(coordinate, Real) and not isinstance(coordinate, bool) and isfinite(coordinate)
             for coordinate in (self.x, self.y)
@@ -60,10 +62,10 @@ class Point:
         x, y = text.split(",")
         return cls(float(x), float(y))
 
-    def distance(self, other: Point) -> float:
+    def measure_distance(self, other: Point) -> float:
         return hypot(self.x - other.x, self.y - other.y)
 
-    def center(self) -> Point | None:
+    def find_center(self) -> Point | None:
         return self
 
     def to_list(self) -> list[Point] | list[list[Point]]:
@@ -93,7 +95,7 @@ ShapeType: ld.DataType[Shape | Point] = ld.register_type(
 )
 
 
-class GeometryInput(ld.In[Value]):
+class GeometryInput(ld.In[ValueT]):
     def check(self, value: object):
         super().check(value)
         if value is not None and getattr(type(value), "wire_type", None) not in (
@@ -135,18 +137,18 @@ class GeometryObject(ld.ObjectNode[FigureT], ABC):
     def send_components(self, value: object):
         """Sends the component outputs of the current geometry."""
 
-    def hidden_ports(self) -> set[str]:
-        if self.uses_value:
+    def find_hidden_ports(self) -> set[str]:
+        if self.is_value_supplied:
             return self.ports.keys() - self.outputs.keys() - {"value"}
         return set()
 
-    def current_value(self) -> object:
-        return self.value if self.uses_value else self.construct()
+    def resolve_value(self) -> object:
+        return self.value if self.is_value_supplied else self.construct()
 
     def update(self, ports: set[str]):
-        if self.uses_value and "value" not in ports and "out" in self.sent:
+        if self.is_value_supplied and "value" not in ports and "out" in self.sent:
             return
-        value = self.current_value()
+        value = self.resolve_value()
         self.out = value
         self.send_components(value)
 
@@ -181,23 +183,23 @@ class Shape:
 
     @property
     def bounds(self) -> QRectF:
-        return self.path().boundingRect() if self.other_rings else self.vertices().boundingRect()
+        return self.build_path().boundingRect() if self.other_rings else self.list_vertices().boundingRect()
 
-    def boundary_points(self) -> tuple[Point, ...]:
+    def list_boundary_points(self) -> tuple[Point, ...]:
         return self.points
 
-    def vertices(self) -> QPolygonF:
+    def list_vertices(self) -> QPolygonF:
         from PyQt6.QtCore import QPointF  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
         from PyQt6.QtGui import QPolygonF  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
-        return QPolygonF([QPointF(point.x, point.y) for point in self.boundary_points()])
+        return QPolygonF([QPointF(point.x, point.y) for point in self.list_boundary_points()])
 
-    def path(self) -> QPainterPath:
+    def build_path(self) -> QPainterPath:
         from PyQt6.QtCore import QPointF  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
         from PyQt6.QtGui import QPainterPath, QPolygonF  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
         path = QPainterPath()
-        path.addPolygon(self.vertices())
+        path.addPolygon(self.list_vertices())
         if self.is_closed:
             path.closeSubpath()
         for ring in self.other_rings:
@@ -205,13 +207,13 @@ class Shape:
             path.closeSubpath()
         return path
 
-    def outline(self) -> list[Point]:
+    def trace_outline(self) -> list[Point]:
         """Lists the points of the first contour in order."""
-        return list(self.boundary_points())
+        return list(self.list_boundary_points())
 
     def to_list(self) -> list[Point] | list[list[Point]]:
         """Lists the boundary points in order, with one list per contour for a compound shape."""
-        points = self.outline()
+        points = self.trace_outline()
         if self.other_rings:
             return [points, *map(list, self.other_rings)]
         return points
@@ -242,7 +244,7 @@ class Shape:
 
     @cached_property
     def geometry(self) -> shapely.Geometry:
-        points = [(point.x, point.y) for point in self.boundary_points()]
+        points = [(point.x, point.y) for point in self.list_boundary_points()]
         if not points:
             return shapely.Polygon()
         if len(set(points)) == 1:
@@ -260,7 +262,7 @@ class Shape:
             return polygon
         return shapely.make_valid(polygon)
 
-    def center(self) -> Point | None:
+    def find_center(self) -> Point | None:
         if not self.points:
             return None
         if len(self.points) >= POLYGON_VERTICES and self.geometry.area:
@@ -284,7 +286,7 @@ class Line(Shape):
             return self.points[0].geometry
         return shapely.LineString([(point.x, point.y) for point in self.points])
 
-    def center(self) -> Point | None:
+    def find_center(self) -> Point | None:
         if not self.geometry.length:
             return self.points[0] if self.points else None
         middle = self.geometry.interpolate(0.5, normalized=True)
@@ -294,7 +296,7 @@ class Line(Shape):
 class Box(Shape):
     wire_type = BoxType
 
-    def boundary_points(self) -> tuple[Point, ...]:
+    def list_boundary_points(self) -> tuple[Point, ...]:
         corner, opposite = self.points
         return corner, Point(opposite.x, corner.y), opposite, Point(corner.x, opposite.y)
 
@@ -302,9 +304,9 @@ class Box(Shape):
 class Ellipse(Shape):
     wire_type = EllipseType
 
-    def outline(self) -> list[Point]:
+    def trace_outline(self) -> list[Point]:
         if self.geometry.geom_type != "Polygon":
-            return super().outline()
+            return super().trace_outline()
         return [Point(x, y) for x, y in self.geometry.exterior.coords[:-1]]
 
     @cached_property
@@ -322,14 +324,14 @@ class Ellipse(Shape):
         shifted = affinity.translate(geometry, -(x0 + x1) / 2, -(y0 + y1) / 2)
         return affinity.scale(shifted, 2 / (x1 - x0), 2 / (y1 - y0), origin=(0, 0))
 
-    def path(self) -> QPainterPath:
+    def build_path(self) -> QPainterPath:
         from PyQt6.QtGui import QPainterPath  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
         path = QPainterPath()
         path.addEllipse(self.bounds)
         return path
 
-    def relative_axes(self, other: Ellipse) -> tuple[float, float, float, float]:
+    def measure_relative_axes(self, other: Ellipse) -> tuple[float, float, float, float]:
         """Returns the center offset and radii of the other ellipse in unit-circle coordinates."""
         left, bottom, right, top = self.geometry.bounds
         x0, y0, x1, y1 = other.geometry.bounds
@@ -344,7 +346,7 @@ class Ellipse(Shape):
     def is_covering_ellipse(self, inner: Ellipse) -> bool:
         # In unit-circle space, symmetry puts the farthest point in the first quadrant.
         # The derivative of its squared distance changes from positive to negative at the peak.
-        x, y, radius_x, radius_y = self.relative_axes(inner)
+        x, y, radius_x, radius_y = self.measure_relative_axes(inner)
         low, high = 0.0, pi / 2
         for _ in range(COVER_BISECTION_STEPS):
             angle = (low + high) / 2
@@ -360,7 +362,7 @@ def is_oval(shape: Point | Shape | None) -> TypeGuard[Ellipse]:
     return isinstance(shape, Ellipse) and shape.geometry.geom_type == "Polygon"
 
 
-def boundary_tolerance(geometry: shapely.Geometry) -> float:
+def measure_boundary_tolerance(geometry: shapely.Geometry) -> float:
     """Returns the roundoff allowance for a computed point on the boundary, scaled to the geometry."""
     if geometry.is_empty:
         return 0.0
@@ -385,9 +387,9 @@ def is_covering(outer: Point | Shape | None, inner: Point | Shape | None) -> boo
     if outer_geometry.covers(inner_geometry):
         return True
     if isinstance(inner_geometry, shapely.Point):
-        return outer_geometry.dwithin(inner_geometry, boundary_tolerance(outer_geometry))
+        return outer_geometry.dwithin(inner_geometry, measure_boundary_tolerance(outer_geometry))
     if shapely.get_dimensions(inner_geometry) == 1:
-        return outer_geometry.buffer(boundary_tolerance(outer_geometry)).covers(inner_geometry)
+        return outer_geometry.buffer(measure_boundary_tolerance(outer_geometry)).covers(inner_geometry)
     return False
 
 
@@ -398,13 +400,13 @@ def is_intersecting(first: Point | Shape | None, second: Point | Shape | None) -
     if is_oval(second):
         first, second = second, first
     if not is_oval(first):
-        tolerance = max(boundary_tolerance(first.geometry), boundary_tolerance(second.geometry))
+        tolerance = max(measure_boundary_tolerance(first.geometry), measure_boundary_tolerance(second.geometry))
         return first.geometry.dwithin(second.geometry, tolerance)
     if not is_oval(second):
         return first.map_to_unit_circle(second.geometry).distance(ORIGIN) <= 1 + RELATIVE_BOUNDARY_TOLERANCE
 
     # Map the first ellipse to the unit circle and find the nearest point of the second to its center.
-    x, y, radius_x, radius_y = first.relative_axes(second)
+    x, y, radius_x, radius_y = first.measure_relative_axes(second)
     if hypot(x / radius_x, y / radius_y) <= 1:
         return True
     # For a Lagrange multiplier m, the offset (rx² x / (m + rx²), ry² y / (m + ry²)) from the center

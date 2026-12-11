@@ -22,6 +22,7 @@ from labdag.files import replacement
 from labdag.geometry import Point
 from labdag.signals import Signal
 from labdag.tables import HEADER_ROW, Table, quote_sql_identifier
+from labdag.types import NUMERIC_DTYPE_KINDS
 
 if TYPE_CHECKING:
     from openpyxl import Workbook
@@ -35,8 +36,8 @@ XLSX_ROWS = 1048576
 XLSX_CELL_LENGTH = 32767
 # openpyxl writes numbers with 16 significant digits.
 XLSX_DIGITS = 16
-# NumPy dtype kinds whose tolist() returns the exported cells: bool, numbers, text, and bytes.
-NATIVE_KINDS = "biufcUS"
+# NumPy dtype kinds whose tolist() returns the exported cells: numbers, complex numbers, text, and bytes.
+NATIVE_KINDS = NUMERIC_DTYPE_KINDS + "cUS"
 
 
 class FileStamp(NamedTuple):
@@ -407,7 +408,7 @@ class TableExport:
             self.book.save(stream)
 
     @staticmethod
-    def write_excel_row(sheet: Worksheet, index: int, row: Sequence) -> None:
+    def write_excel_row(sheet: Worksheet, index: int, row: Sequence):
         # openpyxl drops a row of empty cells, so empty text in the first cell keeps the row.
         if row and all(value is None for value in row):
             sheet.cell(index, 1, "")

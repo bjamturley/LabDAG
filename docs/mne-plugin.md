@@ -13,9 +13,9 @@ uv run --extra mne labdag
 1. Drop a recording onto the canvas. A `Recording` node opens it and plots its traces.
 2. Wire `Recording → Filter → Epoch`. Set `low` to 0.1 and `high` to 30 on `Filter`. `Epoch` cuts one trial per event from 0.2 s before it to 0.5 s after it.
 3. Wire `Epoch` to two `Average` nodes and choose a condition in each. The dropdown lists the event labels of the recording.
-4. Wire both into `Contrast`, then into `Measure`. Choose a channel and a time window. `Measure` sends the mean, the peak, and the peak latency as numbers.
+4. Wire both into `first` and `second` on `Contrast`, then wire `Contrast` into `Measure`. Choose a channel and a time window. `Measure` sends the mean, the peak, and the peak latency as numbers.
 
-The graph holds eight data wires and no trigger. Edit the filter band, the trial window, or the condition, and every figure and number downstream follows.
+The graph holds seven data wires and no trigger. Edit the filter band, the trial window, or the condition, and every figure and number downstream follows.
 
 ## Clean a recording
 
@@ -51,7 +51,7 @@ Place these nodes between `Recording` and `Epoch`.
 | `Events` | `recording` | A table with the time and the label of each event. |
 | `Epoch` | `recording`, `events`, `before`, `after`, `baseline`, `reject` | One trial per event. `reject` drops each trial whose EEG swings by more than that many microvolts. |
 | `Average` | `epochs`, `condition` | The mean response of one condition, or of every trial. |
-| `Contrast` | `a`, `b` | Response `a` minus response `b`. |
+| `Contrast` | `first`, `second` | The `first` response minus the `second`. |
 | `Topomap` | `evoked`, `times` | An image with one scalp map per time. |
 | `Spectrum` | `signal`, `low`, `high` | `frequencies` and the `power` of each channel in microvolts squared per hertz. |
 | `Samples` | `signal`, `channel` | `time` and `samples` as arrays, for one channel or for all. |

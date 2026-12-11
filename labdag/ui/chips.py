@@ -30,7 +30,7 @@ JSON_INDENT = 2
 class Chip:
     """A group of nodes and chips that the canvas shows as one node.
 
-    The chip shows each port of the nodes inside it that has no link, or that has a link to a
+    The chip shows each port of the nodes inside it that has no wire, or that has a wire to a
     node outside the chip. A named chip keeps its own copy of a library configuration.
     """
 
@@ -47,8 +47,11 @@ def is_in_library(path: str | pathlib.Path) -> bool:
     return pathlib.Path(path).resolve().is_relative_to(CHIPS.resolve())
 
 
-def configurations() -> dict[str, pathlib.Path]:
-    """Finds the chip configurations, and gives the file of each by the name of its chip."""
+def list_configurations() -> dict[str, pathlib.Path]:
+    """Lists the chip configurations, and gives the file of each by the name of its chip.
+
+    Without a library folder, creates one that holds the bundled examples.
+    """
     if not CHIPS.is_dir():
         CHIPS.parent.mkdir(parents=True, exist_ok=True)
         # Copy the examples before another editor can open the new library.
@@ -66,17 +69,17 @@ def configurations() -> dict[str, pathlib.Path]:
     return {file.stem: file for file in files if is_in_library(file)}
 
 
-def chip_file(name: str) -> pathlib.Path:
+def find_chip_file(name: str) -> pathlib.Path:
     """Returns the file of a chip name inside the chip library."""
     if not name or name in {".", ".."} or RESERVED.search(name):
         raise ValueError("Use a filename without directory or reserved characters.")
-    path = configurations().get(name, CHIPS / f"{name}.dag")
+    path = list_configurations().get(name, CHIPS / f"{name}.dag")
     if not is_in_library(path):
         raise ValueError("The chip file must stay inside the chips folder.")
     return path
 
 
-def store(path: str | pathlib.Path, saved: dict):
-    """Writes a saved canvas or chip to a file as JSON, atomically."""
+def store(path: str | pathlib.Path, saved_graph: dict):
+    """Writes the saved graph of a canvas or a chip to a file as JSON, atomically."""
     with replacement(path) as file:
-        file.write(json.dumps(saved, indent=JSON_INDENT).encode("utf-8"))
+        file.write(json.dumps(saved_graph, indent=JSON_INDENT).encode("utf-8"))

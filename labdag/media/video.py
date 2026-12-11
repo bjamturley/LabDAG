@@ -25,7 +25,7 @@ from PyQt6.QtGui import QImage, QImageReader
 
 import labdag as ld
 from labdag.files import replacement
-from labdag.media.images import IMAGE_PATTERNS, Image, ImageType, ImageView, image_preview
+from labdag.media.images import IMAGE_PATTERNS, Image, ImageType, ImageView, make_image_preview
 
 if TYPE_CHECKING:
     from PyQt6.QtMultimedia import QMediaPlayer, QVideoFrame, QVideoSink
@@ -64,7 +64,8 @@ ImageBufferType = ImageBuffer.wire_type = ld.register_type(ld.DataType("ImageBuf
 ld.register_converter(ld.List, lambda buffer: list(buffer.frames), sources=(ImageBufferType,))
 
 
-def check_frame_rate(fps: float):
+def check_frame_rate(fps: float) -> None:
+    """Raises ValueError for a frame rate whose playback interval a Qt timer cannot keep."""
     if not 0 < fps <= MILLISECONDS_PER_SECOND or MILLISECONDS_PER_SECOND / fps > MAX_TIMER_INTERVAL_MS:
         raise ValueError("Frame rate must give a playback interval of 1 ms to 24.85 days.")
 
@@ -136,7 +137,7 @@ class Mp4Recording:
             pending = None
             has_ended = False
 
-            def send_frame() -> None:
+            def send_frame():
                 nonlocal index, pending, has_ended
                 if has_ended:
                     return
@@ -187,17 +188,17 @@ class Video:
         return f"{name} at {self.position:g} s"
 
 
-def still(clip: Video | ImageBuffer | QImage | None) -> QImage | None:
+def read_still(clip: Video | ImageBuffer | QImage | None) -> QImage | None:
     """Returns the current frame of a video, the newest frame of an image buffer, or the image."""
     if isinstance(clip, ImageBuffer):
         return clip.frames[-1] if clip.frames else None
     return clip.image if isinstance(clip, Video) else clip
 
 
-def frame_preview() -> tuple[ImageView, Callable[[Video | ImageBuffer | QImage | None], None]]:
+def make_frame_preview() -> tuple[ImageView, Callable[[Video | ImageBuffer | QImage | None], None]]:
     """Builds a view of the current frame of a video or the newest frame of an image buffer."""
-    view, show = image_preview()
-    return view, lambda clip: show(still(clip))
+    view, show = make_image_preview()
+    return view, lambda clip: show(read_still(clip))
 
 
 VIDEO_PATTERNS = "*.mp4 *.mov *.mkv *.webm *.avi *.m4v *.mpeg *.mpg *.gif"
@@ -214,13 +215,13 @@ VideoType = Video.wire_type = ld.register_type(
 ld.register_cast(VideoType, ImageType, attrgetter("image"))
 
 
-def current_image(clip: Video) -> Image:
+def to_image(clip: Video) -> Image:
     if clip.image is None:
         raise ValueError("Play the video to convert its current frame.")
     return clip.image
 
 
-ld.register_converter(ImageType, current_image, sources=(VideoType,))
+ld.register_converter(ImageType, to_image, sources=(VideoType,))
 
 
 def is_animated(reader: QImageReader) -> bool:
@@ -250,7 +251,7 @@ GraphicsType = replace(
 
 
 class GraphicsOutput(ld.Out):
-    def carried_type(self, source: ld.DataType, value: object) -> ld.DataType:
+    def resolve_carried_type(self, source: ld.DataType, value: object) -> ld.DataType:
         if isinstance(value, QImage) or source == ImageType:
             return ImageType
         if isinstance(value, (Video, ImageBuffer)) or source in (VideoType, ImageBufferType):
@@ -266,7 +267,7 @@ class GraphicsNode(ld.Node[ImageView]):
     out = GraphicsOutput(ld.Any, like="value")
     transform = None
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         # The newest frame of the player and its position in seconds. The next update consumes it.
         self.arrived: tuple[QVideoFrame, float] | None = None
@@ -282,16 +283,16 @@ class GraphicsNode(ld.Node[ImageView]):
         self.buffer: ImageBuffer | None = None
         self.timer: QTimer | None = None
 
-    def figure(self) -> ImageView:
+    def make_figure(self) -> ImageView:
         return ImageView()
 
-    def hidden_ports(self) -> set[str]:
+    def find_hidden_ports(self) -> set[str]:
         clip = self.value
         if clip is not None:
             if isinstance(clip, QImage) or (isinstance(clip, Video) and clip.image is not None):
                 return {"loop"}
             return set()
-        if self.is_wired("value") and self.graph.input_type(self, "value") in (
+        if self.is_wired("value") and self.graph.resolve_input_type(self, "value") in (
             ImageType,
             VideoType,
         ):
@@ -356,7 +357,7 @@ class GraphicsNode(ld.Node[ImageView]):
         self.sink = sink = QVideoSink(player)
         player.setVideoSink(sink)
         sink.videoFrameChanged.connect(self.capture)
-        player.errorOccurred.connect(self.media_error)
+        player.errorOccurred.connect(self.report_media_error)
         player.setLoops(loops)
         player.setSource(QUrl.fromLocalFile(str(clip.path)))
         player.play()
@@ -394,7 +395,7 @@ class GraphicsNode(ld.Node[ImageView]):
         else:
             timer.stop()
 
-    def capture(self, frame: QVideoFrame) -> None:
+    def capture(self, frame: QVideoFrame):
         """Keeps the player's newest frame of the current clip and its position in seconds."""
         from PyQt6.QtMultimedia import QVideoFrame
 
@@ -410,7 +411,7 @@ class GraphicsNode(ld.Node[ImageView]):
             self.arrived = QVideoFrame(frame), position
             self.touch("frame")
 
-    def media_error(self, _error: object, message: str):
+    def report_media_error(self, _error: object, message: str):
         self.report(message)
 
     def stop(self):
@@ -422,9 +423,9 @@ class GraphicsNode(ld.Node[ImageView]):
             self.sink = None
         if self.player is not None:
             player, self.player = self.player, None
-            player.errorOccurred.disconnect(self.media_error)
+            player.errorOccurred.disconnect(self.report_media_error)
             player.stop()
             self.video = self.arrived = None
 
-    def draw(self, figure: ImageView, /) -> None:
-        figure.set_image(still(self.out))
+    def draw(self, figure: ImageView, /):
+        figure.set_image(read_still(self.out))

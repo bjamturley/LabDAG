@@ -23,7 +23,7 @@ from labdag.media.images import Image
 from labdag.plugins.default._figure import SeriesPlot
 from labdag.plugins.default.figures import BarPlot, Heatmap, Histogram, LinePlot, ScatterPlot
 from labdag.plugins.default.outputs import Email, SaveAudio, SaveImage, SaveRaw, Speaker, Speakers
-from labdag.plugins.default.system import Day, Hour, Moment
+from labdag.plugins.default.system import DateStamp, DatetimeStamp, TimeStamp
 from labdag.signals import Signal
 from labdag.ui.chart import FigureView
 
@@ -190,7 +190,7 @@ def test_save_audio_preserves_the_destination_if_the_encoder_fails(
     path.write_bytes(b"previous")
     save.path = str(path)
 
-    def fail(file: io.FileIO, *_args: object, **_kwargs: object) -> None:
+    def fail(file: io.FileIO, *_args: object, **_kwargs: object):
         file.write(b"partial")
         raise RuntimeError("Unsupported format settings")
 
@@ -291,7 +291,7 @@ def test_save_image_writes_on_its_worker_and_a_pause_writes_the_rest(
     writes = []
     write = SaveImage.write
 
-    def hold(image: QImage, path: str, file_format: str) -> None:
+    def hold(image: QImage, path: str, file_format: str):
         writes.append((image.pixelColor(0, 0).name(), pathlib.Path(path).name, threading.current_thread().name))
         started.set()
         release.wait(5)
@@ -323,7 +323,7 @@ def marks(monkeypatch: pytest.MonkeyPatch) -> dict[str, QPointF]:
     positions: dict[str, QPointF] = {}
     draw_text = QPainter.drawText
 
-    def record(painter: QPainter, rect: QRectF, flags: Qt.AlignmentFlag, label: str) -> None:
+    def record(painter: QPainter, rect: QRectF, flags: Qt.AlignmentFlag, label: str):
         positions[label] = rect.center()
         draw_text(painter, rect, flags, label)
 
@@ -353,7 +353,7 @@ def test_plot_draws_both_series_on_one_scale(marks: dict, kind: type[SeriesPlot]
     assert {"Control", "Trial", "1", "4"} <= marks.keys()
     image = plot.sent["image"]
     assert isinstance(image, Image)
-    preview = plot.figure()
+    preview = plot.make_figure()
     preview.resize(image.size())
     plot.draw(preview)
     assert preview_image(preview) == image
@@ -396,7 +396,7 @@ def test_histogram_counts_groups_with_shared_edges(marks: dict):
     assert {"Y 1", "Y 2"} <= marks.keys()
     image = plot.sent["image"]
     assert isinstance(image, Image)
-    preview = plot.figure()
+    preview = plot.make_figure()
     preview.resize(image.size())
     plot.draw(preview)
     assert preview_image(preview) == image
@@ -429,7 +429,7 @@ def test_heatmap_preserves_rows_columns_scale_and_missing_cells(app: QApplicatio
     assert image.pixelColor(140, 160) == high
     assert image.pixelColor(235, 160) == low
     assert image.pixelColor(30, 160) == app.palette().base().color()
-    preview = plot.figure()
+    preview = plot.make_figure()
     preview.resize(image.size())
     plot.draw(preview)
     assert preview_image(preview) == image
@@ -484,7 +484,7 @@ def test_plot_exports_aligned_x_axes_before_any_preview_opens(
     fraction = (marks["B"].x() - marks["A"].x()) / (marks["C"].x() - marks["A"].x())
     assert fraction == pytest.approx(0.5 if kind is BarPlot else 0.6)
 
-    preview = plot.figure()
+    preview = plot.make_figure()
     preview.resize(image.size())
     plot.draw(preview)
     assert preview_image(preview) == image
@@ -515,7 +515,7 @@ def test_plot_shares_numeric_x_positions_in_preview_and_output(marks: dict, kind
     graph.send(plot, "axes.0.x", [50, 150, 250])
     graph.send(plot, "axes.1.x", ["150.0", "250.0", "350.0"])
     plot.series[0].y = np.array([1, 3, 2])
-    preview = plot.figure()
+    preview = plot.make_figure()
     preview.resize(600, 280)
     preview.grab()
     graph.play()
@@ -560,7 +560,7 @@ def test_save_raw_appends_standalone_records_of_different_types(tmp_path: pathli
     image = Image(4, 2, QImage.Format.Format_RGBA32FPx4)
     image.fill(QColor(1, 2, 3, 100))
     image.setText("subject", "test")
-    stamps = [Day.read("01.12.2026"), Hour.read("16:13"), Moment.read("12/01/2026 16:13")]
+    stamps = [DateStamp.read("01.12.2026"), TimeStamp.read("16:13"), DatetimeStamp.read("12/01/2026 16:13")]
     array = np.arange(12, dtype=np.float32).reshape(4, 3)
     for value in [False, 0, "", b"\x00\xff", None, stamps, [image, array]]:
         save.value = value

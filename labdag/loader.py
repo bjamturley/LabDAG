@@ -18,9 +18,9 @@ from importlib.metadata import PackageNotFoundError, distribution, entry_points,
 from itertools import chain
 from types import ModuleType
 
-from labdag.node import Node, node_kinds
-from labdag.types import DataType, TypeNameConflictError, registration_scope
-from labdag.ui import ui_registration_scope
+from labdag.node import Node, index_node_kinds
+from labdag.types import DataType, TypeNameConflictError, guard_registrations
+from labdag.ui import guard_ui_registrations
 
 log = logging.getLogger(__name__)
 
@@ -148,8 +148,8 @@ def list_optional_plugins(folder: pathlib.Path = BUNDLED) -> list[Plugin]:
         found.append(Plugin(name, f"{package}.{name}", title, summary, extra, packages))
     for point in entry_points(group=GROUP):
         summary = ""
-        if (dist := getattr(point, "dist", None)) is not None:
-            summary = dist.metadata.get("Summary") or ""
+        if point.dist is not None and "Summary" in point.dist.metadata:
+            summary = point.dist.metadata["Summary"]
         found.append(Plugin(point.name, point.value, format_menu_title(point.name), summary))
     return found
 
@@ -204,8 +204,8 @@ def claim_types(module: ModuleType, owners: dict[str, tuple[DataType, str]], plu
     """
     for value in vars(module).values():
         if isinstance(value, DataType) and not value.is_union:
-            kind, owner = owners.setdefault(value.name, (value, plugin))
-            if kind is not value and owner != plugin:
+            wire_type, owner = owners.setdefault(value.name, (value, plugin))
+            if wire_type is not value and owner != plugin:
                 raise TypeNameConflictError(value.name)
 
 
@@ -238,14 +238,14 @@ def load(
     if local_root != BUNDLED:
         local_root = local_root.parent
     libraries = {
-        pathlib.Path(sysconfig.get_path(kind)).resolve() for kind in ("purelib", "platlib", "stdlib", "platstdlib")
+        pathlib.Path(sysconfig.get_path(name)).resolve() for name in ("purelib", "platlib", "stdlib", "platstdlib")
     }
 
     def add_module(name: str, place: str, plugin: str) -> ModuleType | None:
         nonlocal kinds, owners
         loaded = set(sys.modules)
         try:
-            with registration_scope(), ui_registration_scope():
+            with guard_registrations(), guard_ui_registrations():
                 module = importlib.import_module(name)
                 classes = [
                     cls
@@ -254,7 +254,7 @@ def load(
                 ]
                 claimed = owners.copy()
                 claim_types(module, claimed, plugin)
-                kinds = node_kinds(classes, kinds)
+                kinds = index_node_kinds(classes, kinds)
                 owners = claimed
         except Exception as error:
             # Drop the plugin modules that this import added, so a later import runs them again

@@ -54,17 +54,17 @@ class HTTP(ld.Node):
         if url.scheme not in ("http", "https") or not host:
             raise ValueError("Enter an http:// or https:// URL with a host.")
         headers = {}
-        for row in self.headers:
-            name, value = row.name, row.value
+        for entry in self.headers:
+            name, value = entry.name, entry.value
             if isinstance(name, str) and name.strip():
                 headers[name.strip()] = value if isinstance(value, str) else ""
         if self.authorization:
             headers["Authorization"] = self.authorization
-        request = partial(self.request, self.method, host, url, headers, (self.body or "").encode())
-        self.background(request, self.deliver)
+        request = partial(self.send_request, self.method, host, url, headers, (self.body or "").encode())
+        self.run_in_background(request, self.deliver)
 
     @staticmethod
-    def request(
+    def send_request(
         method: str, host: str, url: SplitResult, headers: dict[str, str], body: bytes
     ) -> tuple[int, dict[str, str], str]:
         client = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
@@ -123,7 +123,7 @@ class WebhookHandler(BaseHTTPRequestHandler):
             return
         action = partial(publish, node, target=self.path, headers=dict(self.headers), out=body, received=True)
         if node.server is not self.server or not node.post(
-            action, active=lambda: node.server is self.server, should_block=False
+            action, is_active=lambda: node.server is self.server, should_block=False
         ):
             self.send_error(HTTPStatus.SERVICE_UNAVAILABLE)
             return
@@ -137,7 +137,7 @@ class WebhookHandler(BaseHTTPRequestHandler):
 class WebhookServer(ThreadingHTTPServer):
     """Serves the webhook of a node on its own threads."""
 
-    def __init__(self, address: tuple[str, int], node: Webhook, route: tuple[str, bytes]) -> None:
+    def __init__(self, address: tuple[str, int], node: Webhook, route: tuple[str, bytes]):
         super().__init__(address, WebhookHandler)
         self.node = node
         # The path that the webhook accepts and the reply that it sends.
@@ -166,7 +166,7 @@ class Webhook(ld.Node):
     out = ld.Out(ld.Text)
     received = ld.Out(ld.Trigger)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.server: WebhookServer | None = None
         self.settings = None
@@ -186,7 +186,7 @@ class Webhook(ld.Node):
             raise ValueError("Enter a path that starts with / and has no query or fragment.")
         route = path, (self.reply or "").encode()
         if self.server is None:
-            if self.host is None:
+            if not self.host:
                 raise ValueError("Enter the host to listen on.")
             self.server = WebhookServer((self.host, to_port_number(self.port, is_local=True)), self, route)
             self.server.thread.start()

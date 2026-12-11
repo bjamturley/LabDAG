@@ -63,21 +63,21 @@ def test_format_uses_stack_order_and_reports_invalid_templates():
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(Format)
-    graph.push(node, "args")
+    graph.push(node, "arguments")
     graph.play()
     node.template = "{1} = {0:.1f} {{C}}"
-    node.args[0].value = 23.54
+    node.arguments[0].value = 23.54
     graph.flush()
     assert not node.sent
     assert not errors
-    node.args[1].value = "T"
+    node.arguments[1].value = "T"
     graph.flush()
     assert node.sent["out"] == "T = 23.5 {C}"
     node.template = "{2}"
     graph.flush()
     assert len(errors) == 1
     assert errors[0].node is node
-    graph.move(node, "args", 1, 0)
+    graph.move(node, "arguments", 1, 0)
     node.template = "{}={}"
     graph.flush()
     assert node.sent["out"] == "T=23.54"
@@ -114,7 +114,7 @@ def test_parse_json_reports_invalid_text_and_sends_native_values():
     assert len(errors) == 1
     assert errors[0].node is node
     assert "line 1 column" in errors[0]
-    for text, expected, kind in [
+    for text, expected, wire_type in [
         ('{"readings":[23.5,null]}', {"readings": [23.5, None]}, ld.Record),
         ("[0,1]", [0, 1], ld.List),
         ("23.5", 23.5, ld.Number),
@@ -125,7 +125,7 @@ def test_parse_json_reports_invalid_text_and_sends_native_values():
         node.text = text
         graph.flush()
         assert node.sent["out"] == expected
-        assert node.sent_types["out"] == kind
+        assert node.sent_types["out"] == wire_type
 
 
 def test_parse_json_reads_arrays_and_scalars_from_a_file(tmp_path: pathlib.Path):

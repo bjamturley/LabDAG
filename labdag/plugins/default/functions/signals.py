@@ -10,6 +10,7 @@ import scipy
 import labdag as ld
 from labdag.signals import SAMPLE_RATE, Signal, SignalType, check_sample_rate
 
+# The scipy.signal.butter band type of each filter mode.
 FILTER_TYPES = {
     "Low pass": "lowpass",
     "High pass": "highpass",
@@ -18,7 +19,7 @@ FILTER_TYPES = {
 }
 # The modes that pass or reject the band between cutoff and high cutoff.
 BAND_MODES = ("Band pass", "Notch")
-# The order of the Butterworth filter.
+# The order of the Butterworth filter, which sets how steeply it rolls off beyond each cutoff.
 FILTER_ORDER = 4
 # scipy.signal.sosfilt keeps two delay states per second-order section.
 SECTION_STATES = 2
@@ -35,7 +36,7 @@ class Gain(ld.Node):
     out = ld.Out(SignalType, like="signal")
 
     def update(self, _ports: set[str]):
-        source = Signal.of(self.signal)
+        source = Signal.wrap(self.signal)
         self.out = replace(source, samples=source.samples * 10 ** (self.decibels / DECIBELS_PER_DECADE))
 
 
@@ -53,7 +54,7 @@ class Mix(ld.Node):
         rates = {signal.sample_rate for signal, _ in weighted if isinstance(signal, Signal)}
         if len(rates) > 1:
             raise ValueError("Tracks must have the same sample rate. Resample them before mixing.")
-        tracks = [(Signal.of(signal).samples, gain) for signal, gain in weighted]
+        tracks = [(Signal.wrap(signal).samples, gain) for signal, gain in weighted]
         frames = max((len(samples) for samples, _ in tracks), default=0)
         widths = {samples.shape[1] for samples, _ in tracks if samples.ndim > 1}
         if len(widths - {1}) > 1:
@@ -79,9 +80,10 @@ class Resample(ld.Node):
     out = ld.Out(SignalType, like="signal")
 
     def update(self, _ports: set[str]):
-        source = Signal.of(self.signal, self.input_rate)
+        source = Signal.wrap(self.signal, self.input_rate)
         samples = source.samples
-        ratio = check_sample_rate(self.output_rate) / source.sample_rate
+        check_sample_rate(self.output_rate)
+        ratio = self.output_rate / source.sample_rate
         frames = len(samples)
         count = max(1, round(frames * ratio)) if frames else 0
         if count != frames:
@@ -96,7 +98,7 @@ class FrequencyFilter(ld.Node):
     The sample rate applies to a plain array. A signal supplies its own rate.
     Stream settings take effect on the next block. Each channel keeps its filter history
     until the graph pauses or the source, filter settings, rate, or channel layout changes.
-    A file selected on this node starts from rest on each edit.
+    When you choose a file on this node, each edit filters the whole file again from rest.
     """
 
     KIND = "labdag.frequency_filter"
@@ -107,13 +109,13 @@ class FrequencyFilter(ld.Node):
     high_cutoff = ld.In(ld.Number, 2000.0)
     out = ld.Out(SignalType, like="signal")
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.settings = None
         self.sos = None
         self.state = None
 
-    def hidden_ports(self) -> set[str]:
+    def find_hidden_ports(self) -> set[str]:
         return set() if self.mode in BAND_MODES else {"high_cutoff"}
 
     def start(self):
@@ -123,11 +125,11 @@ class FrequencyFilter(ld.Node):
         if self.signal is None:
             self.settings = None
             return
-        sources = self.graph.sources(self, "signal")
+        sources = self.graph.find_sources(self, "signal")
         is_file_input = "signal" in self.files and not sources
         if "signal" not in ports and not is_file_input:
             return
-        source = Signal.of(self.signal, self.sample_rate)
+        source = Signal.wrap(self.signal, self.sample_rate)
         samples, sample_rate = source.samples, source.sample_rate
         is_band = self.mode in BAND_MODES
         edges = (self.cutoff, self.high_cutoff) if is_band else self.cutoff
@@ -163,7 +165,7 @@ class Spectrum(ld.Node):
     power = ld.Out(ld.Array)
 
     def update(self, _ports: set[str]):
-        source = Signal.of(self.signal, self.sample_rate)
+        source = Signal.wrap(self.signal, self.sample_rate)
         samples = source.samples
         if len(samples):
             self.frequencies, self.power = scipy.signal.periodogram(
@@ -175,7 +177,7 @@ class Spectrum(ld.Node):
 
 def read_channel(signal: Signal | np.ndarray, channel: float) -> np.ndarray:
     """Returns the samples of one channel by its zero-based index."""
-    source = Signal.of(signal)
+    source = Signal.wrap(signal)
     if not float(channel).is_integer() or not 0 <= channel < source.width:
         raise ValueError(f"Choose a whole channel index from 0 to {source.width - 1}.")
     samples = source.samples
@@ -185,7 +187,7 @@ def read_channel(signal: Signal | np.ndarray, channel: float) -> np.ndarray:
 class Peaks(ld.Node):
     """Finds local maxima of the absolute samples in one channel of each block.
 
-    indexes count from zero within the block. Each peak needs a neighbor on both sides.
+    Indexes count from zero within the block. Each peak needs a neighbor on both sides.
     Prominence sets the minimum rise above the surrounding baseline in sample units.
     Distance sets the minimum separation in samples.
     """

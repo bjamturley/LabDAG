@@ -24,6 +24,7 @@ from labdag.plugins.basler._settings import (
     FrameRate,
     Limits,
 )
+from labdag.ports import EMPTY_CHOICES
 
 if TYPE_CHECKING:
     import numpy as np
@@ -146,7 +147,7 @@ class BaslerCamera(ImagePreview, ld.Node[ImageView]):
     serial = DeviceInput(ld.Text, choices=AUTO, should_sort_choices=False)
     ip_address = DeviceInput(ld.Text)
     mode = ld.In(ld.Text, "Continuous", choices=MODES, should_sort_choices=False)
-    line = CameraChoice(ld.Text, "Line1", choices=("",))
+    line = CameraChoice(ld.Text, "Line1", choices=EMPTY_CHOICES)
     capture = ld.In(ld.Trigger)
     exposure_us = CameraNumber(ld.Number, USE_CAMERA, is_required=True)
     gain = CameraNumber(ld.Number, USE_CAMERA, is_required=True)
@@ -161,7 +162,7 @@ class BaslerCamera(ImagePreview, ld.Node[ImageView]):
     raw = ld.Out(ld.Array)
     frame_ready = ld.Out(ld.Trigger)
 
-    def __init__(self, graph: ld.Graph) -> None:
+    def __init__(self, graph: ld.Graph):
         super().__init__(graph)
         self.camera: pylon.InstantCamera | None = None
         self.rate: FrameRate | None = None
@@ -196,7 +197,7 @@ class BaslerCamera(ImagePreview, ld.Node[ImageView]):
         if not features or lines:
             modes.append("Hardware")
         self.set_choices("mode", tuple(modes))
-        self.set_choices("line", lines or ("",))
+        self.set_choices("line", lines or EMPTY_CHOICES)
         formats = features.formats if features else ()
         self.set_choices("pixel_format", CURRENT | {name: name for name in formats})
         self.set_limits("exposure_us", features.exposure if features else None)
@@ -213,7 +214,7 @@ class BaslerCamera(ImagePreview, ld.Node[ImageView]):
             )
         self.stack_choices["metadata", "field"] = fields, "Block ID"
         for entry in self.metadata:
-            self.set_choices(entry.port("field"), fields)
+            self.set_choices(entry.format_port("field"), fields)
 
     def set_limits(self, name: str, limits: Limits | None):
         port = self.camera_numbers[name]
@@ -241,7 +242,7 @@ class BaslerCamera(ImagePreview, ld.Node[ImageView]):
         if self.camera is None:
             self.apply_features(None)
 
-        def probe() -> None:
+        def probe():
             labels, features, status = AUTO, None, ""
             try:
                 from pypylon import pylon
@@ -276,7 +277,7 @@ class BaslerCamera(ImagePreview, ld.Node[ImageView]):
             except Exception as error:  # noqa: BLE001 - The serial editor shows the failure, and editing goes on.
                 status = str(error)
 
-            def finish() -> None:
+            def finish():
                 if request != self.scan or selection != (self.serial, self.ip_address):
                     return
                 self.device_inputs["serial"].status = status
@@ -285,11 +286,11 @@ class BaslerCamera(ImagePreview, ld.Node[ImageView]):
                 if self.camera is None:
                     self.apply_features(features)
 
-            self.graph.queue(finish, self, active=lambda: self in self.graph.rank)
+            self.graph.queue(finish, self, is_active=lambda: self in self.graph.rank)
 
         threading.Thread(target=probe, daemon=True).start()
 
-    def hidden_ports(self) -> set[str]:
+    def find_hidden_ports(self) -> set[str]:
         # An unsupported control with an override stays visible, so the user can clear it.
         hidden = {name for name in self.unsupported if self.values[name] == USE_CAMERA}
         if self.mode == "Hardware":
@@ -461,14 +462,14 @@ class BaslerCamera(ImagePreview, ld.Node[ImageView]):
             if "exposure_us" in ports:
                 # The camera's own rate lets the measurement find the new sensor ceiling.
                 self.rate.restore()
-                limits = self.rate.limits(should_measure=self.frame_rate != USE_CAMERA)
+                limits = self.rate.read_limits(should_measure=self.frame_rate != USE_CAMERA)
                 self.set_limits("frame_rate", limits)
                 if limits and self.frame_rate > limits.high and not self.is_wired("frame_rate"):
                     self.set_local("frame_rate", limits.high)
             self.camera_numbers["frame_rate"].check(self.frame_rate)
             self.rate.set_rate(self.frame_rate)
             if self.frame_rate == USE_CAMERA and "exposure_us" not in ports:
-                self.set_limits("frame_rate", self.rate.limits())
+                self.set_limits("frame_rate", self.rate.read_limits())
 
     def grab(self, camera: pylon.InstantCamera, converter: pylon.ImageFormatConverter):
         """Converts each frame and queues its SDK buffer for one graph turn.
@@ -488,14 +489,16 @@ class BaslerCamera(ImagePreview, ld.Node[ImageView]):
                         pixels = convert_frame(grab_result, converter)
                     except Exception as error:  # noqa: BLE001 - publish raises the failure of this frame, and the grab goes on.
                         pixels = error
-                    self.post(self.publish, grab_result, pixels, active=is_current)
+                    self.post(self.publish, grab_result, pixels, is_active=is_current)
                 elif camera.IsCameraDeviceRemoved() or not camera.IsGrabbing():
                     self.post(
-                        self.disconnect, RuntimeError("Camera disconnected or acquisition stopped."), active=is_current
+                        self.disconnect,
+                        RuntimeError("Camera disconnected or acquisition stopped."),
+                        is_active=is_current,
                     )
                     return
         except Exception as error:  # noqa: BLE001 - Report backend failures to the graph thread.
-            self.post(self.disconnect, error, active=is_current)
+            self.post(self.disconnect, error, is_active=is_current)
 
     def publish(self, grab_result: pylon.GrabResult, pixels: tuple[np.ndarray, Image] | Exception):
         """Sends the outputs of one frame, or raises the failure of its grab or conversion."""

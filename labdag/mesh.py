@@ -18,12 +18,11 @@ from numpy.typing import ArrayLike
 
 import labdag as ld
 from labdag.geometry import SEGMENT_VERTICES, Shape
+from labdag.types import MATRIX_DIMENSIONS
 
 if TYPE_CHECKING:
     from labdag.mesh_preview import MeshPreview
 
-# The array dimensions of a table of rows.
-MATRIX_DIMENSIONS = 2
 # The numbers in a row. A vertex row holds x, y, and z. A face row holds the indexes of the three triangle corners.
 ROW_LENGTH = 3
 # The fewest longitude segments of a sphere that enclose a volume.
@@ -35,7 +34,7 @@ MAX_SPHERE_RESOLUTION = 256
 MESH_SUFFIXES = (".obj", ".stl", ".ply", ".off", ".glb", ".gltf")
 
 
-def mesh_preview() -> tuple[MeshPreview, Callable[[Mesh | Cube | Sphere | None], None]]:
+def make_mesh_preview() -> tuple[MeshPreview, Callable[[Mesh | Cube | Sphere | None], None]]:
     """Returns an orbitable view of a mesh, a cube, or a sphere and the callback that displays a value."""
     # labdag.mesh_preview imports this module.
     from labdag.mesh_preview import MeshPreview  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
@@ -66,7 +65,7 @@ class Point3D:
     z: float
     wire_type: ClassVar[ld.DataType[Point3D]]
 
-    def __post_init__(self) -> None:
+    def __post_init__(self):
         if not all(
             isinstance(coordinate, Real) and not isinstance(coordinate, bool) and isfinite(coordinate)
             for coordinate in self.xyz
@@ -85,13 +84,13 @@ class Point3D:
         x, y, z = text.split(",")
         return cls(float(x), float(y), float(z))
 
-    def distance(self, other: Point3D) -> float:
+    def measure_distance(self, other: Point3D) -> float:
         return dist(self.xyz, other.xyz)
 
-    def center(self) -> Point3D:
+    def find_center(self) -> Point3D:
         return self
 
-    def coordinates(self) -> dict[str, float]:
+    def to_record(self) -> dict[str, float]:
         return {"x": float(self.x), "y": float(self.y), "z": float(self.z)}
 
 
@@ -101,7 +100,7 @@ Point3DType = Point3D.wire_type = ld.register_type(
         Point3D(0, 0, 0),
         "#6d86b5",
         parse=Point3D.parse,
-        encode=Point3D.coordinates,
+        encode=Point3D.to_record,
         decode=lambda coordinates: Point3D(**coordinates),
     )
 )
@@ -119,7 +118,7 @@ CubeType: ld.DataType[Cube] = ld.register_type(
     ld.DataType(
         "Cube",
         color="#718ac4",
-        encode=lambda cube: {"center": cube.origin.coordinates(), "side": float(cube.side)},
+        encode=lambda cube: {"center": cube.origin.to_record(), "side": float(cube.side)},
         decode=lambda saved: Cube(Point3D(**saved["center"]), saved["side"]),
     )
 )
@@ -129,7 +128,7 @@ SphereType: ld.DataType[Sphere] = ld.register_type(
         "Sphere",
         color="#857bc0",
         encode=lambda sphere: {
-            "center": sphere.origin.coordinates(),
+            "center": sphere.origin.to_record(),
             "radius": float(sphere.radius),
             "resolution": int(sphere.resolution),
         },
@@ -179,7 +178,7 @@ class Mesh:
     faces: np.ndarray
     wire_type = MeshType
 
-    def __init__(self, vertices: ArrayLike | Sequence[Point3D], faces: ArrayLike) -> None:
+    def __init__(self, vertices: ArrayLike | Sequence[Point3D], faces: ArrayLike):
         vertices = read_rows(vertices, "Vertices").astype(float)
         faces = read_rows(faces, "Faces")
         if faces.dtype.kind == "f" and not np.equal(faces, np.floor(faces)).all():
@@ -207,7 +206,7 @@ class Mesh:
         x, y, z = np.cross(second - first, third - first).T
         return np.hypot(np.hypot(x, y), z) / 2
 
-    def center(self) -> Point3D | None:
+    def find_center(self) -> Point3D | None:
         if not len(self.faces):
             return None
         centers = self.vertices[self.faces].mean(axis=1)
@@ -237,13 +236,13 @@ class Cube:
     side: float
     wire_type = CubeType
 
-    def __post_init__(self) -> None:
+    def __post_init__(self):
         check_positive_length(self.side, "Side length")
 
     def __str__(self) -> str:
         return f"Cube at {self.origin}, side {self.side:g}"
 
-    def center(self) -> Point3D:
+    def find_center(self) -> Point3D:
         return self.origin
 
     @cached_property
@@ -284,7 +283,7 @@ class Sphere:
     resolution: float
     wire_type = SphereType
 
-    def __post_init__(self) -> None:
+    def __post_init__(self):
         check_positive_length(self.radius, "Radius")
         if (
             not isinstance(self.resolution, Real)
@@ -298,7 +297,7 @@ class Sphere:
     def __str__(self) -> str:
         return f"Sphere at {self.origin}, radius {self.radius:g}"
 
-    def center(self) -> Point3D:
+    def find_center(self) -> Point3D:
         return self.origin
 
     @cached_property

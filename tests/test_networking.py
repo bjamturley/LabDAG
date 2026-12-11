@@ -27,7 +27,7 @@ def graph():
     assert not errors
 
 
-def until(graph: Graph, condition: Callable[[], object]):
+def wait_for(graph: Graph, condition: Callable[[], object]):
     deadline = time.monotonic() + 5
     while not condition():
         graph.flush()
@@ -35,7 +35,7 @@ def until(graph: Graph, condition: Callable[[], object]):
         time.sleep(0.002)
 
 
-def collected(node: ld.Node) -> list:
+def read_collected(node: ld.Node) -> list:
     """Returns the list that a List node sends."""
     values = node.sent.get("out", [])
     assert isinstance(values, list)
@@ -60,41 +60,105 @@ def test_tcp_client_exchanges_utf8_lines_and_reports_disconnect(graph: Graph):
         graph.flush()
         peer, _ = listener.accept()
         with peer:
-            until(graph, lambda: client.sent.get("connected"))
+            wait_for(graph, lambda: client.sent.get("connected"))
             peer.settimeout(5)
             send(graph, client, "READ?")
-            with peer.makefile("rb") as wire:
-                assert wire.readline() == b"READ?\n"
+            with peer.makefile("rb") as stream:
+                assert stream.readline() == b"READ?\n"
             peer.sendall(b"21\xc2")
             peer.sendall(b"\xb0C\r\n\nnext\n")
-            until(graph, lambda: len(collected(lines)) == 3)
-            assert collected(lines) == ["21°C", "", "next"]
-        until(graph, lambda: not client.sent["connected"])
+            wait_for(graph, lambda: len(read_collected(lines)) == 3)
+            assert read_collected(lines) == ["21°C", "", "next"]
+        wait_for(graph, lambda: not client.sent["connected"])
+
+
+def test_tcp_reports_an_invalid_utf8_line_and_keeps_the_connection(graph: Graph):
+    errors = []
+    graph.failed = errors.append
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(5)
+        client = graph.add(TCP)
+        client.port, client.enabled = listener.getsockname()[1], True
+        lines = graph.add(List)
+        graph.connect(client, "out", lines, "append")
+        graph.play()
+        graph.flush()
+        peer, _ = listener.accept()
+        with peer:
+            wait_for(graph, lambda: client.sent.get("connected"))
+            peer.sendall(b"\xff\nnext\n")
+            wait_for(graph, lambda: read_collected(lines) == ["next"])
+            assert len(errors) == 1
+            assert errors[0].startswith("TCP: 'utf-8' codec can't decode byte 0xff")
+            assert client.sent["connected"]
+
+
+@pytest.mark.parametrize("host", ["", None])
+@pytest.mark.parametrize(("mode", "message"), [("Client", "connect to"), ("Listen", "listen on")])
+def test_tcp_reports_a_missing_host(graph: Graph, host: str | None, mode: str, message: str):
+    errors = []
+    graph.failed = errors.append
+    node = graph.add(TCP)
+    node.mode, node.host, node.port, node.enabled = mode, host, 0 if mode == "Listen" else 9000, True
+    graph.play()
+    wait_for(graph, lambda: errors)
+    assert errors == [f"TCP: Enter the host to {message}."]
+    assert not node.sent["connected"]
+
+
+@pytest.mark.parametrize("host", ["", None])
+def test_udp_reports_a_missing_host_and_sends_after_it_returns(graph: Graph, host: str | None):
+    errors = []
+    graph.failed = errors.append
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
+        peer.bind(("127.0.0.1", 0))
+        peer.settimeout(5)
+        node = graph.add(UDP)
+        node.host, node.port, node.enabled = host, peer.getsockname()[1], True
+        graph.play()
+        send(graph, node, "lost")
+        assert errors == ["UDP: Enter the host to send to."]
+        node.host = "127.0.0.1"
+        send(graph, node, "found")
+        assert peer.recv(65535) == b"found"
+        assert errors == ["UDP: Enter the host to send to."]
+
+
+@pytest.mark.parametrize("host", ["", None])
+def test_udp_reports_a_missing_local_host(graph: Graph, host: str | None):
+    errors = []
+    graph.failed = errors.append
+    node = graph.add(UDP)
+    node.local_host, node.local_port, node.enabled = host, 0, True
+    graph.play()
+    wait_for(graph, lambda: errors)
+    assert errors == ["UDP: Enter the host to listen on."]
+    assert node.sent.get("bound_port") is None
 
 
 def test_tcp_listens_again_after_peer_disconnect_and_graph_pause(graph: Graph):
     node = graph.add(TCP)
     node.mode, node.port, node.format, node.enabled = "Listen", 0, "Hex", True
     graph.play()
-    until(graph, lambda: node.sent.get("bound_port"))
+    wait_for(graph, lambda: node.sent.get("bound_port"))
     port = node.sent["bound_port"]
     assert isinstance(port, int)
     for chunk in (b"\xff", b"\x00"):
         with socket.create_connection(("127.0.0.1", port), timeout=5) as peer:
-            until(graph, lambda: node.sent.get("connected"))
+            wait_for(graph, lambda: node.sent.get("connected"))
             peer.sendall(chunk)
-            until(graph, lambda chunk=chunk: node.sent.get("out") == chunk.hex(" "))
+            wait_for(graph, lambda chunk=chunk: node.sent.get("out") == chunk.hex(" "))
             send(graph, node, "0a ff")
-            with peer.makefile("rb") as wire:
-                assert wire.read(2) == b"\x0a\xff"
-        until(graph, lambda: not node.sent["connected"])
+            with peer.makefile("rb") as stream:
+                assert stream.read(2) == b"\x0a\xff"
+        wait_for(graph, lambda: not node.sent["connected"])
     graph.pause()
     node.port = port
     graph.play()
     graph.flush()
-    until(graph, lambda: node.sent.get("bound_port") == port)
+    wait_for(graph, lambda: node.sent.get("bound_port") == port)
     with socket.create_connection(("127.0.0.1", port), timeout=5):
-        until(graph, lambda: node.sent["connected"])
+        wait_for(graph, lambda: node.sent["connected"])
 
 
 def test_graph_can_pause_while_socket_worker_starts(graph: Graph, monkeypatch: pytest.MonkeyPatch):
@@ -129,18 +193,18 @@ def test_graph_can_pause_while_socket_worker_starts(graph: Graph, monkeypatch: p
 
 
 @pytest.mark.parametrize(
-    ("fmt", "message", "encoded"),
+    ("message_format", "message", "encoded"),
     [
         ("Text", "ready °", "ready °".encode()),
         ("Hex", "00 ff", b"\x00\xff"),
     ],
 )
-def test_udp_preserves_datagrams_and_sender(graph: Graph, fmt: str, message: str, encoded: bytes):
+def test_udp_preserves_datagrams_and_sender(graph: Graph, message_format: str, message: str, encoded: bytes):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
         peer.bind(("127.0.0.1", 0))
         peer.settimeout(5)
         node = graph.add(UDP)
-        node.format, node.port, node.enabled = fmt, peer.getsockname()[1], True
+        node.format, node.port, node.enabled = message_format, peer.getsockname()[1], True
         packets = graph.add(List)
         graph.connect(node, "out", packets, "append")
         graph.play()
@@ -149,8 +213,8 @@ def test_udp_preserves_datagrams_and_sender(graph: Graph, fmt: str, message: str
         assert datagram == encoded
         peer.sendto(datagram, address)
         peer.sendto(b"", address)
-        until(graph, lambda: len(collected(packets)) == 2)
-        assert collected(packets) == [message, ""]
+        wait_for(graph, lambda: len(read_collected(packets)) == 2)
+        assert read_collected(packets) == [message, ""]
         assert node.sent["bound_port"] == address[1]
         assert (node.sent["sender_host"], node.sent["sender_port"]) == peer.getsockname()
 
@@ -169,7 +233,7 @@ def test_http_and_webhook_exchange_text_headers_and_error_status(graph: Graph):
     assert "out" not in request.sent
     assert "out" not in listener.sent
     request.send = True
-    until(graph, lambda: request.sent.get("received"))
+    wait_for(graph, lambda: request.sent.get("received"))
     assert request.sent["status"] == 200
     assert request.sent["out"] == listener.reply
     response_headers = request.sent["response_headers"]
@@ -187,7 +251,7 @@ def test_http_and_webhook_exchange_text_headers_and_error_status(graph: Graph):
     listener.path = "/changed"
     request.send = False
     request.send = True
-    until(graph, lambda: request.sent["status"] == 404)
+    wait_for(graph, lambda: request.sent["status"] == 404)
     assert listener.sent["target"] == "/webhook?rig=3"
 
 
@@ -196,7 +260,7 @@ def test_http_sends_command_snapshots_in_order(graph: Graph):
     requests = []
 
     class Handler(BaseHTTPRequestHandler):
-        def respond(self) -> None:
+        def respond(self):
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             requests.append((self.command, self.path, body))
             reply = (self.command + " °").encode("latin-1")
@@ -222,12 +286,12 @@ def test_http_sends_command_snapshots_in_order(graph: Graph):
                 request.body = command if command in ("POST", "PUT", "PATCH") else ""
                 request.send = False
                 request.send = True
-            until(graph, lambda: len(collected(responses)) == len(commands))
+            wait_for(graph, lambda: len(read_collected(responses)) == len(commands))
             assert requests == [
                 (command, "/" + command, command.encode() if command in ("POST", "PUT", "PATCH") else b"")
                 for command in commands
             ]
-            assert collected(responses) == ["" if command == "HEAD" else command + " °" for command in commands]
+            assert read_collected(responses) == ["" if command == "HEAD" else command + " °" for command in commands]
         finally:
             server.shutdown()
             thread.join()
@@ -239,7 +303,7 @@ def test_http_discards_old_response_and_cancels_queued_requests(graph: Graph, li
     paths = []
 
     class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
+        def do_GET(self):
             paths.append(self.path)
             started.set()
             release.wait(5)
@@ -253,8 +317,8 @@ def test_http_discards_old_response_and_cancels_queued_requests(graph: Graph, li
         try:
             request = graph.add(HTTP)
             responses = graph.add(List)
-            link = (request, "out", responses, "append")
-            graph.connect(*link)
+            wire = (request, "out", responses, "append")
+            graph.connect(*wire)
             base = f"http://127.0.0.1:{server.server_port}"
             request.url = base + "/first"
             graph.play()
@@ -270,13 +334,13 @@ def test_http_discards_old_response_and_cancels_queued_requests(graph: Graph, li
                 graph.play()
             else:
                 graph.remove(request)
-                graph.readmit([request], [link])
+                graph.readmit([request], [wire])
             release.set()
             request.url = base + "/current"
             request.send = False
             request.send = True
-            until(graph, lambda: "/current" in collected(responses))
-            assert collected(responses) == ["/current"]
+            wait_for(graph, lambda: "/current" in read_collected(responses))
+            assert read_collected(responses) == ["/current"]
             assert paths == ["/first", "/current"]
         finally:
             release.set()

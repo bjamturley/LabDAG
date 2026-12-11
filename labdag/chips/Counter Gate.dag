@@ -35,10 +35,10 @@
       "stacks": {},
       "values": {
         "test": ">",
-        "b": 0.0
+        "second": 0.0
       },
       "locked": [
-        "b",
+        "second",
         "test"
       ],
       "position": [
@@ -58,7 +58,7 @@
     {
       "kind": "labdag.operation",
       "stacks": {
-        "numbers": [
+        "operands": [
           0,
           1
         ]
@@ -79,10 +79,10 @@
       "stacks": {},
       "values": {
         "test": "=",
-        "b": 0.0
+        "second": 0.0
       },
       "locked": [
-        "b",
+        "second",
         "test"
       ],
       "position": [
@@ -103,12 +103,12 @@
       ]
     }
   ],
-  "links": [
+  "wires": [
     [
       0,
       "out",
       2,
-      "a"
+      "first"
     ],
     [
       0,
@@ -120,31 +120,31 @@
       2,
       "out",
       3,
-      "a"
+      "first"
     ],
     [
       0,
       "out",
       4,
-      "numbers.0.value"
+      "operands.0.value"
     ],
     [
       4,
       "out",
       5,
-      "a"
+      "first"
     ],
     [
       6,
       "out",
       4,
-      "numbers.1.value"
+      "operands.1.value"
     ],
     [
       5,
       "out",
       3,
-      "b"
+      "second"
     ],
     [
       3,

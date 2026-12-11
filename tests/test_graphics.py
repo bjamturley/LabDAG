@@ -9,7 +9,7 @@ from PyQt6.QtGui import QColor
 import labdag as ld
 from labdag.geometry import Box, Ellipse, Line, Point, Shape
 from labdag.graph import Graph
-from labdag.media.images import Image, ImageType, pixels
+from labdag.media.images import Image, ImageType, read_pixels
 from labdag.media.video import ImageBuffer, Video, VideoType
 from labdag.plugins.default import media
 from labdag.plugins.default.functions import graphics
@@ -37,7 +37,7 @@ def test_crop_clips_a_box_to_the_frame_and_clears_an_empty_crop():
     graph.flush()
     cropped = node.sent["out"]
     assert isinstance(cropped, Image)
-    np.testing.assert_array_equal(pixels(cropped), pixels(frame)[1:, :4])
+    np.testing.assert_array_equal(read_pixels(cropped), read_pixels(frame)[1:, :4])
     node.value = Video(None, frame, 1.5)
     node.box = Box((Point(5, 1), Point(7, 3)))
     graph.flush()
@@ -48,7 +48,7 @@ def test_crop_clips_a_box_to_the_frame_and_clears_an_empty_crop():
     clip = node.sent["out"]
     assert isinstance(clip, Video)
     assert clip.position == 1.5
-    np.testing.assert_array_equal(pixels(sent_frame(node)), pixels(frame)[2:, 4:])
+    np.testing.assert_array_equal(read_pixels(sent_frame(node)), read_pixels(frame)[2:, 4:])
     graph.pause()
 
 
@@ -68,8 +68,8 @@ def test_difference_compares_rgb_to_a_reference_and_keeps_video_position(tmp_pat
     expected = [[[255, 197, 0, 128], [0, 0, 0, 255]]]
     difference = node.sent["out"]
     assert isinstance(difference, Image)
-    np.testing.assert_array_equal(pixels(difference), expected)
-    np.testing.assert_array_equal(pixels(frame), original)
+    np.testing.assert_array_equal(read_pixels(difference), expected)
+    np.testing.assert_array_equal(read_pixels(frame), original)
     node.value = Video(tmp_path / "clip.mp4", frame, 2.5)
     node.reference = None
     graph.flush()
@@ -86,7 +86,7 @@ def test_difference_compares_rgb_to_a_reference_and_keeps_video_position(tmp_pat
     assert difference is not None
     assert isinstance(node.value, Video)
     assert (clip.path, clip.position) == (node.value.path, 2.5)
-    np.testing.assert_array_equal(pixels(difference), expected)
+    np.testing.assert_array_equal(read_pixels(difference), expected)
     graph.pause()
 
 
@@ -144,10 +144,10 @@ def test_mask_and_overlay_switch_between_a_still_file_and_buffer_playback(tmp_pa
         inverted = image_sink.sent["out"]
         assert isinstance(inverted, Image)
         assert inverted.pixelColor(16, 12).getRgb() == (195, 175, 155, 128)
-        preview = invert.figure()
+        preview = invert.make_figure()
         invert.draw(preview)
         assert preview.image == inverted
-        assert mask.hidden_ports() == {"loop"}
+        assert mask.find_hidden_ports() == {"loop"}
 
         graph.connect(buffer, "out", mask, "value")
         assert all(graph.resolve(node, "out") == VideoType for node in (mask, overlay, invert))
@@ -159,8 +159,8 @@ def test_mask_and_overlay_switch_between_a_still_file_and_buffer_playback(tmp_pa
         assert clip.position == 0
         assert clip.image == inverted
         assert image_sink.value is clip.image
-        assert mask.hidden_ports() == set()
-        assert overlay.hidden_ports() == {"loop"}
+        assert mask.find_hidden_ports() == set()
+        assert overlay.find_hidden_ports() == {"loop"}
         graph.disconnect(buffer, "out", mask, "value")
         graph.flush()
         assert isinstance(invert.sent["out"], Image)
@@ -193,7 +193,7 @@ def test_dynamic_graphics_wire_carries_the_output_type_for_each_value():
     assert clip.position == 2.5
     assert invert.sent_types["out"] == VideoType
     assert sink.value is clip.image
-    assert graph.input_type(sink, "value") == ImageType
+    assert graph.resolve_input_type(sink, "value") == ImageType
     source.out = image
     graph.flush()
     assert invert.sent_types["out"] == ImageType
@@ -232,11 +232,11 @@ def test_video_transforms_chain_and_reapply_to_the_source_frame(tmp_path: pathli
         assert frame is not None
         assert (clip.path, clip.position) == (path, second / 4)
         luma = 76 if second == 1 else 150
-        np.testing.assert_array_equal(pixels(frame)[..., 0], [[luma] * 3, [29] * 3])
+        np.testing.assert_array_equal(read_pixels(frame)[..., 0], [[luma] * 3, [29] * 3])
         assert image.pixelColor(0, 0).getRgb() == (*rgb, 255)
     flip.axis = "Vertical"
     graph.flush()
-    np.testing.assert_array_equal(pixels(sent_frame(gray))[..., 0], [[29] * 3, [150] * 3])
+    np.testing.assert_array_equal(read_pixels(sent_frame(gray))[..., 0], [[29] * 3, [150] * 3])
     resize.width = 0
     graph.flush()
     assert errors == ["Resize: Width and height must be positive whole numbers."]
@@ -288,14 +288,14 @@ def test_mask_invert_swaps_inside_and_outside_on_a_buffer(shape: Point | Shape, 
         graph.flush()
         inverted = sent_frame(mask)
         assert inverted.pixelColor(*outside) == image.pixelColor(*outside)
-        np.testing.assert_array_equal(pixels(output)[..., 3] + pixels(inverted)[..., 3], 135)
+        np.testing.assert_array_equal(read_pixels(output)[..., 3] + read_pixels(inverted)[..., 3], 135)
         mask.invert, mask.shape = False, Shape(())
         graph.flush()
-        assert not pixels(sent_frame(mask))[..., 3].any()
+        assert not read_pixels(sent_frame(mask))[..., 3].any()
         mask.shape = None
         graph.flush()
         assert sent_frame(mask) == image
-        np.testing.assert_array_equal(pixels(image), original)
+        np.testing.assert_array_equal(read_pixels(image), original)
         assert not errors
     finally:
         graph.pause()
@@ -322,8 +322,8 @@ def test_overlay_draws_shapes_and_tracks_each_rows_color_and_label():
     assert image.pixelColor(8, 50) == QColor("black")
     point.label = "A"
     graph.flush()
-    with_label = pixels(sent_frame(overlay))
-    assert np.any(with_label[:38, 62:] != pixels(unlabelled)[:38, 62:])
+    with_label = read_pixels(sent_frame(overlay))
+    assert np.any(with_label[:38, 62:] != read_pixels(unlabelled)[:38, 62:])
     point.label = "BB"
     graph.move(overlay, "shapes", 1, 0)
     graph.flush()
@@ -334,7 +334,7 @@ def test_overlay_draws_shapes_and_tracks_each_rows_color_and_label():
     assert clip.position == 3.5
     assert reordered.pixelColor(8, 50) == box_color
     assert reordered.pixelColor(66, 40) == point_color
-    assert np.any(pixels(reordered)[:38, 62:] != with_label[:38, 62:])
+    assert np.any(read_pixels(reordered)[:38, 62:] != with_label[:38, 62:])
     graph.pop(overlay, "shapes", 1)
     graph.flush()
     assert sent_frame(overlay).pixelColor(66, 40) == QColor("black")

@@ -3,10 +3,16 @@
 from labdag.geometry_editor import GeometryEditor
 from labdag.media.images import ImageView
 from labdag.mesh_preview import MeshPreview
-from labdag.preview import RecordView
+from labdag.previews import RecordView
 from labdag.ui.chart import Chart, plot_waveform
+from labdag.ui.editors import (
+    make_icon_button,
+    make_line_editor,
+    make_path_editor,
+    make_slider_editor,
+    place_side_by_side,
+)
 from labdag.ui.table_view import TableView
-from labdag.ui.widgets import beside, icon_button, line_editor, path_editor, slider_editor
 
 __all__ = [
     "Chart",
@@ -15,10 +21,10 @@ __all__ = [
     "MeshPreview",
     "RecordView",
     "TableView",
-    "beside",
-    "icon_button",
-    "line_editor",
-    "path_editor",
+    "make_icon_button",
+    "make_line_editor",
+    "make_path_editor",
+    "make_slider_editor",
+    "place_side_by_side",
     "plot_waveform",
-    "slider_editor",
 ]
