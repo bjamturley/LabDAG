@@ -122,3 +122,7 @@ banned-module-level-imports = ["huggingface_hub", "matlab", "mouselite", "openpy
 [tool.ty.environment]
 # Corrected stubs for third-party modules.
 extra-paths = ["typings"]
+
+[tool.ty.analysis]
+# Modules of the mouselite extra, which CI omits because of its CUDA build of torch.
+allowed-unresolved-imports = ["huggingface_hub", "mouselite.**", "supervision"]
