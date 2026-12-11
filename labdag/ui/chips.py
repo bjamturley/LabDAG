@@ -8,9 +8,10 @@ import re
 import shutil
 from tempfile import TemporaryDirectory
 
-from PyQt6.QtCore import QIODevice, QSaveFile, QStandardPaths
+from PyQt6.QtCore import QStandardPaths
 
 import labdag as ld
+from labdag.files import replacement
 
 BUNDLED = pathlib.Path(__file__).parents[1] / "chips"
 CHIPS = (
@@ -71,9 +72,5 @@ def chip_file(name: str) -> pathlib.Path:
 
 def store(path: str | pathlib.Path, data: dict):
     """Write JSON to the chosen file atomically."""
-    text = json.dumps(data, indent=2).encode("utf-8")
-    file = QSaveFile(str(path))
-    if not file.open(QIODevice.OpenModeFlag.WriteOnly):
-        raise OSError(file.errorString())
-    if file.write(text) != len(text) or not file.commit():
-        raise OSError(file.errorString())
+    with replacement(path) as file:
+        file.write(json.dumps(data, indent=2).encode("utf-8"))

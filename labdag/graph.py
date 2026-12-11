@@ -275,8 +275,6 @@ class Graph:
             if isinstance(port, In):
                 if (stack, name) in node.stack_choices:
                     port.choices, port.default = node.stack_choices[stack, name]
-                if port.is_required:
-                    node.required_inputs.add(port.name)
                 node.inputs[port.name] = port
                 node.values[port.name] = port.initial_value()
             else:
@@ -304,7 +302,6 @@ class Graph:
         )
         for name in node.inputs:
             if name.startswith(prefix):
-                node.required_inputs.discard(name)
                 self.triggers.pop((node, name), None)
                 if node in self.dirty:
                     self.dirty[node].discard(name)
@@ -484,18 +481,13 @@ class Graph:
         """Lists the node and output name for each data source of an input."""
         return list(self._incoming.get((node, port), ()))
 
-    def resolve(self, node: Node, port: str, links: Iterable[Link] | None = None) -> DataType:
+    def resolve(self, node: Node, port: str) -> DataType:
         """Finds the type that a port carries.
 
         An output of type Any that is like an input carries what that input carries. An input
         carries the type that its links send, or its own type without links.
         """
-        incoming = self._incoming
-        if links is not None:
-            incoming = {}
-            for link in links:
-                incoming.setdefault(link[2:], []).append(link[:2])
-        return self._resolve(node, port, incoming)
+        return self._resolve(node, port, self._incoming)
 
     def _resolve(self, node: Node, port: str, incoming: dict[tuple[Node, str], list[tuple[Node, str]]]) -> DataType:
         declared = node.outputs.get(port)

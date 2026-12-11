@@ -59,20 +59,19 @@ class Console(ld.Node):
             env={**os.environ, "WSL_UTF8": "1"} if self.shell == "WSL" else None,
             creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
         )
-        self.background(partial(self.collect, process, script), partial(self.finish, process))
+        self.background(
+            partial(self.collect, process, script),
+            partial(self.finish, process),
+            on_error=partial(setattr, self, "process", None),
+        )
 
     @staticmethod
-    def collect(process: subprocess.Popen[bytes], script: bytes) -> tuple[bytes, bytes] | OSError:
-        try:
-            with process:
-                return process.communicate(script)
-        except OSError as error:
-            return error
+    def collect(process: subprocess.Popen[bytes], script: bytes) -> tuple[bytes, bytes]:
+        with process:
+            return process.communicate(script)
 
-    def finish(self, process: subprocess.Popen[bytes], result: tuple[bytes, bytes] | OSError):
+    def finish(self, process: subprocess.Popen[bytes], result: tuple[bytes, bytes]):
         self.process = None
-        if isinstance(result, OSError):
-            raise result
         stdout, stderr = result
         self.stdout = stdout.decode("utf-8", errors="replace")
         self.stderr = stderr.decode("utf-8", errors="replace")

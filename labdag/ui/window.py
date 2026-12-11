@@ -35,7 +35,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from labdag.loader import ORDER, load
+from labdag.loader import ORDER, load, menu_title
 from labdag.node import Node
 from labdag.types import read_record
 from labdag.ui.chips import BUNDLED, in_library, store
@@ -152,9 +152,8 @@ class Window(QWidget):
         self.scene.fill(self.defaults, default=True)
         self.scene.fill(self.others, default=False)
         for place, reason in self.failed.items():
-            names = [name.capitalize() if name.islower() else name for name in place.split(".")]
             line = self.defaults if place.partition(".")[0] in ORDER else self.others
-            menu = QMenu(" / ".join(names), line)
+            menu = QMenu(" / ".join(map(menu_title, place.split("."))), line)
             line.addMenu(menu)
             action = QAction(reason, menu)
             action.setEnabled(False)

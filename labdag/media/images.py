@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
+from functools import cache
 from typing import cast
 
 import numpy as np
@@ -175,8 +176,12 @@ ld.register_converter(ld.Bool, bool, sources=(ImageType,))
 ld.register_converter(ImageType, Image.from_array, sources=(ld.Array,))
 
 
+@cache
 def drawing_application() -> QGuiApplication:
-    """Provides Qt fonts and a palette for drawing text on images."""
+    """Provides Qt fonts and a palette for drawing text on images.
+
+    Creates the application if none exists, and keeps it until the process exits.
+    """
     app = QApplication.instance()
     if app is None:
         # Windows and macOS supply system fonts through their native Qt platforms.

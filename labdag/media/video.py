@@ -16,9 +16,7 @@ from typing import TYPE_CHECKING, ClassVar
 from PyQt6.QtCore import (
     QCoreApplication,
     QEventLoop,
-    QIODevice,
     QMimeDatabase,
-    QSaveFile,
     Qt,
     QTimer,
     QUrl,
@@ -26,6 +24,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import QImage, QImageReader
 
 import labdag as ld
+from labdag.files import replacement
 from labdag.media.images import IMAGE_PATTERNS, Image, ImageType, ImageView, image_preview
 
 if TYPE_CHECKING:
@@ -48,6 +47,13 @@ class ImageBuffer:
 
     def __str__(self) -> str:
         return f"{len(self.frames)} frames at {self.fps:g} fps"
+
+    def position(self, frame: QImage | None) -> int:
+        """Returns the index of the newest frame that is `frame` itself, or -1.
+
+        Overlapping snapshots share frame objects.
+        """
+        return next((i for i in reversed(range(len(self.frames))) if self.frames[i] is frame), -1)
 
 
 ImageBufferType = ImageBuffer.wire_type = ld.register_type(ld.DataType("ImageBuffer", color="#ad7497"))
@@ -120,45 +126,41 @@ class Mp4Recording:
         recorder.setMediaFormat(media_format)
         recorder.setAutoStop(True)
 
-        file = QSaveFile(self.path)
-        if not file.open(QIODevice.OpenModeFlag.WriteOnly):
-            raise OSError(file.errorString())
-        recorder.setOutputDevice(file)
-        index = 0
-        pending = None
-        ended = False
+        with replacement(self.path) as file:
+            recorder.setOutputDevice(file)
+            index = 0
+            pending = None
+            ended = False
 
-        def send_frame() -> None:
-            nonlocal index, pending, ended
-            if ended:
-                return
-            if pending is None:
-                image = next(images, None)
-                pending = QVideoFrame() if image is None else QVideoFrame(image)
-                if image is not None:
-                    pending.setStreamFrameRate(self.fps)
-                    pending.setStartTime(round(index * 1_000_000 / self.fps))
-                    pending.setEndTime(round((index + 1) * 1_000_000 / self.fps))
-            if source.sendVideoFrame(pending):
-                ended = not pending.isValid()
-                pending = None
-                index += 1
+            def send_frame() -> None:
+                nonlocal index, pending, ended
+                if ended:
+                    return
+                if pending is None:
+                    image = next(images, None)
+                    pending = QVideoFrame() if image is None else QVideoFrame(image)
+                    if image is not None:
+                        pending.setStreamFrameRate(self.fps)
+                        pending.setStartTime(round(index * 1_000_000 / self.fps))
+                        pending.setEndTime(round((index + 1) * 1_000_000 / self.fps))
+                if source.sendVideoFrame(pending):
+                    ended = not pending.isValid()
+                    pending = None
+                    index += 1
 
-        source.readyToSendVideoFrame.connect(send_frame)
-        events = QEventLoop()
-        recorder.record()
-        while recorder.recorderState() != QMediaRecorder.RecorderState.StoppedState:
-            events.processEvents(QEventLoop.ProcessEventsFlag.WaitForMoreEvents)
-        source.readyToSendVideoFrame.disconnect(send_frame)
-        if recorder.error() != QMediaRecorder.Error.NoError:
-            size = f"{self.size.width()}x{self.size.height()}"
-            raise OSError(
-                f"{self.codec} encoding of {size} frames at {self.fps:g} fps failed: {recorder.errorString()}"
-            )
-        if not ended:
-            raise OSError("The encoder stopped before the end of the video.")
-        if not file.commit():
-            raise OSError(file.errorString())
+            source.readyToSendVideoFrame.connect(send_frame)
+            events = QEventLoop()
+            recorder.record()
+            while recorder.recorderState() != QMediaRecorder.RecorderState.StoppedState:
+                events.processEvents(QEventLoop.ProcessEventsFlag.WaitForMoreEvents)
+            source.readyToSendVideoFrame.disconnect(send_frame)
+            if recorder.error() != QMediaRecorder.Error.NoError:
+                size = f"{self.size.width()}x{self.size.height()}"
+                raise OSError(
+                    f"{self.codec} encoding of {size} frames at {self.fps:g} fps failed: {recorder.errorString()}"
+                )
+            if not ended:
+                raise OSError("The encoder stopped before the end of the video.")
 
 
 @dataclass(frozen=True)
@@ -238,13 +240,9 @@ def read_graphics(path: str) -> Video | Image:
 
 GraphicsType = replace(
     ImageType | VideoType,
+    load_file=read_graphics,
     file_filter=f"Images and videos ({IMAGE_PATTERNS} {VIDEO_PATTERNS});;All files (*)",
 )
-
-
-class GraphicsInput(ld.In):
-    def read_file(self, _node: ld.Node, path: str) -> Video | Image:
-        return read_graphics(path)
 
 
 class GraphicsOutput(ld.Out):
@@ -259,7 +257,7 @@ class GraphicsOutput(ld.Out):
 class GraphicsNode(ld.Node[ImageView]):
     """Transforms still images and the current frame of a video or image buffer."""
 
-    value = GraphicsInput(GraphicsType)
+    value = ld.In(GraphicsType)
     loop = ld.In(ld.Bool)
     out = GraphicsOutput(ld.Any, like="value")
     transform = None
@@ -363,9 +361,8 @@ class GraphicsNode(ld.Node[ImageView]):
             self.stop()
             self.index = -1
         elif previous is not clip:
-            # Overlapping snapshots share frame objects. Continue from the frame on screen.
-            shown = previous.frames[self.index]
-            self.index = next((i for i in reversed(range(len(clip.frames))) if clip.frames[i] is shown), -1)
+            # Continue from the frame on screen.
+            self.index = clip.position(previous.frames[self.index])
         elif "value" in ports:
             self.index = -1
         self.buffer = clip

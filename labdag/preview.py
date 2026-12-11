@@ -27,7 +27,7 @@ def item_text(item: object) -> str:
     return f"({text})" if typed and "," in text else text
 
 
-def joined(items: Sequence[Part] | np.ndarray, count: int, text: Callable[[Part], str]) -> str:
+def joined(items: Sequence[Part] | np.flatiter, count: int, text: Callable[[Part], str]) -> str:
     """Joins the text of each item. Of more than six items, it keeps the first and last three."""
     if count > 2 * PREVIEW_END_ITEMS:
         return ", ".join([*map(text, items[:PREVIEW_END_ITEMS]), "…", *map(text, items[-PREVIEW_END_ITEMS:])])
@@ -50,7 +50,7 @@ def form(value: object) -> str:
         fields = list(value.items())
         return "{" + joined(fields, len(fields), lambda f: f"{f[0]}: {item_text(f[1])}") + "}"
     if isinstance(value, np.ndarray):
-        return "[" + joined(value.ravel(), value.size, item_text) + "]"
+        return "[" + joined(value.flat, value.size, item_text) + "]"
     if isinstance(value, list):
         return "[" + joined(value, len(value), item_text) + "]"
     return str(value)

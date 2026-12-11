@@ -306,8 +306,14 @@ class Name(ld.In[str | None]):
             super().check(value)
 
 
+def offer_names(node: ld.Node, port: str, names: tuple[str, ...]) -> None:
+    """Offers names on a Name input, and chooses the first name while the input holds none."""
+    value = node.values[port]
+    node.set_choices(port, names or ("",), names[0] if names and value is None else value)
+
+
 def replace_cells(
-    values: np.ndarray, index: int | list, value: object, source_dtype: np.dtype | None = None
+    values: np.ndarray, index: int | np.ndarray, value: object, source_dtype: np.dtype | None = None
 ) -> np.ndarray:
     """Copy a column and preserve cell values when an edit requires a different type."""
     if values.dtype == source_dtype or (value is None and values.dtype.kind in "fcMm"):
@@ -316,6 +322,10 @@ def replace_cells(
         result = np.fromiter(values, dtype=object, count=len(values))
     result[index] = value
     return result
+
+
+# The position of a cell that a filter rejects.
+CLEARED = -1
 
 
 class TableSelection(TablePreview):
@@ -330,15 +340,14 @@ class TableSelection(TablePreview):
     def hidden_ports(self) -> set[str]:
         return {"column"} if self.scope == "Row" else {"row"}
 
-    def positions(self, cells: np.ndarray) -> Sequence[int | None]:
-        """Return a permutation for a sort, or replace rejected indexes with None for a filter."""
+    def positions(self, cells: np.ndarray) -> np.ndarray:
+        """Return a permutation for a sort, or mark rejected indexes with CLEARED for a filter."""
         raise NotImplementedError
 
     def update(self, _ports: set[str]):
         table = self.table
         names = tuple(table.columns) if table is not None else ()
-        chosen = names[0] if names and self.column is None else self.column
-        self.set_choices("column", names or ("",), chosen)
+        offer_names(self, "column", names)
         if table is None or not names or not len(table):
             if table is not None or self.sent:
                 self.out = table
@@ -354,7 +363,7 @@ class TableSelection(TablePreview):
                 if target == source:
                     continue
                 name = names[target]
-                if source is None:
+                if source == CLEARED:
                     columns[name] = replace_cells(columns[name], row, None)
                 else:
                     columns[name] = replace_cells(columns[name], row, cells[source], table[names[source]].dtype)
@@ -365,11 +374,9 @@ class TableSelection(TablePreview):
         cells = table[self.column]
         positions = self.positions(cells)
         if self.scope == "Table":
-            rows = [i for i in positions if i is not None]
+            rows = positions[positions != CLEARED]
             self.out = Table({name: col[rows] for name, col in table.columns.items()})
             return
-        if None in positions:
-            selected = replace_cells(cells, [i is None for i in positions], None)
-        else:
-            selected = cells[np.asarray(positions, dtype=np.intp)]
+        cleared = positions == CLEARED
+        selected = replace_cells(cells, cleared, None) if cleared.any() else cells[positions]
         self.out = Table(table.columns | {self.column: selected})

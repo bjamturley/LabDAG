@@ -431,10 +431,8 @@ def test_rejected_replacement_preserves_port_queries_and_delivery():
     graph = playing()
     source, wrong, target = graph.add(Source), graph.add(Both), graph.add(Above)
     graph.connect(source, "out", target, "value")
-    replacement = [(wrong, "out", target, "value")]
-    assert graph.resolve(target, "value", replacement) == ld.Bool
     with pytest.raises(ValueError, match="Bool -> Number input mismatch"):
-        graph.connect(*replacement[0])
+        graph.connect(wrong, "out", target, "value")
     assert graph.sources(target, "value") == [(source, "out")]
     assert graph.resolve(target, "value") == ld.Number
     source.out = 7.0

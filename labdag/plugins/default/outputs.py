@@ -22,6 +22,7 @@ from PyQt6.QtGui import QImageWriter
 from PyQt6.QtWidgets import QApplication, QStyle, QSystemTrayIcon
 
 import labdag as ld
+from labdag.files import replacement
 from labdag.media.images import ImageType
 from labdag.media.video import ImageBuffer, ImageBufferType, Mp4Recording
 from labdag.signals import SAMPLE_RATE, Signal, SignalType
@@ -282,25 +283,20 @@ class SaveTable(ld.Node):
                 self.write()
 
     def write(self):
-        self.background(partial(self.save, self.saves), self.wrote)
+        self.background(partial(self.save, self.saves), lambda _: self.wrote(), on_error=self.wrote)
 
-    def save(self, saves: deque) -> Exception | None:
-        """Runs the oldest of the saves on the worker thread, and returns its failure."""
+    def save(self, saves: deque):
+        """Runs the oldest of the saves on the worker thread."""
         with self.lock:
-            try:
-                if saves:
-                    table, path, file_format, overwrite = saves[0]
-                    self.export.save(table, path, file_format, overwrite=overwrite)
-            except Exception as error:  # noqa: BLE001 - Return the export failure to the graph thread.
-                return error
-        return None
+            if saves:
+                table, path, file_format, overwrite = saves[0]
+                self.export.save(table, path, file_format, overwrite=overwrite)
 
-    def wrote(self, error: Exception | None):
+    def wrote(self):
+        """Starts the next save once the oldest one succeeds or fails."""
         self.saves.popleft()
         if self.saves:
             self.write()
-        if error is not None:
-            raise error
 
     def stop(self):
         with self.lock:
@@ -413,14 +409,10 @@ class SaveImage(ld.Node):
             return
         if not self.path:
             raise ValueError("Missing file path.")
-        file = QSaveFile(self.path)
-        if not file.open(QIODevice.OpenModeFlag.WriteOnly):
-            raise OSError(file.errorString())
-        writer = QImageWriter(file, self.format.encode("ascii"))
-        if not writer.write(self.image):
-            raise OSError(writer.errorString())
-        if not file.commit():
-            raise OSError(file.errorString())
+        with replacement(self.path) as file:
+            writer = QImageWriter(file, self.format.encode("ascii"))
+            if not writer.write(self.image):
+                raise OSError(writer.errorString())
 
 
 class SaveVideo(ld.Node):
@@ -444,17 +436,6 @@ class SaveVideo(ld.Node):
         self.last = None
         self.recording = None
 
-    def start(self, first: ImageBuffer | None = None) -> None:
-        """Open the recording when the first frames supply their size and rate."""
-        if first is None:
-            return
-        path = self.path
-        if not path:
-            raise ValueError("Missing file path.")
-        if not self.overwrite and pathlib.Path(path).exists():
-            raise ValueError("The file exists. Turn on overwrite to replace it.")
-        self.recording = Mp4Recording(path, self.format, first.fps, first.frames, self.report)
-
     def hidden_ports(self) -> set[str]:
         return {"fps"} if self.graph.input_type(self, "frames") == ImageBufferType else set()
 
@@ -468,11 +449,7 @@ class SaveVideo(ld.Node):
         if isinstance(clip, ImageBuffer):
             fps, frames = clip.fps, clip.frames
             if not restart:
-                # Overlapping snapshots share frame objects.
-                index = len(frames)
-                while index and frames[index - 1] is not self.last:
-                    index -= 1
-                frames = frames[index:]
+                frames = frames[clip.position(self.last) + 1 :]
         else:
             fps, frames = self.fps, (clip.copy(),)
         if restart:
@@ -482,7 +459,12 @@ class SaveVideo(ld.Node):
         if not frames:
             return
         if self.recording is None:
-            self.start(ImageBuffer(frames, fps))
+            # The first frames supply the size and rate of the recording.
+            if not self.path:
+                raise ValueError("Missing file path.")
+            if not self.overwrite and pathlib.Path(self.path).exists():
+                raise ValueError("The file exists. Turn on overwrite to replace it.")
+            self.recording = Mp4Recording(self.path, self.format, fps, frames, self.report)
         elif (self.format, fps) != (self.recording.codec, self.recording.fps):
             raise ValueError("Turn on overwrite or choose a new path to change the format or frame rate.")
         else:

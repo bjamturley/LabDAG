@@ -54,7 +54,7 @@ from PyQt6.QtWidgets import (
 
 import labdag as ld
 from labdag.graph import NodeT
-from labdag.loader import ORDER
+from labdag.loader import ORDER, menu_title
 from labdag.node import Failure, Link
 from labdag.preview import form
 from labdag.types import read_record
@@ -197,6 +197,8 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         self.stroked = 0.0
         # The part of each viewport that the nodes and their handles cover, with its transform.
         self.covers: dict[QGraphicsView, tuple[QTransform, QRegion]] = {}
+        # The nodes and ties that the current mouse move drags, until Qt has moved them all.
+        self.moving: set[NodeItem | ZipTie] | None = None
 
     def wake(self):
         """Asks for one call of `run`, from any thread."""
@@ -489,7 +491,7 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
             for name in names:
                 key = parent, name
                 if key not in submenus:
-                    submenus[key] = QMenu(name.capitalize() if name.islower() else name, parent)
+                    submenus[key] = QMenu(menu_title(name), parent)
                     parent.addMenu(submenus[key])
                 parent = submenus[key]
             for cls in classes:
@@ -605,15 +607,15 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
         self.trace()
         self.edited.emit()
 
-    def trace(self, moved: QGraphicsItem | None = None):
-        """Draws wires that touch the moved item, or all wires when their routes change."""
+    def trace(self, moved: Collection[QGraphicsItem] | None = None):
+        """Draws wires that touch the moved items, or all wires when their routes change."""
         self.covers.clear()
 
         def touches(wire: Wire) -> bool:
             return (
                 moved is None
-                or wire.source.parentItem() is moved
-                or (wire.target is not None and wire.target.parentItem() is moved)
+                or wire.source.parentItem() in moved
+                or (wire.target is not None and wire.target.parentItem() in moved)
             )
 
         routes = defaultdict(list)
@@ -647,6 +649,17 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
             if not touches(wire):
                 continue
             wire.draw(wire.source.scenePos() + QPointF(LEAD * wire.source.direction, 0))
+
+    def retrace(self, *items: NodeItem | ZipTie):
+        """Draws the wires that nodes or ties bend after they move or change shape.
+
+        During a mouse move, waits until Qt has moved each dragged item.
+        """
+        if self.moving is not None:
+            self.moving.update(items)
+            return
+        self.trace(None if any(isinstance(item, ZipTie) for item in items) else items)
+        self.edited.emit()
 
     def note(self, position: QPointF):
         """Adds a note at a place, and opens it for its text."""
@@ -1047,6 +1060,18 @@ class Scene(FileDrop, ChipOperations, History, QGraphicsScene):
                 self.commit()
             self.dragging = self.begin()
         super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QGraphicsSceneMouseEvent | None) -> None:
+        """Draws the wires of the dragged items once, after Qt moves each of them."""
+        if event is None:
+            return
+        self.moving = set()
+        try:
+            super().mouseMoveEvent(event)
+        finally:
+            moved, self.moving = self.moving, None
+        if moved:
+            self.retrace(*moved)
 
     def mouseReleaseEvent(self, event: QGraphicsSceneMouseEvent | None) -> None:
         if event is None:

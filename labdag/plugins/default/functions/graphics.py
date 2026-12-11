@@ -187,16 +187,12 @@ class Overlay(GraphicsNode):
     KIND = "labdag.overlay"
     shapes = ld.Stack(shape=ld.In(ShapeType), label=ld.In(ld.Text))
 
-    def __init__(self, graph: ld.Graph) -> None:
-        super().__init__(graph)
-        self.app = None
-
     def transform(self, image: QImage) -> QImage:
         layers = [(row.key, shape, row.label) for row in self.shapes if isinstance(shape := row.shape, Point | Shape)]
         if not layers:
             return image
         if any(label for _, _, label in layers):
-            self.app = images.drawing_application()
+            images.drawing_application()
         result = Image(image.convertToFormat(QImage.Format.Format_ARGB32))
         frame = QRectF(result.rect())
         with QPainter(result) as painter:

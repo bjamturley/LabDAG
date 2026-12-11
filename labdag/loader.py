@@ -100,6 +100,11 @@ def extras() -> dict[str, tuple[str, ...]]:
     return {name: tuple(packages) for name, packages in found.items()}
 
 
+def menu_title(name: str) -> str:
+    """Capitalizes a lowercase plugin or module name for a menu. A name with a capital keeps its case."""
+    return name.capitalize() if name.islower() else name
+
+
 def describe(path: pathlib.Path) -> tuple[str | None, str]:
     """The MENU constant and the first line of the docstring of a module, without importing it."""
     try:
@@ -136,17 +141,15 @@ def optional(folder: pathlib.Path = BUNDLED) -> list[Plugin]:
             continue
         path = folder / name / "__init__.py" if module.ispkg else folder / f"{name}.py"
         menu, summary = describe(path)
-        title = menu or (name.capitalize() if name.islower() else name)
+        title = menu or menu_title(name)
         extra = name if name in available else None
         packages = available.get(name, ())
         found.append(Plugin(name, f"{package}.{name}", title, summary, extra, packages))
     for point in entry_points(group=GROUP):
-        name = point.name
-        title = name.capitalize() if name.islower() else name
         summary = ""
         if (dist := getattr(point, "dist", None)) is not None:
             summary = dist.metadata.get("Summary") or ""
-        found.append(Plugin(name, point.value, title, summary))
+        found.append(Plugin(point.name, point.value, menu_title(point.name), summary))
     return found
 
 

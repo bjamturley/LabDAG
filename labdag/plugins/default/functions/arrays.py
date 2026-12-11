@@ -8,7 +8,7 @@ from itertools import chain
 import numpy as np
 
 import labdag as ld
-from labdag.tables import Name, Table, TableType
+from labdag.tables import Name, Table, TableType, offer_names
 
 COLLECTION = ld.Array | ld.List
 SEQUENCE = COLLECTION | TableType
@@ -144,8 +144,7 @@ class Get(ld.Node):
     def update(self, _ports: set[str]):
         if isinstance(self.array, dict):
             names = tuple(name for name in self.array if isinstance(name, str))
-            chosen = names[0] if names and self.field is None else self.field
-            self.set_choices("field", names or ("",), chosen)
+            offer_names(self, "field", names)
             if names:
                 if self.field not in names:
                     raise ValueError(f"Unknown field {self.field!r}.")

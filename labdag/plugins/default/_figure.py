@@ -30,7 +30,6 @@ class FigureNode(ld.Node[FigureView]):
 
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
-        self.app = None
         self.blank = False
         self.image_size = FIGURE
 
@@ -50,9 +49,8 @@ class FigureNode(ld.Node[FigureView]):
         if not args:
             self.image = None
             return
-        self.app = drawing_application()
         image = Image(self.image_size, QImage.Format.Format_RGB32)
-        palette = self.app.palette()
+        palette = drawing_application().palette()
         image.fill(palette.base().color())
         with QPainter(image) as painter:
             self.paint(painter, image.rect(), palette, *args)

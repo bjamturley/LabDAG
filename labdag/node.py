@@ -46,7 +46,6 @@ class Node(Generic[FigureT]):
         "sent_types",
         "files",
         "locked",
-        "required_inputs",
     }
 
     def __init_subclass__(cls) -> None:
@@ -67,7 +66,6 @@ class Node(Generic[FigureT]):
         self.stack_choices: dict[tuple[str, str], tuple[tuple | dict[str, str], object]] = {}
         self.locked: set[str] = set()
         self.inputs = {name: copy.copy(port) for name, port in self.port_specs.items() if isinstance(port, In)}
-        self.required_inputs = {name for name, port in self.inputs.items() if port.is_required}
         self.outputs = {name: port for name, port in self.port_specs.items() if isinstance(port, Out)}
         # Stable row keys in display order.
         self.stacks: dict[str, list[int]] = {
@@ -130,7 +128,7 @@ class Node(Generic[FigureT]):
 
     def has_required_values(self) -> bool:
         """Return whether all required inputs hold a value."""
-        return all(self.values[name] is not None for name in self.required_inputs)
+        return all(self.values[name] is not None for name, port in self.inputs.items() if port.is_required)
 
     def set_local(self, port: str, value: object) -> None:
         """Set an input's displayed and saved value without scheduling an update."""

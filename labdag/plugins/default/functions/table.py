@@ -4,7 +4,7 @@ import numpy as np
 
 import labdag as ld
 from labdag.plugins.default.logic import TESTS, VALUE
-from labdag.tables import Name, Table, TablePreview, TableSelection, TableType
+from labdag.tables import CLEARED, Name, Table, TablePreview, TableSelection, TableType, offer_names
 
 
 class Transpose(TablePreview):
@@ -38,8 +38,7 @@ class Column(ld.Node):
     def update(self, _ports: set[str]):
         table = self.table
         names = tuple(table.columns) if table is not None else ()
-        chosen = names[0] if names and self.column is None else self.column
-        self.set_choices("column", names or ("",), chosen)
+        offer_names(self, "column", names)
         if table is None or not names:
             if self.sent:
                 self.out = None
@@ -70,7 +69,7 @@ class Sort(TableSelection):
     KIND = "labdag.sort_table"
     descending = ld.In(ld.Bool, is_required=True)
 
-    def positions(self, cells: np.ndarray) -> list[int]:
+    def positions(self, cells: np.ndarray) -> np.ndarray:
         if numeric(cells):
             absent = np.isnan(cells)
             present = np.flatnonzero(~absent)
@@ -80,7 +79,7 @@ class Sort(TableSelection):
                 order = (len(keys) - 1 - np.argsort(keys[::-1], kind="stable"))[::-1]
             else:
                 order = np.argsort(keys, kind="stable")
-            return [*present[order].tolist(), *np.flatnonzero(absent).tolist()]
+            return np.concatenate((present[order], np.flatnonzero(absent)))
         present, absent = [], []
         for i, cell in enumerate(cells):
             (absent if missing(cell) else present).append(i)
@@ -88,7 +87,7 @@ class Sort(TableSelection):
             present.sort(key=cells.__getitem__, reverse=self.descending)
         except (TypeError, ValueError) as error:
             raise ValueError(f"The selected cells must contain comparable values: {error}") from error
-        return present + absent
+        return np.array(present + absent, dtype=np.intp)
 
 
 class Filter(TableSelection):
@@ -101,10 +100,9 @@ class Filter(TableSelection):
     test = ld.In(ld.Text, "=", choices=tuple(TESTS), is_required=True)
     value = ld.In(VALUE)
 
-    def positions(self, cells: np.ndarray) -> list[int | None]:
+    def positions(self, cells: np.ndarray) -> np.ndarray:
         compare = TESTS[self.test]
         if numeric(cells) and isinstance(self.value, int | float):
-            indexes = np.arange(len(cells)).astype(object)
-            indexes[np.isnan(cells) | ~compare(cells, self.value)] = None
-            return indexes.tolist()
-        return [i if not missing(cell) and compare(cell, self.value) else None for i, cell in enumerate(cells)]
+            return np.where(np.isnan(cells) | ~compare(cells, self.value), CLEARED, np.arange(len(cells)))
+        kept = (i if not missing(cell) and compare(cell, self.value) else CLEARED for i, cell in enumerate(cells))
+        return np.fromiter(kept, dtype=np.intp, count=len(cells))

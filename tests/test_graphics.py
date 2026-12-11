@@ -85,6 +85,7 @@ def test_difference_compares_rgb_to_a_reference_and_keeps_video_position(tmp_pat
     assert isinstance(clip, Video)
     difference = clip.image
     assert difference is not None
+    assert isinstance(node.value, Video)
     assert (clip.path, clip.position) == (node.value.path, 2.5)
     np.testing.assert_array_equal(pixels(difference), expected)
     graph.pause()

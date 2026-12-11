@@ -1275,6 +1275,7 @@ def test_video_file_plays_through_a_wire_to_an_image_input(tmp_path: pathlib.Pat
             with pytest.raises(ValueError, match="Image -> Video"):
                 scene.graph.set_file(node, "value", str(still))
             assert node.files["value"] == str(path)
+            assert isinstance(node.value, Clip)
             assert node.value.path == path
             node.width = 3
             scene.graph.flush()

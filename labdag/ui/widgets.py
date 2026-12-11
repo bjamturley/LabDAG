@@ -178,6 +178,8 @@ class Viewer(QLineEdit):
     def display(self, value: object):
         self.setText(form(value))
         self.setCursorPosition(0)
+        # A number fills one line, so the first row gives the height of every row.
+        self.list.setUniformItemSizes(isinstance(value, np.ndarray) and value.dtype.kind in "biuf")
         self.items.show(value)
 
     def mousePressEvent(self, _event: QMouseEvent | None) -> None:

@@ -127,16 +127,22 @@ class ChipOperations:
 
     def joined(self: Scene) -> bool:
         """Return whether the selection contains at least two items in one connected group."""
-        picked = self.selected_nodes()
+        picked = set(self.selected_nodes())
         if len(picked) <= 1:
             return False
         home = {node: element for node in self.graph.nodes for element in [node, *self.path(node)] if element in picked}
-        groups = {element: {element} for element in picked}
+        neighbors: dict[Element, set[Element]] = {element: set() for element in picked}
         for source, _, target, _ in self.graph.links:
             if source in home and target in home:
-                merged = groups[home[source]] | groups[home[target]]
-                groups.update(dict.fromkeys(merged, merged))
-        return len(groups[picked[0]]) == len(picked)
+                neighbors[home[source]].add(home[target])
+                neighbors[home[target]].add(home[source])
+        start = next(iter(picked))
+        reached, frontier = {start}, [start]
+        while frontier:
+            for element in neighbors[frontier.pop()] - reached:
+                reached.add(element)
+                frontier.append(element)
+        return len(reached) == len(picked)
 
     def chosen(self: Scene) -> Chip | None:
         """Finds the chip to save: the one selected item, or else the level of the canvas."""

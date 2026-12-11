@@ -10,15 +10,15 @@ import os
 import pathlib
 import pickle
 import sqlite3
-from collections.abc import Generator, Iterable, Iterator, Sequence
-from contextlib import closing, contextmanager
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import closing
 from datetime import date, time
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING
 
 import numpy as np
-from PyQt6.QtCore import QIODevice, QSaveFile
 
+from labdag.files import replacement
 from labdag.geometry import Point
 from labdag.signals import Signal
 from labdag.tables import Table, sql_identifier
@@ -98,19 +98,6 @@ def fingerprints(table: Table, count: int, file_format: str) -> tuple[bytes, ...
             column_bytes = np.ascontiguousarray(prefix).view(np.uint8)
         digests.append(hashlib.sha256(column_bytes).digest())
     return tuple(digests)
-
-
-@contextmanager
-def replacement(path: pathlib.Path) -> Generator[int]:
-    """Yields the descriptor of a new file that replaces the file at path when the block ends."""
-    file = QSaveFile(str(path))
-    if not file.open(QIODevice.OpenModeFlag.WriteOnly):
-        raise OSError(file.errorString())
-    yield file.handle()
-    # The commit holds the GIL. This sync lets other threads run while the disk takes the data.
-    os.fsync(file.handle())
-    if not file.commit():
-        raise OSError(file.errorString())
 
 
 def verify_prefix(
@@ -290,8 +277,8 @@ class TableExport:
     def write_csv(self, table: Table, path: pathlib.Path, start: int | None, *, overwrite: bool, archived: int):
         if overwrite:
             with (
-                replacement(path) as handle,
-                open(handle, "w", encoding="utf-8", newline="", closefd=False) as stream,
+                replacement(path) as file,
+                open(file.handle(), "w", encoding="utf-8", newline="", closefd=False) as stream,
             ):
                 writer = csv.writer(stream)
                 if table.columns or len(table):
@@ -366,7 +353,7 @@ class TableExport:
             self.write_excel_row(sheet, 1, tuple(table.columns))
         for index, row in enumerate(rows(table, start), archived + start + 2):
             self.write_excel_row(sheet, index, row)
-        with replacement(path) as handle, open(handle, "wb", closefd=False) as stream:
+        with replacement(path) as file, open(file.handle(), "wb", closefd=False) as stream:
             self.book.save(stream)
 
     @staticmethod

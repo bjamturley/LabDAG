@@ -14,7 +14,7 @@ from numbers import Real
 from typing import IO, TYPE_CHECKING, NoReturn, cast
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QGuiApplication, QPainter
+from PyQt6.QtGui import QPainter
 
 import labdag as ld
 from labdag.geometry import BoxType, PointType, ShapeType
@@ -138,7 +138,6 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
 
     def __init__(self, graph: ld.Graph):
         super().__init__(graph)
-        self.app: QGuiApplication | None = None
         self.dropped = 0
         # Runs the reads of the current worker.
         self.executor: ThreadPoolExecutor | None = None
@@ -326,7 +325,7 @@ class MouseLite(ImagePreview, ld.Node[ImageView]):
             if record is not None and isinstance(label := row.label, str) and label
         ]
         if labels:
-            self.app = drawing_application()
+            drawing_application()
             with QPainter(annotated) as painter:
                 for label, box in labels:
                     draw_label(painter, annotated, box.left(), box.bottom(), label, Qt.GlobalColor.white)

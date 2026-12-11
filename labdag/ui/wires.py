@@ -35,8 +35,7 @@ class Wire(QGraphicsPathItem):
     def __init__(self, source: Port, target: Port | None = None):
         super().__init__()
         self.source, self.target = source, target
-        self.solid = QPen(source.brush().color(), 2)
-        self.setPen(self.solid)
+        self.setPen(QPen(source.brush().color(), 2))
         self.setZValue(-1)
         self.sections: list[tuple[int, QPainterPath]] = []
         # The time at which the dashes stop, and their offset while they run.
@@ -186,6 +185,5 @@ class ZipTie(QGraphicsPathItem):
 
     def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: object) -> object:
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged and self.scene() is not None:
-            self.editor.trace()
-            self.editor.edited.emit()
+            self.editor.retrace(self)
         return super().itemChange(change, value)

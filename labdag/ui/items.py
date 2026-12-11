@@ -715,8 +715,7 @@ class NodeItem(QGraphicsItem):
         with self.editor.edit():
             self.look["flipped"] = flipped
         self.arrange()
-        self.editor.trace(self)
-        self.editor.edited.emit()
+        self.editor.retrace(self)
 
     def toggle_minimized(self):
         with self.editor.edit():
@@ -758,8 +757,7 @@ class NodeItem(QGraphicsItem):
         self.look["size"] = [target.width(), target.height()]
         self.fit_panel()
         self.arrange()
-        self.editor.trace(self)
-        self.editor.edited.emit()
+        self.editor.retrace(self)
 
     def boundingRect(self) -> QRectF:
         return self.outline.boundingRect().adjusted(-1, -1, 1, 1)
@@ -824,8 +822,7 @@ class NodeItem(QGraphicsItem):
         if change == changes.ItemPositionChange and isinstance(value, QPointF) and self.scene() is not None:
             return self.editor.grid(value)
         if change == changes.ItemScenePositionHasChanged and self.editor.node_items.get(self.node) is self:
-            self.editor.trace(self)
-            self.editor.edited.emit()
+            self.editor.retrace(self)
         return super().itemChange(change, value)
 
 
