@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import ceil, floor, isclose, log
+from numbers import Real
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import QSignalBlocker, Qt
@@ -17,8 +18,13 @@ if TYPE_CHECKING:
 
     from pypylon import pylon
 
+# The decimal places of the frame rate limits that the editor offers. The lower limit rounds up
+# and the upper limit rounds down, so both stay inside the range that the camera accepts.
+FRAME_RATE_LOW_DECIMALS = 6
+FRAME_RATE_HIGH_DECIMALS = 4
 
-class CameraChoice(ld.In):
+
+class CameraChoice(ld.In[str | None]):
     """Keep settings loadable before the selected camera has been queried."""
 
     def restore(self, value: object) -> str:
@@ -74,17 +80,17 @@ class Limits:
         return bounds
 
 
-class CameraNumber(ld.In):
+class CameraNumber(ld.In[float | None]):
     limits: Limits | None = None
 
-    def check(self, value: float) -> None:
-        if value == -1 or self.limits is None:
+    def check(self, value: object) -> None:
+        if value == -1 or self.limits is None or not isinstance(value, Real):
             return
-        limits = self.limits
-        if not limits.low <= value <= limits.high:
+        number, limits = float(value), self.limits
+        if not limits.low <= number <= limits.high:
             raise ValueError(f"{self.name} expects {limits.label()}.")
         if limits.step:
-            steps = (value - limits.low) / limits.step
+            steps = (number - limits.low) / limits.step
             if not isclose(steps, round(steps), abs_tol=1e-8):
                 raise ValueError(f"{self.name} expects {limits.label()}.")
 
@@ -145,7 +151,7 @@ class CameraNumber(ld.In):
             reset.setEnabled(not using_camera)
             if using_camera:
                 value = limits.current if limits else None
-                if value is not None and self.name == "frame_rate":
+                if limits is not None and value is not None and self.name == "frame_rate":
                     value = min(limits.high, max(limits.low, round(value, 4)))
             edit.setPlaceholderText("Camera" if using_camera else "")
             if isinstance(value, float):
@@ -164,14 +170,13 @@ class CameraNumber(ld.In):
                 label.setText(limits.label() + (" · log scale" if logarithmic else ""))
             with QSignalBlocker(slider):
                 slider.setRange(0, round(span / limits.step) if limits.step and not logarithmic else 10000)
-                if value is None:
-                    value = limits.low
+                number = value if isinstance(value, int | float) else limits.low
                 if span > 0 and not slider.isSliderDown():
-                    value = min(limits.high, max(limits.low, value))
+                    number = min(limits.high, max(limits.low, number))
                     fraction = (
-                        log(value / limits.low) / log(limits.high / limits.low)
+                        log(number / limits.low) / log(limits.high / limits.low)
                         if logarithmic
-                        else ((value - limits.low) / span)
+                        else ((number - limits.low) / span)
                     )
                     slider.setValue(round(fraction * slider.maximum()))
 
@@ -183,11 +188,11 @@ class FrameRate:
     """An acquisition rate limit for the duration of a continuous capture."""
 
     def __init__(self, camera: pylon.InstantCamera) -> None:
-        from pypylon import genicam  # noqa: PLC0415 - Optional SDK.
+        from pypylon import genicam
 
         nodes = camera.GetNodeMap()
 
-        def readable(*names: str) -> object | None:
+        def readable(*names: str) -> pylon.FloatParameter | None:
             for name in names:
                 node = nodes.GetNode(name)
                 if genicam.IsReadable(node):
@@ -195,7 +200,8 @@ class FrameRate:
             return None
 
         self.control = readable("AcquisitionFrameRate", "AcquisitionFrameRateAbs")
-        self.enable = readable("AcquisitionFrameRateEnable")
+        enable = nodes.GetNode("AcquisitionFrameRateEnable")
+        self.enable: pylon.BooleanParameter | None = enable if genicam.IsReadable(enable) else None
         self.result = readable("BslResultingAcquisitionFrameRate", "ResultingFrameRate", "ResultingFrameRateAbs")
         self.original = self.control.Value if self.control is not None else None
         self.enabled = self.enable.Value if self.enable is not None else None
@@ -213,7 +219,7 @@ class FrameRate:
             capped = self.enable.Value
             # Keep editor discovery read-only. During capture setup, measure without
             # a pre-existing rate limit and immediately put that limit back.
-            uncapped = capped and measure and self.enable.TrySetValue(False)  # noqa: FBT003
+            uncapped = capped and measure and self.enable.TrySetValue(False)
             try:
                 if not capped or uncapped:
                     actual = self.result.Value
@@ -224,9 +230,10 @@ class FrameRate:
             finally:
                 if uncapped:
                     self.enable.Value = True
-        if not step and high - low > 0.001:  # noqa: PLR2004 - Display usable endpoints within the SDK bounds.
-            low = ceil(low * 1e6) / 1e6
-            high = floor(high * 1e4) / 1e4
+        # Rounding inward keeps low below high in a range wider than both rounding steps.
+        if not step and high - low > 10**-FRAME_RATE_LOW_DECIMALS + 10**-FRAME_RATE_HIGH_DECIMALS:
+            low = ceil(low * 10**FRAME_RATE_LOW_DECIMALS) / 10**FRAME_RATE_LOW_DECIMALS
+            high = floor(high * 10**FRAME_RATE_HIGH_DECIMALS) / 10**FRAME_RATE_HIGH_DECIMALS
         return Limits(low, high, step, current)
 
     def set_rate(self, rate: float) -> None:
@@ -241,7 +248,7 @@ class FrameRate:
         self.control.Value = rate
 
     def restore(self) -> None:
-        if self.changed:
+        if self.changed and self.control is not None:
             self.control.Value = self.original
             if self.enable is not None:
                 self.enable.Value = self.enabled
@@ -259,7 +266,7 @@ class Features:
 
     @classmethod
     def read(cls, camera: pylon.InstantCamera) -> Features:
-        from pypylon import genicam  # noqa: PLC0415 - Optional SDK.
+        from pypylon import genicam
 
         nodes = camera.GetNodeMap()
 

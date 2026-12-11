@@ -23,7 +23,9 @@ def test_audio_file_preserves_samples_rate_and_channels(tmp_path: pathlib.Path, 
         samples = np.column_stack((samples, -samples))
     path = tmp_path / "clip.wav"
     sf.write(path, samples, 32000, subtype="FLOAT")
-    clip = SignalType.load_file(str(path))
+    load = SignalType.load_file
+    assert load is not None
+    clip = load(str(path))
     assert clip.sample_rate == 32000
     np.testing.assert_array_equal(clip.samples, samples, strict=True)
     restored = pickle.loads(pickle.dumps(clip))  # noqa: S301 - The test reads records it just wrote.
@@ -41,6 +43,7 @@ def test_signal_object_passes_signals_and_applies_rate_to_arrays():
     graph.play()
     graph.flush()
     clip = receiver.sent["out"]
+    assert isinstance(clip, Signal)
     assert clip is source.sent["out"]
     assert clip.sample_rate == 8000
     np.testing.assert_array_equal(clip.samples, source.value)
@@ -77,14 +80,19 @@ def test_signal_object_restores_file_after_save_and_disconnect(tmp_path: pathlib
     saved = graph.dump()
     graph = Graph()
     source, receiver = graph.load(saved, [SignalNode])
+    assert isinstance(source, SignalNode)
     graph.play()
     source.value = np.ones(3, np.float32)
     graph.flush()
-    assert receiver.sent["out"].sample_rate == 48000
+    wired = receiver.sent["out"]
+    assert isinstance(wired, Signal)
+    assert wired.sample_rate == 48000
     graph.disconnect(source, "out", receiver, "value")
     graph.flush()
-    assert receiver.sent["out"].sample_rate == 22050
-    np.testing.assert_array_equal(receiver.sent["out"].samples, [0.5, -0.25])
+    restored = receiver.sent["out"]
+    assert isinstance(restored, Signal)
+    assert restored.sample_rate == 22050
+    np.testing.assert_array_equal(restored.samples, [0.5, -0.25])
     graph.set_file(receiver, "value", "")
     graph.flush()
     assert receiver.sent["out"] is None
@@ -104,7 +112,9 @@ def test_signal_names_its_channels_and_gives_an_array_input_its_samples():
     source.value = stereo
     graph.play()
     graph.flush()
-    assert gain.sent["out"].channels == ("left", "right")
-    assert isinstance(mean.array, np.ndarray)
+    gained = gain.sent["out"]
+    assert isinstance(gained, Signal)
+    assert gained.channels == ("left", "right")
+    assert isinstance(mean.values["array"], np.ndarray)
     assert mean.sent["out"] == 1
     graph.pause()

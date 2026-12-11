@@ -39,14 +39,14 @@ def set_enabled_plugins(names: set[str]):
 class PluginDialog(QDialog):
     """Enable or disable optional plugins and install their missing dependencies."""
 
-    changed = pyqtSignal()
+    changed = pyqtSignal(arguments=[])
 
-    def __init__(self, parent: QWidget = None, failed: dict[str, str] | None = None):
+    def __init__(self, parent: QWidget | None = None, failed: dict[str, str] | None = None):
         super().__init__(parent)
         self.setWindowTitle("Plugins")
         self.failed = failed if failed is not None else {}
-        self.process = None
-        self.rows = {}
+        self.process: QProcess | None = None
+        self.rows: dict[str, tuple[QLabel, QLabel, QLabel, QPushButton]] = {}
         layout = QVBoxLayout(self)
         self.grid = QGridLayout()
         self.grid.setColumnStretch(1, 1)
@@ -55,11 +55,14 @@ class PluginDialog(QDialog):
         self.grid.setVerticalSpacing(8)
         page = QWidget()
         page.setLayout(self.grid)
-        scroll = QScrollArea(widgetResizable=True)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setWidget(page)
         layout.addWidget(scroll)
-        self.output = QPlainTextEdit(readOnly=True, maximumBlockCount=500)
+        self.output = QPlainTextEdit()
+        self.output.setReadOnly(True)
+        self.output.setMaximumBlockCount(500)
         self.output.setFixedHeight(120)
         self.output.hide()
         layout.addWidget(self.output)
@@ -80,8 +83,7 @@ class PluginDialog(QDialog):
 
     def refresh(self):
         """Lists the plugins again, with the state of each."""
-        while self.grid.count():
-            item = self.grid.takeAt(0)
+        while (item := self.grid.takeAt(0)) is not None:
             if widget := item.widget():
                 widget.deleteLater()
         self.rows.clear()
@@ -141,6 +143,8 @@ class PluginDialog(QDialog):
         self.set_plugin_enabled(plugin, is_enabled=True)
 
     def read(self):
+        if self.process is None:
+            return
         output = bytes(self.process.readAllStandardOutput()).decode("utf-8", "replace")
         if output:
             self.output.appendPlainText(output.rstrip("\n"))

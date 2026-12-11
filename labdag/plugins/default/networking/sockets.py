@@ -5,124 +5,18 @@ from __future__ import annotations
 import asyncio
 import socket
 import ssl
-import threading
-from collections.abc import Callable
 from functools import partial
-from queue import Full, Queue
 
 import labdag as ld
 
-from . import CLIENT_TIMEOUT_SECONDS, port_number, publish
+from . import CLIENT_TIMEOUT_SECONDS, port_number
+from ._sessions import Packet, SocketNode, SocketSession
 
 MENU = "networking"
 FORMATS = ("Text", "Hex")
 
 
-class SocketSession:
-    """Owns the network loop and the socket for one node configuration."""
-
-    def __init__(self, node: TCP | UDP, settings: tuple):
-        self.node = node
-        self.settings = settings
-        self.link = None
-        self.outbox = Queue(maxsize=ld.BACKLOG)
-        self.wake = asyncio.Event()
-        self.lock = threading.Lock()
-        self.loop = None
-        self.thread = threading.Thread(target=self.run, daemon=True)
-
-    def run(self):
-        try:
-            with asyncio.Runner(loop_factory=asyncio.SelectorEventLoop) as runner:
-                with self.lock:
-                    if self.node.session is not self:
-                        return
-                    self.loop = runner.get_loop()
-                self.loop.create_task(self.receive())
-                self.loop.create_task(self.send())
-                self.loop.run_forever()
-        except Exception as error:  # noqa: BLE001 - Report socket worker failures to the graph.
-            self.fail(error)
-
-    async def receive(self):
-        try:
-            if self.node.session is self:
-                await self.node.receive(self, *self.settings)
-        except Exception as error:  # noqa: BLE001 - Report socket worker failures to the graph.
-            self.fail(error)
-
-    def queue(self, action: Callable):
-        self.node.post(action, active=lambda: self.node.session is self)
-
-    def emit(self, **outputs: object):
-        self.queue(partial(publish, self.node, **outputs))
-
-    def fail(self, error: Exception):
-        self.queue(partial(self.node.report, error))
-
-    def enqueue(self, packet: tuple):
-        try:
-            self.outbox.put_nowait(packet)
-        except Full:
-            raise ValueError("The send queue is full.") from None
-        with self.lock:
-            if self.loop is not None:
-                self.loop.call_soon_threadsafe(self.wake.set)
-
-    async def send(self):
-        while self.node.session is self:
-            if self.outbox.empty():
-                await self.wake.wait()
-                self.wake.clear()
-                continue
-            peer, data = self.outbox.get_nowait()
-            try:
-                await self.node.write(self, peer, data)
-            except Exception as error:  # noqa: BLE001 - Report socket worker failures to the graph.
-                self.fail(error)
-
-    def close(self):
-        with self.lock:
-            if self.loop is None:
-                return
-            self.loop.call_soon_threadsafe(self.loop.stop)
-        self.thread.join()
-
-
-class SocketNode:
-    def __init__(self, graph: ld.Graph) -> None:
-        super().__init__(graph)
-        self.session = None
-        self.settings = None
-
-    def start(self):
-        settings = self.socket_settings() if self.enabled else ()
-        self.stop()
-        self.settings = settings
-        self.bound_port = None
-        if "connected" in self.outputs:
-            self.connected = False
-        if settings:
-            self.session = SocketSession(self, settings)
-            self.session.thread.start()
-
-    def update(self, ports: set[str]):
-        settings = self.socket_settings() if self.enabled else ()
-        if self.settings != settings:
-            self.graph.call(self.start)
-        if "send" in ports:
-            if self.session is None:
-                raise ValueError("Enable the socket before sending.")
-            data = bytes.fromhex(self.payload) if self.format == "Hex" else self.payload.encode()
-            self.session.enqueue(self.packet(data))
-
-    def stop(self):
-        if self.session is not None:
-            session, self.session = self.session, None
-            session.close()
-
-
-class TCP(SocketNode, ld.Node):
+class TCP(SocketNode[asyncio.StreamWriter]):
     """Connect to a TCP device or listen for one client at a time.
 
     Text sends UTF-8 lines with LF and accepts LF or CRLF. Hex sends exact bytes and
@@ -136,7 +30,7 @@ class TCP(SocketNode, ld.Node):
     host = ld.In(ld.Text, "127.0.0.1")
     port = ld.In(ld.Number, 9000)
     tls = ld.In(ld.Bool)
-    format = ld.In(ld.Text, "Text", choices=FORMATS)
+    format = ld.In(ld.Text, "Text", choices=FORMATS, is_required=True)
     payload = ld.In(ld.Text)
     send = ld.In(ld.Trigger)
     connected = ld.Out(ld.Bool)
@@ -144,23 +38,28 @@ class TCP(SocketNode, ld.Node):
     out = ld.Out(ld.Text)
     received = ld.Out(ld.Trigger)
 
-    def hidden_ports(self):
+    def hidden_ports(self) -> set[str]:
         return {"tls"} if self.mode == "Listen" else set()
 
-    def socket_settings(self):
+    def start(self):
+        self.connected = False
+        super().start()
+
+    def socket_settings(self) -> tuple:
         return self.mode, self.host, self.port, self.tls and self.mode == "Client", self.format
 
-    def packet(self, data: bytes):
-        peer = self.session.link
+    def packet(self, session: SocketSession[asyncio.StreamWriter], data: bytes) -> Packet:
+        peer = session.link
         if peer is None:
             raise ValueError("Connect to a peer before sending.")
-        return peer, data + b"\n" if self.format == "Text" else data
+        return partial(self.write, peer, data + b"\n" if self.format == "Text" else data)
 
-    async def write(self, _session: SocketSession, peer: asyncio.StreamWriter, data: bytes):
+    async def write(self, peer: asyncio.StreamWriter, data: bytes):
         peer.write(data)
         await peer.drain()
 
-    async def receive(self, session: SocketSession, mode: str, host: str, port: int, tls: bool, fmt: str):  # noqa: FBT001 - The socket session unpacks the connection settings.
+    async def receive(self, session: SocketSession[asyncio.StreamWriter], settings: tuple) -> None:
+        mode, host, port, tls, fmt = settings
         if mode == "Client":
             reader, writer = await asyncio.wait_for(
                 asyncio.open_connection(host, port_number(port), ssl=ssl.create_default_context() if tls else None),
@@ -169,18 +68,21 @@ class TCP(SocketNode, ld.Node):
             await self.exchange(session, reader, writer, fmt)
             return
         with socket.create_server((host, port_number(port, local=True))) as listener:
-            listener.setblocking(False)  # noqa: FBT003 - socket.setblocking takes a positional flag.
+            listener.setblocking(False)
             listen_port = listener.getsockname()[1]
             session.emit(bound_port=listen_port)
+            loop = asyncio.get_running_loop()
             while True:
-                peer, _ = await session.loop.sock_accept(listener)
+                peer, _ = await loop.sock_accept(listener)
                 reader, writer = await asyncio.open_connection(sock=peer)
                 try:
                     await self.exchange(session, reader, writer, fmt, listen_port)
                 except (OSError, ValueError) as error:
                     session.fail(error)
 
-    def connection(self, session: SocketSession, writer: asyncio.StreamWriter, port: int):
+    def connection(
+        self, session: SocketSession[asyncio.StreamWriter], writer: asyncio.StreamWriter | None, port: int | None
+    ):
         """Select the peer for sends on the graph turn that reports the connection."""
         session.link = writer
         self.bound_port = port
@@ -188,7 +90,7 @@ class TCP(SocketNode, ld.Node):
 
     async def exchange(
         self,
-        session: SocketSession,
+        session: SocketSession[asyncio.StreamWriter],
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         fmt: str,
@@ -208,7 +110,7 @@ class TCP(SocketNode, ld.Node):
             await writer.wait_closed()
 
 
-class UDP(SocketNode, ld.Node):
+class UDP(SocketNode[socket.socket]):
     """Send one datagram per trigger and receive datagrams on the same IPv4 socket.
 
     Host and port select the destination. Local port zero lets the OS choose a port.
@@ -221,7 +123,7 @@ class UDP(SocketNode, ld.Node):
     local_port = ld.In(ld.Number, 0)
     host = ld.In(ld.Text, "127.0.0.1")
     port = ld.In(ld.Number, 9000)
-    format = ld.In(ld.Text, "Text", choices=FORMATS)
+    format = ld.In(ld.Text, "Text", choices=FORMATS, is_required=True)
     payload = ld.In(ld.Text)
     send = ld.In(ld.Trigger)
     bound_port = ld.Out(ld.Number)
@@ -230,27 +132,31 @@ class UDP(SocketNode, ld.Node):
     out = ld.Out(ld.Text)
     received = ld.Out(ld.Trigger)
 
-    def socket_settings(self):
+    def socket_settings(self) -> tuple:
         return self.local_host, self.local_port, self.format
 
-    def packet(self, data: bytes):
-        return (self.host, port_number(self.port)), data
+    def packet(self, session: SocketSession[socket.socket], data: bytes) -> Packet:
+        return partial(self.write, session, (self.host, port_number(self.port)), data)
 
-    async def write(self, session: SocketSession, address: tuple[str, int], data: bytes):
-        if session.link is None:
+    async def write(self, session: SocketSession[socket.socket], address: tuple[str | None, int], data: bytes):
+        link = session.link
+        if link is None:
             raise ValueError("Bind a local UDP socket before sending.")
-        addresses = await session.loop.getaddrinfo(*address, family=socket.AF_INET, type=socket.SOCK_DGRAM)
-        await session.loop.sock_sendto(session.link, data, addresses[0][4])
+        loop = asyncio.get_running_loop()
+        addresses = await loop.getaddrinfo(*address, family=socket.AF_INET, type=socket.SOCK_DGRAM)
+        await loop.sock_sendto(link, data, addresses[0][4])
 
-    async def receive(self, session: SocketSession, host: str, port: int, fmt: str):
+    async def receive(self, session: SocketSession[socket.socket], settings: tuple) -> None:
+        host, port, fmt = settings
+        loop = asyncio.get_running_loop()
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as link:
             link.bind((host, port_number(port, local=True)))
-            link.setblocking(False)  # noqa: FBT003 - asyncio requires a nonblocking socket.
+            link.setblocking(False)
             session.link = link
             try:
                 session.emit(bound_port=link.getsockname()[1])
                 while True:
-                    data, (sender, port) = await session.loop.sock_recvfrom(link, 65535)
+                    data, (sender, port) = await loop.sock_recvfrom(link, 65535)
                     try:
                         value = data.decode() if fmt == "Text" else data.hex(" ")
                     except UnicodeDecodeError as error:

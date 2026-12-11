@@ -8,15 +8,16 @@ from PyQt6.QtCore import Qt
 from scipy import stats
 
 import labdag as ld
-from labdag.graph import Graph
+from labdag.graph import Graph, NodeT
 from labdag.node import Node
+from labdag.plugins.default._stats import Outcome
 from labdag.plugins.default.functions import stats as nodes
 from labdag.plugins.default.objects import Array, List
 from labdag.tables import Table
 from labdag.ui.window import Window
 
 
-def run(kind: type, *, failed: Callable | None = None, **inputs: object):
+def run(kind: type[NodeT], *, failed: Callable | None = None, **inputs: object) -> NodeT:
     graph = Graph(failed=failed)
     node = graph.add(kind)
     for name, value in inputs.items():
@@ -26,7 +27,7 @@ def run(kind: type, *, failed: Callable | None = None, **inputs: object):
     return node
 
 
-def assert_test(node: Node, result: object):
+def assert_test(node: Node, result: Outcome):
     assert not node.graph.failures()
     assert node.sent == pytest.approx({"statistic": result.statistic, "p_value": result.pvalue})
 
@@ -44,6 +45,7 @@ def test_stats_search_adds_nodes_from_the_functions_menu():
         window.search.match(query)
         assert window.search.results.count() == 1
         match = window.search.results.item(0)
+        assert match is not None
         assert match.text() == title
         assert match.data(Qt.ItemDataRole.AccessibleDescriptionRole) == "Functions / Stats"
         window.search.choose(match)
@@ -55,11 +57,14 @@ def test_stats_search_adds_nodes_from_the_functions_menu():
 def test_percentiles_and_sd_recompute_on_the_same_wire():
     graph = Graph()
     source, percentile, rank, sd = (
-        graph.add(kind) for kind in (List, nodes.Percentile, nodes.PercentileRank, nodes.StandardDeviation)
+        graph.add(List),
+        graph.add(nodes.Percentile),
+        graph.add(nodes.PercentileRank),
+        graph.add(nodes.StandardDeviation),
     )
     for node in (percentile, rank, sd):
         graph.connect(source, "out", node, "array")
-    source.value = [[1, 2], [2, 7]]
+    graph.send(source, "value", [[1, 2], [2, 7]])
     rank.score = 2
     graph.play()
     graph.flush()
@@ -120,7 +125,7 @@ def test_correlation_coefficient_and_directional_p_value(method: str, reference:
         ),
         (
             nodes.PairedTTest,
-            {"first_sample": np.uint8(FIRST_SAMPLE), "second_sample": np.uint8(SECOND_SAMPLE)},
+            {"first_sample": np.array(FIRST_SAMPLE, np.uint8), "second_sample": np.array(SECOND_SAMPLE, np.uint8)},
             stats.ttest_rel(FIRST_SAMPLE, SECOND_SAMPLE),
         ),
         (
@@ -131,8 +136,8 @@ def test_correlation_coefficient_and_directional_p_value(method: str, reference:
         (
             nodes.WilcoxonSignedRank,
             {
-                "first_sample": np.uint8(FIRST_SAMPLE),
-                "second_sample": np.uint8(SECOND_SAMPLE),
+                "first_sample": np.array(FIRST_SAMPLE, np.uint8),
+                "second_sample": np.array(SECOND_SAMPLE, np.uint8),
                 "alternative": "less",
             },
             stats.wilcoxon(FIRST_SAMPLE, SECOND_SAMPLE, alternative="less"),
@@ -171,7 +176,7 @@ def test_correlation_coefficient_and_directional_p_value(method: str, reference:
         ),
     ],
 )
-def test_hypothesis_tests(kind: type, inputs: dict, result: object):
+def test_hypothesis_tests(kind: type[Node], inputs: dict, result: Outcome):
     assert_test(run(kind, **inputs), result)
 
 
@@ -198,7 +203,9 @@ def test_hypothesis_tests(kind: type, inputs: dict, result: object):
         ),
     ],
 )
-def test_all_group_rows_contribute(kind: type, settings: dict, result: object):
+def test_all_group_rows_contribute(
+    kind: type[nodes.OneWayANOVA | nodes.KruskalWallis | nodes.Friedman | nodes.Levene], settings: dict, result: Outcome
+):
     node = run(kind, **settings)
     if len(node.groups) == 2:
         node.graph.push(node, "groups")
@@ -233,7 +240,7 @@ def test_all_group_rows_contribute(kind: type, settings: dict, result: object):
         (nodes.BinomialTest, {"successes": 0.5, "trials": 1}, "whole numbers"),
     ],
 )
-def test_invalid_data_clears_the_result_and_reports_the_error(kind: type, inputs: dict, error: str):
+def test_invalid_data_clears_the_result_and_reports_the_error(kind: type[Node], inputs: dict, error: str):
     errors = []
     node = run(kind, failed=errors.append, **inputs)
     assert errors == [node.graph.failures()[node, "update"]]
@@ -244,19 +251,20 @@ def test_invalid_data_clears_the_result_and_reports_the_error(kind: type, inputs
 def test_paired_results_clear_on_error_and_recover_through_wires():
     errors = []
     graph = Graph(failed=errors.append)
-    first, second, test = (graph.add(kind) for kind in (Array, List, nodes.PairedTTest))
+    first, second, test = graph.add(Array), graph.add(List), graph.add(nodes.PairedTTest)
     graph.connect(first, "out", test, "first_sample")
     graph.connect(second, "out", test, "second_sample")
-    first.value, second.value = np.array(FIRST_SAMPLE), list(SECOND_SAMPLE)
+    graph.send(first, "value", np.array(FIRST_SAMPLE))
+    graph.send(second, "value", list(SECOND_SAMPLE))
     graph.play()
     graph.flush()
     assert_test(test, stats.ttest_rel(FIRST_SAMPLE, SECOND_SAMPLE))
-    second.value = [3, 1]
+    graph.send(second, "value", [3, 1])
     graph.flush()
     assert test.sent == {"statistic": None, "p_value": None}
     failure = graph.failures()[test, "update"]
     assert "same length" in failure
-    second.value = THIRD_SAMPLE
+    graph.send(second, "value", THIRD_SAMPLE)
     graph.flush()
     assert_test(test, stats.ttest_rel(FIRST_SAMPLE, THIRD_SAMPLE))
     graph.disconnect(second, "out", test, "second_sample")

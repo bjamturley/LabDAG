@@ -20,6 +20,7 @@ def test_editor_finds_text_nodes_by_name():
         window.search.match(cls.__name__)
         assert window.search.results.count() == 1
         item = window.search.results.item(0)
+        assert item is not None
         assert item.data(Qt.ItemDataRole.AccessibleDescriptionRole) == "Functions / Text"
         window.search.choose(item)
         assert type(window.scene.graph.nodes[-1]) is cls
@@ -29,7 +30,7 @@ def test_editor_finds_text_nodes_by_name():
 def test_serial_fields_reach_numeric_nodes():
     errors = []
     graph = Graph(failed=errors.append)
-    serial, split, get, convert = (graph.add(cls) for cls in (Serial, Split, Get, Convert))
+    serial, split, get, convert = graph.add(Serial), graph.add(Split), graph.add(Get), graph.add(Convert)
     graph.connect(serial, "out", split, "text")
     graph.connect(split, "out", get, "array")
     graph.connect(get, "out", convert, "value")

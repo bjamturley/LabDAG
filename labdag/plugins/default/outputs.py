@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import logging
 import pathlib
 import pickle
@@ -13,6 +14,7 @@ from email.headerregistry import Address
 from email.message import EmailMessage
 from email.utils import formatdate
 from functools import partial
+from typing import TYPE_CHECKING
 
 import numpy as np
 from PyQt6.QtCore import QIODevice, QSaveFile
@@ -29,6 +31,9 @@ from labdag.tables import TableType
 from ._devices import Device
 from .networking import port_number
 
+if TYPE_CHECKING:
+    import soundfile as sf
+
 SMTP_TIMEOUT = 15  # Seconds for SMTP socket operations.
 
 
@@ -36,7 +41,7 @@ class Speaker:
     """An open output device that plays the sound queued on it."""
 
     def __init__(self, device: int, channels: int):
-        import sounddevice as sd  # noqa: PLC0415 - Load the native audio library on first use.
+        import sounddevice as sd
 
         self.channels = channels
         self.queued = deque()
@@ -111,7 +116,7 @@ class Speakers(ld.Node):
         self.devices = {}
         default = ""
         try:
-            import sounddevice as sd  # noqa: PLC0415 - Load the native audio library on first use.
+            import sounddevice as sd
 
             host = sd.default.hostapi
             self.devices = {
@@ -163,12 +168,14 @@ class Notification(ld.Node):
         self.tray = None
 
     def start(self):
-        icon = QApplication.style().standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation)
-        self.tray = QSystemTrayIcon(icon)
+        style = QApplication.style()
+        if style is None:
+            return
+        self.tray = QSystemTrayIcon(style.standardIcon(QStyle.StandardPixmap.SP_MessageBoxInformation))
         self.tray.show()
 
     def update(self, ports: set[str]):
-        if "text" in ports:
+        if "text" in ports and self.tray is not None:
             self.tray.showMessage("LabDAG", str(self.text))
 
     def stop(self):
@@ -209,7 +216,8 @@ class Email(ld.Node):
         if not sender:
             raise ValueError("Enter the sender address.")
         port = port_number(self.port)
-        if bool(self.username) != bool(self.password):
+        username, password = self.username or "", self.password or ""
+        if bool(username) != bool(password):
             raise ValueError("Enter both a username and a password for SMTP login.")
 
         message = EmailMessage()
@@ -218,7 +226,7 @@ class Email(ld.Node):
         message["Subject"] = self.subject
         message["Date"] = formatdate(localtime=True)
         message.set_content(self.body)
-        self.background(partial(self.deliver, message, host, port, self.username, self.password))
+        self.background(partial(self.deliver, message, host, port, username, password))
 
     @staticmethod
     def deliver(message: EmailMessage, host: str, port: int, username: str, password: str) -> None:
@@ -276,7 +284,7 @@ class SaveTable(ld.Node):
     def write(self):
         self.background(partial(self.save, self.saves), self.wrote)
 
-    def save(self, saves: deque):
+    def save(self, saves: deque) -> Exception | None:
         """Runs the oldest of the saves on the worker thread, and returns its failure."""
         with self.lock:
             try:
@@ -318,28 +326,26 @@ class SaveAudio(ld.Node):
     KIND = "labdag.save_audio"
     sound = ld.In(SignalType)
     path = ld.In(ld.Path)
-    format = ld.In(ld.Text, "WAV", choices=("WAV", "FLAC", "OGG"))
-    sample_rate = ld.In(ld.Number, SAMPLE_RATE)
+    format = ld.In(ld.Text, "WAV", choices=("WAV", "FLAC", "OGG"), is_required=True)
+    sample_rate = ld.In(ld.Number, SAMPLE_RATE, is_required=True)
 
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
-        self.encoder = None
-        self.file = None
+        self.encoder: sf.SoundFile | None = None
+        self.file: QSaveFile | None = None
 
-    def start(self, first: Signal | None = None) -> None:
-        """Open the encoder once the first audio block supplies its rate and channel count."""
-        if first is None:
-            return
-        import soundfile as sf  # noqa: PLC0415 - Load the native audio library on first use.
+    def open_recording(self, path: str, first: Signal) -> tuple[QSaveFile, sf.SoundFile]:
+        """Open the file and its encoder once the first audio block supplies its rate and channel count."""
+        import soundfile as sf
 
         subtype = {"WAV": "PCM_16", "FLAC": "PCM_16", "OGG": "VORBIS"}[self.format]
-        file = QSaveFile(self.path)
+        file = QSaveFile(path)
         if not file.open(QIODevice.OpenModeFlag.WriteOnly):
             raise OSError(file.errorString())
-        # QSaveFile owns the descriptor. The encoder uses Python's seekable file interface.
-        stream = open(file.handle(), "wb", buffering=0, closefd=False)  # noqa: SIM115
+        # QSaveFile owns the descriptor. The encoder writes through a raw, seekable Python file on it.
+        stream = io.FileIO(file.handle(), "wb", closefd=False)
         try:
-            self.encoder = sf.SoundFile(
+            encoder = sf.SoundFile(
                 stream,
                 "w",
                 int(first.sample_rate),
@@ -351,14 +357,16 @@ class SaveAudio(ld.Node):
             stream.close()
             file.cancelWriting()
             raise
-        self.file = file
+        self.file, self.encoder = file, encoder
+        return file, encoder
 
     def update(self, ports: set[str]):
         if self.file is not None and self.path != self.file.fileName():
             self.stop()
         if "sound" not in ports or self.sound is None:
             return
-        if not self.path:
+        path = self.path
+        if not path:
             raise ValueError("Missing file path.")
         source = Signal.of(self.sound, self.sample_rate)
         sample_rate = source.sample_rate
@@ -369,30 +377,27 @@ class SaveAudio(ld.Node):
             raise ValueError("Audio samples must be finite real numbers.")
         if not len(data):
             return
-        if self.file is None:
-            self.start(source)
-        elif (self.format, sample_rate, source.width) != (
-            self.encoder.format,
-            self.encoder.samplerate,
-            self.encoder.channels,
-        ):
-            raise ValueError("Choose a new path for a different format, sample rate, or channel count.")
+        if self.file is None or self.encoder is None:
+            file, encoder = self.open_recording(path, source)
+        else:
+            file, encoder = self.file, self.encoder
+            if (self.format, sample_rate, source.width) != (encoder.format, encoder.samplerate, encoder.channels):
+                raise ValueError("Choose a new path for a different format, sample rate, or channel count.")
         try:
-            self.encoder.write(np.clip(data, -1, 1))
+            encoder.write(np.clip(data, -1, 1))
         except Exception:
-            file, self.file = self.file, None
-            encoder, self.encoder = self.encoder, None
+            self.file = self.encoder = None
             file.cancelWriting()
             encoder.close()
             raise
 
     def stop(self):
-        if self.file is not None:
-            file, self.file = self.file, None
-            encoder, self.encoder = self.encoder, None
+        file, self.file = self.file, None
+        encoder, self.encoder = self.encoder, None
+        if encoder is not None:
             encoder.close()
-            if not file.commit():
-                raise OSError(file.errorString())
+        if file is not None and not file.commit():
+            raise OSError(file.errorString())
 
 
 class SaveImage(ld.Node):
@@ -401,7 +406,7 @@ class SaveImage(ld.Node):
     KIND = "labdag.save_image"
     image = ld.In(ImageType)
     path = ld.In(ld.Path)
-    format = ld.In(ld.Text, "PNG", choices=("PNG", "JPEG", "BMP"))
+    format = ld.In(ld.Text, "PNG", choices=("PNG", "JPEG", "BMP"), is_required=True)
 
     def update(self, ports: set[str]):
         if "image" not in ports or self.image is None:
@@ -430,8 +435,8 @@ class SaveVideo(ld.Node):
     KIND = "labdag.save_video"
     frames = ld.In(ImageType | ImageBufferType)
     path = ld.In(ld.Path)
-    format = ld.In(ld.Text, "H.264", choices=("H.264", "MPEG-4"))
-    fps = ld.In(ld.Number, 30)
+    format = ld.In(ld.Text, "H.264", choices=("H.264", "MPEG-4"), is_required=True)
+    fps = ld.In(ld.Number, 30, is_required=True)
     overwrite = ld.In(ld.Bool, default=False)
 
     def __init__(self, graph: ld.Graph) -> None:
@@ -443,13 +448,14 @@ class SaveVideo(ld.Node):
         """Open the recording when the first frames supply their size and rate."""
         if first is None:
             return
-        if not self.path:
+        path = self.path
+        if not path:
             raise ValueError("Missing file path.")
-        if not self.overwrite and pathlib.Path(self.path).exists():
+        if not self.overwrite and pathlib.Path(path).exists():
             raise ValueError("The file exists. Turn on overwrite to replace it.")
-        self.recording = Mp4Recording(self.path, self.format, first.fps, first.frames, self.report)
+        self.recording = Mp4Recording(path, self.format, first.fps, first.frames, self.report)
 
-    def hidden_ports(self):
+    def hidden_ports(self) -> set[str]:
         return {"fps"} if self.graph.input_type(self, "frames") == ImageBufferType else set()
 
     def update(self, ports: set[str]):

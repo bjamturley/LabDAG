@@ -12,25 +12,40 @@ import soundfile as sf
 from scipy import signal
 
 from labdag.graph import Graph
+from labdag.node import Node
 from labdag.plugins.default.functions import Convert, signals
 from labdag.plugins.default.objects import Signal as SignalNode
 from labdag.plugins.default.system.recording import Microphone
 from labdag.signals import Signal, SignalType
 
 
-def process(kind: type, samples: list | np.ndarray, **settings: object):
+def sent_signal(node: Node, port: str = "out") -> Signal:
+    """Returns the signal that the node last sent on the port."""
+    clip = node.sent[port]
+    assert isinstance(clip, Signal)
+    return clip
+
+
+def sent_array(node: Node, port: str) -> np.ndarray:
+    """Returns the array that the node last sent on the port."""
+    data = node.sent[port]
+    assert isinstance(data, np.ndarray)
+    return data
+
+
+def process(kind: type[Node], samples: list | np.ndarray, **settings: object) -> np.ndarray:
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(kind)
     for port, value in settings.items():
         graph.send(node, port, value)
-    node.signal = np.asarray(samples, dtype=np.float32)
+    graph.send(node, "signal", np.asarray(samples, dtype=np.float32))
     graph.play()
     graph.flush()
     assert errors == []
     assert set(node.outputs) == {"out"}
     assert graph.resolve(node, "out") == SignalType
-    return node.sent["out"].samples
+    return sent_signal(node).samples
 
 
 def test_gain():
@@ -47,10 +62,10 @@ def test_mix_pads_and_weights_tracks():
     second.gain = 2
     graph.play()
     graph.flush()
-    np.testing.assert_array_equal(node.sent["out"].samples, np.array([0.5, 2, 2], np.float32), strict=True)
+    np.testing.assert_array_equal(sent_signal(node).samples, np.array([0.5, 2, 2], np.float32), strict=True)
     second.signal = np.array([[0.25, 0.5], [0.5, 0.25]], np.float32)
     graph.flush()
-    np.testing.assert_array_equal(node.sent["out"].samples, [[0.5, 1], [2, 1.5], [2, 2]])
+    np.testing.assert_array_equal(sent_signal(node).samples, [[0.5, 1], [2, 1.5], [2, 2]])
 
 
 def test_resample_handles_nyquist_and_odd_lengths():
@@ -85,7 +100,7 @@ def test_frequency_filter_matches_one_pass_across_block_edges(mode: str, kind: s
     for block in np.split(stereo, [1, 27, 27, 32, 147]):
         node.signal = Signal(block, 64)
         graph.flush()
-        clip = node.sent["out"]
+        clip = sent_signal(node)
         assert clip.sample_rate == 64
         assert clip.samples.shape == block.shape
         blocks.append(clip.samples)
@@ -101,11 +116,11 @@ def test_frequency_filter_resets_history_when_channel_names_change_order():
     node.signal = Signal(np.column_stack((np.ones(128), np.zeros(128))), 100, ("A", "B"))
     graph.play()
     graph.flush()
-    assert node.sent["out"].samples[-1, 0] == pytest.approx(1)
+    assert sent_signal(node).samples[-1, 0] == pytest.approx(1)
     node.signal = Signal(np.zeros((2, 2)), 100, ("B", "A"))
     graph.flush()
-    assert node.sent["out"].channels == ("B", "A")
-    np.testing.assert_array_equal(node.sent["out"].samples, np.zeros((2, 2)))
+    assert sent_signal(node).channels == ("B", "A")
+    np.testing.assert_array_equal(sent_signal(node).samples, np.zeros((2, 2)))
 
 
 def test_frequency_filter_applies_controls_on_the_next_block_and_resets_on_restart():
@@ -122,18 +137,18 @@ def test_frequency_filter_applies_controls_on_the_next_block_and_resets_on_resta
     expected = process(signals.FrequencyFilter, block, cutoff=2000)
     node.signal = block
     graph.flush()
-    np.testing.assert_array_equal(node.sent["out"].samples, expected)
+    np.testing.assert_array_equal(sent_signal(node).samples, expected)
     node.signal = block
     graph.flush()
-    assert not np.array_equal(node.sent["out"].samples, expected)
+    assert not np.array_equal(sent_signal(node).samples, expected)
     graph.pause()
     graph.play()
     node.signal = block
     graph.flush()
-    np.testing.assert_array_equal(node.sent["out"].samples, expected)
+    np.testing.assert_array_equal(sent_signal(node).samples, expected)
     node.signal = Signal(np.zeros((2, 2)), 8000)
     graph.flush()
-    np.testing.assert_array_equal(node.sent["out"].samples, np.zeros((2, 2)))
+    np.testing.assert_array_equal(sent_signal(node).samples, np.zeros((2, 2)))
     assert not graph.failures()
 
 
@@ -147,13 +162,13 @@ def test_frequency_filter_reprocesses_a_selected_file_from_rest(tmp_path: pathli
     graph.set_file(node, "signal", str(path))
     graph.play()
     graph.flush()
-    first = node.sent["out"].samples
+    first = sent_signal(node).samples
     node.cutoff = 500
     graph.flush()
-    assert not np.array_equal(first, node.sent["out"].samples)
+    assert not np.array_equal(first, sent_signal(node).samples)
     node.cutoff = 1000
     graph.flush()
-    np.testing.assert_array_equal(node.sent["out"].samples, first)
+    np.testing.assert_array_equal(sent_signal(node).samples, first)
     assert not graph.failures()
 
 
@@ -182,7 +197,7 @@ def test_resample_keeps_channels_independent():
 
 
 @pytest.mark.parametrize("kind", [signals.Resample, signals.FrequencyFilter])
-def test_transforms_accept_empty_arrays(kind: type):
+def test_transforms_accept_empty_arrays(kind: type[Node]):
     assert process(kind, []).size == 0
 
 
@@ -194,7 +209,7 @@ def test_spectrum_reports_frequency_and_power_per_channel(frames: int):
     node.signal = Signal(np.column_stack([np.cos(5 * phase), 0.5 * np.sin(15 * phase)]), frames * 2)
     graph.play()
     graph.flush()
-    hz, power = node.sent["frequencies"], node.sent["power"]
+    hz, power = sent_array(node, "frequencies"), sent_array(node, "power")
     np.testing.assert_array_equal(hz, 2 * np.arange(frames // 2 + 1))
     np.testing.assert_array_equal(hz[power.argmax(axis=0)], [10, 30])
     np.testing.assert_allclose(power.sum(axis=0) * 2, [0.5, 0.125], rtol=1e-6)
@@ -202,12 +217,12 @@ def test_spectrum_reports_frequency_and_power_per_channel(frames: int):
     node.signal = np.ones(5)
     graph.flush()
     np.testing.assert_array_equal(node.sent["frequencies"], [0, 20, 40])
-    assert node.sent["power"].shape == (3,)
-    assert node.sent["power"][0] > 0
+    assert sent_array(node, "power").shape == (3,)
+    assert sent_array(node, "power")[0] > 0
     node.signal = np.empty((0, 2))
     graph.flush()
-    assert node.sent["frequencies"].shape == (0,)
-    assert node.sent["power"].shape == (0, 2)
+    assert sent_array(node, "frequencies").shape == (0,)
+    assert sent_array(node, "power").shape == (0, 2)
     assert not graph.failures()
 
 
@@ -229,7 +244,7 @@ def test_peaks_reports_absolute_heights_and_indexes_within_each_block():
     np.testing.assert_array_equal(node.sent["heights"], [7, 3])
     node.signal = np.empty((0, 2))
     graph.flush()
-    assert node.sent["indexes"].size == node.sent["heights"].size == 0
+    assert sent_array(node, "indexes").size == sent_array(node, "heights").size == 0
     assert not graph.failures()
 
 
@@ -268,7 +283,12 @@ def test_signal_pipeline_keeps_channels_and_rates_until_convert(tmp_path: pathli
     data = np.array([[0.5, -0.5], [1, -1], [0.25, -0.25], [0, 0]], dtype=np.float32)
     sf.write(path, data, 8000, subtype="FLOAT")
     graph = Graph()
-    source, gain, resample, convert = (graph.add(cls) for cls in (SignalNode, signals.Gain, signals.Resample, Convert))
+    source, gain, resample, convert = (
+        graph.add(SignalNode),
+        graph.add(signals.Gain),
+        graph.add(signals.Resample),
+        graph.add(Convert),
+    )
     graph.set_file(source, "value", str(path))
     resample.output_rate = 16000
     graph.connect(source, "out", gain, "signal")
@@ -280,11 +300,11 @@ def test_signal_pipeline_keeps_channels_and_rates_until_convert(tmp_path: pathli
     for node in (source, gain, resample):
         assert set(node.outputs) == {"out"}
         assert graph.resolve(node, "out") == SignalType
-    assert gain.sent["out"].sample_rate == 8000
-    clip = resample.sent["out"]
+    assert sent_signal(gain).sample_rate == 8000
+    clip = sent_signal(resample)
     assert clip.sample_rate == 16000
     assert convert.sent["out"] is clip.samples
-    np.testing.assert_allclose(convert.sent["out"][::2], data, atol=1e-6)
+    np.testing.assert_allclose(sent_array(convert, "out")[::2], data, atol=1e-6)
 
 
 def test_mix_accepts_arrays_with_signals_and_detects_conflicting_rates():
@@ -299,12 +319,12 @@ def test_mix_accepts_arrays_with_signals_and_detects_conflicting_rates():
     graph.flush()
     assert set(mix.outputs) == {"out"}
     assert graph.resolve(mix, "out") == SignalType
-    assert mix.sent["out"].sample_rate == 16000
-    np.testing.assert_array_equal(mix.sent["out"].samples, [0.75, 0.25])
+    assert sent_signal(mix).sample_rate == 16000
+    np.testing.assert_array_equal(sent_signal(mix).samples, [0.75, 0.25])
     first.signal = Signal(np.array([[0.25, 0.5], [0.5, -0.25]]), 16000)
     second.signal = np.array([[0.5], [-0.25]])
     graph.flush()
-    np.testing.assert_array_equal(mix.sent["out"].samples, [[0.75, 1.0], [0.25, -0.5]])
+    np.testing.assert_array_equal(sent_signal(mix).samples, [[0.75, 1.0], [0.25, -0.5]])
     second.signal = Signal(np.ones(2), 8000)
     graph.flush()
     assert len(errors) == 1
@@ -337,7 +357,7 @@ def test_microphone_reports_overflow_without_blocking_capture(monkeypatch: pytes
         assert not worker.is_alive()
         assert graph.pending.qsize() == 1
         graph.flush()
-        block = mic.sent["out"]
+        block = sent_signal(mic)
         assert block.sample_rate == 48000
         np.testing.assert_array_equal(block.samples, samples[:, 0])
         assert errors == [

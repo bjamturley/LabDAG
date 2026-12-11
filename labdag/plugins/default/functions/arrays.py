@@ -14,7 +14,7 @@ COLLECTION = ld.Array | ld.List
 SEQUENCE = COLLECTION | TableType
 
 
-def sequence(value: object):
+def sequence(value: object) -> list | Table | np.ndarray:
     """Treat a scalar array as one item and a table as a sequence of rows."""
     if isinstance(value, list | Table):
         return value
@@ -33,7 +33,7 @@ def function(
     accepts: ld.DataType = COLLECTION,
     numeric: bool = False,
     filled: bool = False,
-):
+) -> type[ld.Node]:
     """Builds a collection function. Numeric functions reduce all elements."""
 
     class Function(ld.Node):
@@ -47,7 +47,7 @@ def function(
                 values = np.asarray(values)
                 if values.dtype.kind not in "biuf":
                     raise ValueError(f"{name} expects a list of numbers.")
-            if filled and not values.size:
+            if filled and isinstance(values, np.ndarray) and not values.size:
                 return
             result = apply(values)
             self.out = float(result) if kind == ld.Number else result
@@ -89,7 +89,7 @@ class Iterator(ld.Node):
         super().__init__(graph)
         self.index = 0
 
-    def hidden_ports(self):
+    def hidden_ports(self) -> set[str]:
         hidden = {"out"} if isinstance(self.items, dict) else {"key", "value"}
         if not self.step:
             hidden.add("trigger")
@@ -106,14 +106,15 @@ class Iterator(ld.Node):
             return
         if "trigger" not in ports if self.step else ports == {"trigger"}:
             return
-        rows = list(items) if isinstance(items, dict) else sequence(items)
+        keys = list(items) if isinstance(items, dict) else None
+        rows = list(items.values()) if isinstance(items, dict) else sequence(items)
         if self.index >= len(rows) and self.loop:
             self.index = 0
         while self.index < len(rows):
             item = rows[self.index]
-            if isinstance(items, dict):
-                self.value = items[item]
-                self.key = item
+            if keys is not None:
+                self.value = item
+                self.key = keys[self.index]
             else:
                 self.out = item
             self.index += 1
@@ -137,7 +138,7 @@ class Get(ld.Node):
     field = Name()
     out = ld.Out(ld.Any)
 
-    def hidden_ports(self):
+    def hidden_ports(self) -> set[str]:
         return {"index"} if isinstance(self.array, dict) else {"field"}
 
     def update(self, _ports: set[str]):
@@ -149,7 +150,7 @@ class Get(ld.Node):
                 if self.field not in names:
                     raise ValueError(f"Unknown field {self.field!r}.")
                 self.out = self.array[self.field]
-        elif self.array is not None:
+        elif self.array is not None and self.index is not None:
             values = sequence(self.array)
             if -len(values) <= self.index < len(values):
                 self.out = values[int(self.index)]
@@ -160,8 +161,8 @@ class Slice(ld.Node):
 
     KIND = "labdag.slice"
     array = ld.In(SEQUENCE, is_required=True)
-    first = ld.In(ld.Number)
-    count = ld.In(ld.Number, 1.0)
+    first = ld.In(ld.Number, is_required=True)
+    count = ld.In(ld.Number, 1.0, is_required=True)
     out = ld.Out(ld.Any, like="array")
 
     def update(self, _ports: set[str]):

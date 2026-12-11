@@ -7,7 +7,7 @@ MAX_PORT = 65535
 CLIENT_TIMEOUT_SECONDS = 10
 
 
-def port_number(value: float | None, *, local: bool = False):
+def port_number(value: float | None, *, local: bool = False) -> int:
     low = 0 if local else 1
     if value is None or not low <= value <= MAX_PORT or int(value) != value:
         raise ValueError(f"Port must be a whole number from {low} to {MAX_PORT}.")

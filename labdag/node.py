@@ -7,9 +7,9 @@ import re
 import threading
 from collections import Counter
 from collections.abc import Callable, Generator, Iterable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
-from typing import TYPE_CHECKING, ClassVar, Self, TypeVar, cast
+from typing import TYPE_CHECKING, ClassVar, Generic, Self, TypeVar, cast
 
 from labdag import types
 from labdag.ports import In, Out, Stack
@@ -19,12 +19,17 @@ if TYPE_CHECKING:
     from labdag.graph import Graph
 
 Result = TypeVar("Result")
+# The editor widget that a node builds in figure().
+FigureT = TypeVar("FigureT")
 
 BACKLOG = 1000
 
 
-class Node:
-    """A component on the graph. A subclass declares its ports and stacks as class attributes."""
+class Node(Generic[FigureT]):
+    """A component on the graph. A subclass declares its ports and stacks as class attributes.
+
+    A node with a figure names the figure's type: `class Plot(ld.Node[Chart])`.
+    """
 
     KIND: ClassVar[str]
     ports: ClassVar[dict[str, In | Out | Stack]] = {}
@@ -45,6 +50,7 @@ class Node:
     }
 
     def __init_subclass__(cls) -> None:
+        super().__init_subclass__()
         declared = {name: port for name, port in vars(cls).items() if isinstance(port, In | Out | Stack)}
         for name in declared:
             if name in cls.USED or name in vars(Node):
@@ -79,12 +85,12 @@ class Node:
         self.sent_types: dict[str, DataType] = {}
         # Each job of background work whose result has yet to reach the thread of the graph, by
         # a token of the job.
-        self.background_jobs = {}
+        self.background_jobs: dict[object, Future[None]] = {}
 
     def start(self) -> None:
         """Acquire resources for this run. The graph calls stop() on pause or removal."""
 
-    def update(self, ports: set[str]) -> Generator[None, None, None] | None:
+    def update(self, ports: set[str], /) -> Generator[None, None, None] | None:
         """Compute outputs from changed inputs, stack rows, or explicit dirty flags.
 
         The first update can receive an empty set. A generator can yield to let queued work
@@ -101,15 +107,18 @@ class Node:
         """Return the names of ports or stacks to hide for the current inputs."""
         return set()
 
-    def figure(self) -> object | None:
+    def figure(self) -> FigureT | None:
         """Build an optional widget for the node in the editor.
 
         An interactive figure can implement bind_editor(scene) to edit inputs and stack entries.
         It appears above the stack and redraws on input edits even while the graph pauses.
         """
 
-    def draw(self, figure: object) -> None:
-        """Refresh the figure with the node's state. The editor calls this after update()."""
+    def draw(self, figure: FigureT, /) -> None:
+        """Refresh the figure that figure() built with the node's state.
+
+        The editor calls this after update().
+        """
 
     def touch(self, name: str | None = None) -> None:
         """Mark the node dirty. If supplied, name appears in the next update's ports set."""
@@ -210,7 +219,7 @@ class Node:
             raise ValueError("The job queue is full.")
         run, token = self.run_token, object()
 
-        def settle(result: Result | Exception, failed: bool, /) -> None:  # noqa: FBT001 - Node.post delivers callback arguments by position.
+        def settle(result: Result | Exception, /, *, failed: bool) -> None:
             """Deliver the result or raise the worker exception on the graph thread."""
             self.background_jobs.pop(token, None)
             self.graph.release()
@@ -218,7 +227,7 @@ class Node:
                 return
             try:
                 if failed:
-                    raise cast("Exception", result)  # noqa: TRY301 - Run the error callback for both worker and delivery failures.
+                    raise cast("Exception", result)
                 if done is not None:
                     done(cast("Result", result))
             except Exception:
@@ -231,12 +240,12 @@ class Node:
                 result, failed = work(), False
             except Exception as error:  # noqa: BLE001 - Deliver worker failures on the graph thread.
                 result, failed = error, True
-            self.post(settle, result, failed, active=lambda: self.run_token is run)
+            self.post(partial(settle, failed=failed), result, active=lambda: self.run_token is run)
 
         self.background_jobs[token] = self.background_executor.submit(job)
 
 
-class ObjectNode(Node):
+class ObjectNode(Node[FigureT]):
     """Uses a whole value while its input has a wire or holds a local value."""
 
     def __init__(self, graph: Graph) -> None:
@@ -264,7 +273,7 @@ class Missing(Node):
         self.saved = {key: saved[key] for key in SAVED if key in saved}
         self.TITLE = f"{saved['kind'].rpartition('.')[2]} (missing)"
         ports: dict[str, In | Out | Stack] = {
-            name: In(Trigger if count > 1 else types.Any, None) for name, count in Counter(inputs).items()
+            name: In(Trigger, None) if count > 1 else In(types.Any, None) for name, count in Counter(inputs).items()
         }
         ports |= {name: Out(types.Any) for name in outputs}
         for name, port in ports.items():
@@ -278,7 +287,7 @@ Link = tuple[Node, str, Node, str]
 SAVED = ("kind", "stacks", "values", "locked", "files")
 
 
-def node_kinds(classes: Iterable[type[Node]], known: dict[str, type[Node]] | None = None):
+def node_kinds(classes: Iterable[type[Node]], known: dict[str, type[Node]] | None = None) -> dict[str, type[Node]]:
     """Index concrete classes by the plugin-qualified names they declare for saved graphs."""
     kinds = {} if known is None else known.copy()
     for cls in classes:

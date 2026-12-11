@@ -10,11 +10,13 @@ import pytest
 from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PyQt6.QtGui import QColor, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QImage
 from PyQt6.QtTest import QSignalSpy, QTest
-from PyQt6.QtWidgets import QApplication, QFileDialog, QLineEdit, QPushButton, QToolButton, QWidget
+from PyQt6.QtWidgets import QApplication, QFileDialog, QLineEdit, QPushButton, QStackedWidget, QToolButton, QWidget
 
 import labdag as ld
+from labdag import tables
 from labdag.graph import Graph
 from labdag.loader import load
+from labdag.mesh_preview import MeshPreview
 from labdag.plugins.default.functions.arrays import Iterator
 from labdag.plugins.default.functions.text import ParseJSON
 from labdag.plugins.default.geometry import Mesh
@@ -60,12 +62,16 @@ def test_custom_editor_accepts_files_and_local_edits(tmp_path: pathlib.Path, mon
     scene.add(BinarySink, QPointF())
     scene.add(BinarySource, QPointF(300, 0))
     sink, source = scene.graph.nodes
+    assert isinstance(sink, BinarySink)
     field = scene.node_items[sink].fields[sink, "value"][0]
     button = field.findChild(QPushButton)
+    assert button is not None
+    browse = field.findChild(QToolButton)
+    assert browse is not None
     path = tmp_path / "sample.bin"
     path.write_bytes(b"file")
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_args: (str(path), ""))
-    field.findChild(QToolButton).click()
+    browse.click()
     scene.refresh()
     assert sink.value == b"file"
     assert button.text() == "file"
@@ -123,12 +129,16 @@ def test_desktop_files_preview_move_cancel_and_drop(*, app: QApplication, tmp_pa
     drag(QDragEnterEvent, start)
     previews = list(scene.file_previews)
     assert [type(item.node) for item in previews] == [Table, Image, Mesh, PathNode]
-    assert previews[0].node.value is None
-    assert previews[0].node.files == {"value": str(csv)}
-    assert previews[1].node.value is None
-    assert previews[1].node.files == {"value": str(picture)}
-    assert previews[2].node.value is None
-    assert previews[2].node.files == {"value": str(model)}
+    previewed_table, previewed_image, previewed_mesh = previews[0].node, previews[1].node, previews[2].node
+    assert isinstance(previewed_table, Table)
+    assert isinstance(previewed_image, Image)
+    assert isinstance(previewed_mesh, Mesh)
+    assert previewed_table.value is None
+    assert previewed_table.files == {"value": str(csv)}
+    assert previewed_image.value is None
+    assert previewed_image.files == {"value": str(picture)}
+    assert previewed_mesh.value is None
+    assert previewed_mesh.files == {"value": str(model)}
     drag(QDragMoveEvent, end)
     first = previews[0]
     assert first.pos() == scene.grid(view.mapToScene(end) - first.header.center())
@@ -145,13 +155,17 @@ def test_desktop_files_preview_move_cancel_and_drop(*, app: QApplication, tmp_pa
     drag(QDragEnterEvent, start)
     drag(QDropEvent, QPointF(end))
     scene.graph.flush()
-    data, image, mesh, path = scene.graph.nodes
+    table, image, mesh, path = scene.graph.nodes
+    rows = table.sent["out"]
+    assert isinstance(rows, tables.Table)
+    frame = image.sent["out"]
+    assert isinstance(frame, QImage)
     assert not scene.file_previews
     assert edits
-    assert scene.position(data) == first.pos()
-    assert data.files == {"value": str(csv)}
-    assert list(data.sent["out"]) == [{"name": "mouse"}]
-    assert image.sent["out"].pixelColor(0, 0) == QColor("red")
+    assert scene.position(table) == first.pos()
+    assert table.files == {"value": str(csv)}
+    assert list(rows) == [{"name": "mouse"}]
+    assert frame.pixelColor(0, 0) == QColor("red")
     np.testing.assert_array_equal(mesh.sent["vertices_out"], [[0, 0, 3], [2, 0, 3], [0, 4, 3]])
     np.testing.assert_array_equal(mesh.sent["faces_out"], [[0, 1, 2]])
     assert path.sent["out"] == str(other)
@@ -159,7 +173,10 @@ def test_desktop_files_preview_move_cancel_and_drop(*, app: QApplication, tmp_pa
     restored = Scene.from_data(plugins, saved)
     assert restored.dump() == saved
     restored_mesh = restored.graph.nodes[2]
-    assert restored.node_items[restored_mesh].figure.mesh is restored_mesh.value
+    assert isinstance(restored_mesh, Mesh)
+    preview = restored.node_items[restored_mesh].figure
+    assert isinstance(preview, MeshPreview)
+    assert preview.mesh is restored_mesh.value
     scene.graph.pause()
     view.close()
 
@@ -170,7 +187,7 @@ def test_desktop_files_preview_move_cancel_and_drop(*, app: QApplication, tmp_pa
 )
 @pytest.mark.usefixtures("app")
 def test_value_picker_restores_the_file_after_a_wire(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, kind: type, filename: str, content: str
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, kind: type[Record | Table], filename: str, content: str
 ):
     path = tmp_path / filename
     path.write_text(content, encoding="utf-8")
@@ -178,14 +195,20 @@ def test_value_picker_restores_the_file_after_a_wire(
     scene.add(kind, QPointF())
     scene.add(kind, QPointF(400, 0))
     source, node = scene.graph.nodes
+    assert isinstance(node, kind)
 
     def pick(_window: QWidget | None, _title: str, _directory: str, file_filter: str) -> tuple:
         assert f"*{path.suffix}" in file_filter
         return str(path), file_filter
 
     monkeypatch.setattr(QFileDialog, "getOpenFileName", pick)
-    picker = scene.node_items[node].fields[node, "value"][0].currentWidget()
-    picker.findChild(QToolButton).click()
+    stack = scene.node_items[node].fields[node, "value"][0]
+    assert isinstance(stack, QStackedWidget)
+    picker = stack.currentWidget()
+    assert picker is not None
+    browse = picker.findChild(QToolButton)
+    assert browse is not None
+    browse.click()
     scene.graph.play()
     scene.graph.flush()
     scene.refresh()
@@ -194,13 +217,19 @@ def test_value_picker_restores_the_file_after_a_wire(
     scene.graph.connect(source, "out", node, "value")
     scene.rewire()
     field = scene.node_items[node].fields[node, "value"][0]
+    assert isinstance(field, QStackedWidget)
     assert isinstance(field.currentWidget(), Viewer)
     scene.graph.disconnect(source, "out", node, "value")
     scene.rewire()
     scene.graph.flush()
     scene.refresh()
-    picker = scene.node_items[node].fields[node, "value"][0].currentWidget()
-    assert picker.findChild(QLineEdit).text() == str(path)
+    stack = scene.node_items[node].fields[node, "value"][0]
+    assert isinstance(stack, QStackedWidget)
+    picker = stack.currentWidget()
+    assert picker is not None
+    line = picker.findChild(QLineEdit)
+    assert line is not None
+    assert line.text() == str(path)
     assert node.sent["out"] is node.value
     scene.graph.pause()
 
@@ -237,20 +266,25 @@ def test_directory_lists_files_on_selection_and_refresh(tmp_path: pathlib.Path, 
     scene = Scene({"system": [Directory]})
     scene.add(Directory, QPointF())
     (node,) = scene.graph.nodes
+    assert isinstance(node, Directory)
     scene.graph.play()
     scene.graph.flush()
     assert node.sent["out"] == []
 
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_args: str(tmp_path))
     item = scene.node_items[node]
-    item.fields[node, "path"][0].findChild(QToolButton).click()
+    browse = item.fields[node, "path"][0].findChild(QToolButton)
+    assert browse is not None
+    browse.click()
     scene.graph.flush()
     assert node.sent["out"] == [str(second), str(first)]
 
     second.unlink()
     third = folder / "b.json"
     third.touch()
-    refresh = next(button for button in item.panel.findChildren(QToolButton) if button.toolTip() == "Fire refresh")
+    refresh = next(
+        button for button in item.panel_widget.findChildren(QToolButton) if button.toolTip() == "Fire refresh"
+    )
     refresh.click()
     scene.graph.flush()
     assert node.sent["out"] == [str(third), str(first)]
@@ -281,6 +315,7 @@ def test_missing_plugin_keeps_its_selected_files_across_save_as(
     assert missing.dump()["nodes"][0]["files"] == {"rows.0.value": str(path)}
     restored = Graph()
     (sink,) = restored.load(missing.dump(folder=tmp_path), [BinarySink], folder=tmp_path)
+    assert isinstance(sink, BinarySink)
     assert sink.rows[0].value == b"recording"
     assert sink.files["rows.0.value"] == str(path)
 
@@ -332,9 +367,16 @@ def test_unwired_input_offers_a_picker_and_undo_restores_a_stack_selection(
     scene.add(BinarySource, QPointF())
     scene.add(BinarySink, QPointF(400, 0))
     source, sink = scene.graph.nodes
+    assert isinstance(source, BinarySource)
+    assert isinstance(sink, BinarySink)
     field = scene.node_items[sink].fields[sink, "rows.0.value"][0]
+    assert isinstance(field, QStackedWidget)
     picker = field.findChild(QToolButton)
-    line = field.currentWidget().findChild(QLineEdit)
+    assert picker is not None
+    shown = field.currentWidget()
+    assert shown is not None
+    line = shown.findChild(QLineEdit)
+    assert line is not None
     path = tmp_path / "sample.bin"
     path.write_bytes(b"sample")
     monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(path), args[-1]))
@@ -349,7 +391,9 @@ def test_unwired_input_offers_a_picker_and_undo_restores_a_stack_selection(
     source.out = b"live"
     scene.graph.flush()
     scene.refresh()
-    assert "live" in field.currentWidget().text()
+    viewer = field.currentWidget()
+    assert isinstance(viewer, Viewer)
+    assert "live" in viewer.text()
     scene.pop(sink, "rows", 0)
     scene.undo()
     scene.graph.flush()
@@ -373,7 +417,9 @@ def test_wired_signal_input_opens_the_array_viewer_until_disconnected():
     scene.add(Source, QPointF())
     scene.add(Signal, QPointF(400, 0))
     source, sink = scene.graph.nodes
+    assert isinstance(source, Source)
     field = scene.node_items[sink].fields[sink, "value"][0]
+    assert isinstance(field, QStackedWidget)
     picker = field.currentWidget()
     scene.graph.connect(source, "out", sink, "value")
     scene.rewire()
@@ -417,6 +463,7 @@ def test_missing_saved_file_opens_in_editor_and_can_be_replaced(
     assert window.file == str(project)
     assert str(missing) in window.view.message.text.text()
     sink = scene.graph.nodes[0]
+    assert isinstance(sink, BinarySink)
     assert sink.value is None
     assert sink.files == {"value": str(missing)}
     replacement = tmp_path / "found.bin"
@@ -433,7 +480,7 @@ def test_path_input_takes_text_from_an_iterator(tmp_path: pathlib.Path):
     for name in ("a", "b"):
         (tmp_path / f"{name}.json").write_text(json.dumps(name))
     graph = Graph(failed=pytest.fail)
-    folder, each, load = (graph.add(cls) for cls in (Directory, Iterator, ParseJSON))
+    folder, each, load = graph.add(Directory), graph.add(Iterator), graph.add(ParseJSON)
     graph.connect(folder, "out", each, "items")
     graph.connect(each, "out", load, "path")
     folder.path = str(tmp_path)
@@ -451,7 +498,7 @@ def test_table_opens_each_wired_path_and_reloads_its_current_file(tmp_path: path
     for name in ("a", "b"):
         (trials / f"{name}.csv").write_text(f"trial\n{name}\n")
     graph = Graph(failed=pytest.fail)
-    folder, each, table = (graph.add(cls) for cls in (Directory, Iterator, Table))
+    folder, each, table = graph.add(Directory), graph.add(Iterator), graph.add(Table)
     graph.set_file(table, "value", str(selected))
     graph.connect(folder, "out", each, "items")
     graph.connect(each, "out", table, "value")
@@ -462,11 +509,17 @@ def test_table_opens_each_wired_path_and_reloads_its_current_file(tmp_path: path
         each.trigger = True
         each.trigger = False
         graph.flush()
-        assert list(table.sent["out"]) == [{"trial": name}]
+        rows = table.sent["out"]
+        assert isinstance(rows, tables.Table)
+        assert list(rows) == [{"trial": name}]
     (trials / "b.csv").write_text("trial\nc\n")
     table.reload = True
     graph.flush()
-    assert list(table.sent["out"]) == [{"trial": "c"}]
+    rows = table.sent["out"]
+    assert isinstance(rows, tables.Table)
+    assert list(rows) == [{"trial": "c"}]
     graph.disconnect(each, "out", table, "value")
     graph.flush()
-    assert list(table.sent["out"]) == [{"trial": "local"}]
+    rows = table.sent["out"]
+    assert isinstance(rows, tables.Table)
+    assert list(rows) == [{"trial": "local"}]

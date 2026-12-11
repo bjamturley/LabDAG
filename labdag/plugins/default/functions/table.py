@@ -36,28 +36,29 @@ class Column(ld.Node):
     out = ld.Out(ld.Array)
 
     def update(self, _ports: set[str]):
-        names = tuple(self.table.columns) if self.table is not None else ()
+        table = self.table
+        names = tuple(table.columns) if table is not None else ()
         chosen = names[0] if names and self.column is None else self.column
         self.set_choices("column", names or ("",), chosen)
-        if not names:
+        if table is None or not names:
             if self.sent:
                 self.out = None
             return
         if self.column not in names:
             raise ValueError(f"Unknown column {self.column!r}.")
-        self.out = self.table[self.column]
+        self.out = table[self.column]
 
 
-def missing(value: object):
+def missing(value: object) -> bool:
     """Recognize empty cells, NaN, and NaT."""
     return value is None or (
         isinstance(value, (float, complex, np.inexact, np.datetime64, np.timedelta64)) and np.isnan(value)
     )
 
 
-def numeric(cells: np.ndarray):
-    """Recognize a column of numbers or Booleans, which numpy sorts and tests as a whole."""
-    return isinstance(cells, np.ndarray) and cells.dtype.kind in "biuf"
+def numeric(cells: np.ndarray) -> bool:
+    """Recognize cells of numbers or Booleans, which numpy sorts and tests as a whole."""
+    return cells.dtype.kind in "biuf"
 
 
 class Sort(TableSelection):
@@ -67,9 +68,9 @@ class Sort(TableSelection):
     """
 
     KIND = "labdag.sort_table"
-    descending = ld.In(ld.Bool)
+    descending = ld.In(ld.Bool, is_required=True)
 
-    def positions(self, cells: np.ndarray):
+    def positions(self, cells: np.ndarray) -> list[int]:
         if numeric(cells):
             absent = np.isnan(cells)
             present = np.flatnonzero(~absent)
@@ -97,10 +98,10 @@ class Filter(TableSelection):
     """
 
     KIND = "labdag.filter"
-    test = ld.In(ld.Text, "=", choices=tuple(TESTS))
+    test = ld.In(ld.Text, "=", choices=tuple(TESTS), is_required=True)
     value = ld.In(VALUE)
 
-    def positions(self, cells: np.ndarray):
+    def positions(self, cells: np.ndarray) -> list[int | None]:
         compare = TESTS[self.test]
         if numeric(cells) and isinstance(self.value, int | float):
             indexes = np.arange(len(cells)).astype(object)

@@ -29,8 +29,8 @@ class Console(ld.Node):
     """Run a command in the selected shell. Send stdout, stderr, and the exit code before done."""
 
     KIND = "labdag.console"
-    shell = ld.In(ld.Text, "PowerShell" if os.name == "nt" else "Bash", choices=tuple(SHELLS))
-    command = ld.In(ld.Text, is_multiline=True)
+    shell = ld.In(ld.Text, "PowerShell" if os.name == "nt" else "Bash", choices=tuple(SHELLS), is_required=True)
+    command = ld.In(ld.Text, is_multiline=True, is_required=True)
     trigger = ld.In(ld.Trigger, place="header")
     stdout = ld.Out(ld.Text)
     stderr = ld.Out(ld.Text)
@@ -51,7 +51,7 @@ class Console(ld.Node):
         if program is None:
             raise FileNotFoundError(f"Cannot find {' or '.join(programs)} on PATH.")
         script = self.command.replace("\r\n", "\n").encode("utf-8")
-        process = self.process = subprocess.Popen(  # noqa: S603 - Launch the shell selected from SHELLS.
+        process = self.process = subprocess.Popen(
             [program, *args],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

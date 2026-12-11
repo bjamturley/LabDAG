@@ -2,7 +2,7 @@
 
 import numpy as np
 from PyQt6.QtCore import QRectF, Qt
-from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPalette
+from PyQt6.QtGui import QColor, QImage, QLinearGradient, QPainter, QPalette
 
 import labdag as ld
 from labdag.media.images import Image
@@ -13,7 +13,7 @@ from ._figure import FigureNode, SeriesPlot
 HEATMAP_DIMENSIONS = 2
 
 
-def plot(kind_id: str, name: str, *, has_bars: bool = False, has_dots: bool = False):
+def plot(kind_id: str, name: str, *, has_bars: bool = False, has_dots: bool = False) -> type[SeriesPlot]:
     class Plot(SeriesPlot):
         """Plot one or more Y series on the same axes. Add a series and label it in the legend.
 
@@ -54,7 +54,7 @@ class Histogram(SeriesPlot):
 
     KIND = "labdag.histogram"
     paint = staticmethod(paint_chart)
-    bins = ld.In(ld.Number, 20, low=1)
+    bins = ld.In(ld.Number, 20, low=1, is_required=True)
 
     def data(self) -> tuple:
         groups = []
@@ -64,7 +64,7 @@ class Histogram(SeriesPlot):
                 groups.append(item._replace(values=samples))
         if not groups:
             return ()
-        if not float(self.bins).is_integer():
+        if self.bins is None or not float(self.bins).is_integer():
             raise ValueError("Bins requires a positive whole number.")
         limits = [
             min(item.values.min() for item in groups),
@@ -80,7 +80,7 @@ class Histogram(SeriesPlot):
 HEAT_COLORS = ("#440154", "#3b528b", "#21918c", "#5ec962", "#fde725")
 
 
-def paint_heatmap(painter: QPainter, rect: QRectF, palette: QPalette, cells: np.ndarray, low: float, high: float):
+def paint_heatmap(painter: QPainter, rect: QRectF, palette: QPalette, cells: QImage, low: float, high: float):
     bounds = QRectF(rect)
     metrics = painter.fontMetrics()
     label_width = max(metrics.horizontalAdvance(f"{v:g}") for v in (low, high))

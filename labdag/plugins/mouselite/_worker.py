@@ -7,7 +7,7 @@ import os
 import pickle
 import sys
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Required, TypedDict, cast
 
 import numpy as np
 import shapely
@@ -19,21 +19,33 @@ if TYPE_CHECKING:
     from supervision import Detections
 
     from labdag.plugins.mouselite import Frame
-    from mouselite.pipeline import Pipeline
+    from mouselite.pipeline import MLModel, Pipeline
 
 
-def load_pipeline(frame: Frame, model: object, status: Callable) -> Pipeline:
+class TrackRecord(TypedDict, total=False):
+    """The outputs of one tracked mouse in one frame, in frame pixels."""
+
+    track_id: Required[int]
+    score: Required[float]
+    box: Required[Box]
+    center: Required[Point | None]
+    mask: Shape
+    keypoints_xy: np.ndarray
+    keypoints_visible: np.ndarray
+
+
+def load_pipeline(frame: Frame, model: MLModel | None, status: Callable[[str], None]) -> Pipeline:
     try:
-        from mouselite import models  # noqa: PLC0415 - Load optional model libraries in the tracker process.
+        from mouselite import models
     except ModuleNotFoundError as error:
         if error.name != "mouselite":
             raise
         raise RuntimeError("Install MouseLite with 'uv sync --extra mouselite'.") from error
 
-    from huggingface_hub import hf_hub_download  # noqa: PLC0415 - Load optional model libraries in the tracker process.
+    from huggingface_hub import hf_hub_download
 
-    from mouselite.pipeline import Pipeline  # noqa: PLC0415 - Load optional model libraries in the tracker process.
-    from mouselite.tracker import get_tracker  # noqa: PLC0415 - Load optional model libraries in the tracker process.
+    from mouselite.pipeline import Pipeline
+    from mouselite.tracker import get_tracker
 
     if model is None:
         kind, size, custom_weights = frame.model
@@ -47,14 +59,17 @@ def load_pipeline(frame: Frame, model: object, status: Callable) -> Pipeline:
     return Pipeline(model, get_tracker(frame.tracker), every=1)
 
 
-def track_records(detections: Detections) -> list[dict[str, object]]:
+def track_records(detections: Detections) -> list[TrackRecord]:
+    # The pipeline's tracker gives each detection an ID, and its model gives each a score.
+    track_ids = cast("np.ndarray", detections.tracker_id)
+    scores = cast("np.ndarray", detections.confidence)
     records = []
     for i, corners in enumerate(detections.xyxy):
         x1, y1, x2, y2 = map(float, corners)
         box = Box((Point(x1, y1), Point(x2, y2)))
-        record = {
-            "track_id": int(detections.tracker_id[i]),
-            "score": float(detections.confidence[i]),
+        record: TrackRecord = {
+            "track_id": int(track_ids[i]),
+            "score": float(scores[i]),
             "box": box,
             "center": box.center(),
         }
@@ -74,9 +89,12 @@ def track_records(detections: Detections) -> list[dict[str, object]]:
 
 class Tracker:
     def __init__(self):
-        self.pipeline = self.model = self.tracker = self.session = None
+        self.pipeline: Pipeline | None = None
+        self.model: tuple[str, str, str | None] | None = None
+        self.tracker: str | None = None
+        self.session: int | None = None
 
-    def track(self, frame: Frame, status: Callable) -> tuple[Image, list[dict[str, object]]]:
+    def track(self, frame: Frame, status: Callable[[str], None]) -> tuple[Image, list[TrackRecord]]:
         if self.pipeline is None or (frame.model, frame.tracker) != (self.model, self.tracker):
             model = self.pipeline.model if self.pipeline and self.model == frame.model else None
             self.pipeline = None
@@ -98,7 +116,7 @@ def main() -> None:
     with os.fdopen(os.dup(sys.stdout.fileno()), "wb") as results:
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
 
-        def send(message: str) -> None:
+        def send(message: object) -> None:
             pickle.dump(message, results, protocol=pickle.HIGHEST_PROTOCOL)
             results.flush()
 

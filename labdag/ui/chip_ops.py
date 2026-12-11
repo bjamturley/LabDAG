@@ -1,7 +1,10 @@
 """Group nodes into chips and manage the chip library."""
 
+from __future__ import annotations
+
 import logging
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
+from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import (
     QPointF,
@@ -9,18 +12,21 @@ from PyQt6.QtCore import (
 )
 
 import labdag as ld
-from labdag.types import read_json
-from labdag.ui.chips import Chip, chip_file, store
+from labdag.types import read_record
+from labdag.ui.chips import Chip, Element, chip_file, store
 from labdag.ui.items import NodeItem, Note, Port, title
+
+if TYPE_CHECKING:
+    from labdag.ui.scene import Scene
 
 log = logging.getLogger(__name__)
 
 
 class ChipOperations:
-    def chip_title(self, name: str):
+    def chip_title(self: Scene, name: str) -> str:
         return self.chip_styles.get(name, {}).get("title", name)
 
-    def title(self, element: ld.Node | Chip) -> str:
+    def title(self: Scene, element: Element) -> str:
         """Gives the title of a node or a chip: the one the user chose, or the name it has."""
         if isinstance(element, Chip):
             named = element.name or "Chip"
@@ -28,7 +34,7 @@ class ChipOperations:
             named = getattr(element, "TITLE", None) or title(type(element))
         return self.appearance(element).get("title", named)
 
-    def rename(self, element: ld.Node | Chip, text: str):
+    def rename(self: Scene, element: Element, text: str):
         with self.edit():
             if text:
                 self.styles[element]["title"] = text
@@ -39,14 +45,16 @@ class ChipOperations:
         else:
             self.rebuild_later(element)
 
-    def path(self, element: ld.Node | Chip) -> list[Chip]:
+    def path(self: Scene, element: Element) -> list[Chip]:
         """Lists the chips around a node or a chip, from the one that holds it outward."""
         chips = []
-        while element := self.chips.get(element):
-            chips.append(element)
+        holder = self.chips.get(element)
+        while holder is not None:
+            chips.append(holder)
+            holder = self.chips.get(holder)
         return chips
 
-    def within(self, elements: Iterable[ld.Node | Chip]) -> list:
+    def within(self: Scene, elements: Iterable[Element | Note]) -> list[Element]:
         """Lists the given nodes and chips, and everything inside those chips."""
         elements = set(elements)
         return [
@@ -55,14 +63,14 @@ class ChipOperations:
             if element in elements or any(chip in elements for chip in self.path(element))
         ]
 
-    def members(self, chip: Chip) -> list[ld.Node]:
+    def members(self: Scene, chip: Chip) -> list[ld.Node]:
         """Lists the nodes inside a chip, at any depth, in the order of their places.
 
         Read nodes from left to right and break ties from top to bottom.
         The nodes inside a nested chip come at the place of that chip.
         """
 
-        def place(element: ld.Node | Chip) -> tuple[float, float]:
+        def place(element: Element) -> tuple[float, float]:
             position = self.position(element)
             return position.x(), position.y()
 
@@ -73,7 +81,7 @@ class ChipOperations:
             for node in (self.members(element) if isinstance(element, Chip) else [element])
         ]
 
-    def exposed(self, chip: Chip) -> list[tuple[ld.Node, str]]:
+    def exposed(self: Scene, chip: Chip) -> list[tuple[ld.Node, str]]:
         """Lists the ports that a chip shows, in the order of the nodes inside it.
 
         A chip shows each port that has a handle on its node, and that has no link or has a
@@ -81,7 +89,7 @@ class ChipOperations:
         """
         inside = self.members(chip)
         members = set(inside)
-        exposed = []
+        exposed: list[tuple[ld.Node, str]] = []
         for node in inside:
             hidden = self.graph.hidden_ports(node)
             for name, port in node.inputs.items():
@@ -98,26 +106,26 @@ class ChipOperations:
                     exposed.append((node, name))
         return exposed
 
-    def handle(self, node: ld.Node, port: str) -> Port | None:
+    def handle(self: Scene, node: ld.Node, port: str) -> Port | None:
         """Finds the handle of a port at the level that the canvas shows.
 
         The handle sits on the item of the node, or on the item of the chip that holds the node
         and shows the port.
         """
-        element = node
+        element: Element = node
         while (parent := self.chips.get(element)) is not self.level:
             if parent is None:
                 return None
             element = parent
         return self.node_items[element].ports.get((node, port))
 
-    def selected_nodes(self):
+    def selected_nodes(self: Scene) -> list[Element]:
         return [item.node for item in self.selectedItems() if isinstance(item, NodeItem)]
 
-    def selected_notes(self):
+    def selected_notes(self: Scene) -> list[Note]:
         return [item for item in self.selectedItems() if isinstance(item, Note)]
 
-    def joined(self) -> bool:
+    def joined(self: Scene) -> bool:
         """Return whether the selection contains at least two items in one connected group."""
         picked = self.selected_nodes()
         if len(picked) <= 1:
@@ -130,12 +138,14 @@ class ChipOperations:
                 groups.update(dict.fromkeys(merged, merged))
         return len(groups[picked[0]]) == len(picked)
 
-    def chosen(self) -> Chip | None:
+    def chosen(self: Scene) -> Chip | None:
         """Finds the chip to save: the one selected item, or else the level of the canvas."""
         picked = self.selected_nodes()
-        return picked[0] if len(picked) == 1 and isinstance(picked[0], Chip) else self.level
+        if len(picked) == 1 and isinstance(chip := picked[0], Chip):
+            return chip
+        return self.level
 
-    def chip(self):
+    def chip(self: Scene):
         """Moves the selected nodes, chips, and notes into a new chip, which takes their place."""
         nodes = self.selected_nodes()
         frame = QRectF()
@@ -146,7 +156,7 @@ class ChipOperations:
             size = self.node_items[chip].boundingRect().size()
             self.node_items[chip].setPos(frame.center() - QPointF(size.width(), size.height()) / 2)
 
-    def create_chip(self, elements: Iterable[ld.Node | Chip], name: str, notes: Iterable[Note] = ()) -> Chip:
+    def create_chip(self: Scene, elements: Collection[Element], name: str | None, notes: Iterable[Note] = ()) -> Chip:
         """Group the canvas nodes, chips, and notes into a named chip and select it."""
         chip = Chip(name)
         with self.edit():
@@ -167,7 +177,7 @@ class ChipOperations:
         self.edited.emit()
         return chip
 
-    def enter(self, chip: Chip):
+    def enter(self: Scene, chip: Chip | None):
         """Shows the inside of a chip on the canvas. Without a chip, shows the top level."""
         self.clear_file_previews()
         try:
@@ -186,10 +196,10 @@ class ChipOperations:
         self.rewire()
         self.entered.emit()
 
-    def save_chip(self, chip: Chip, name: str, display_name: str | None = None):
+    def save_chip(self: Scene, chip: Chip, name: str, display_name: str | None = None):
         """Save this chip's contents to the library under the given name."""
         self.graph.flush(should_limit_to_pending=True)
-        held = [element for element, holder in self.chips.items() if holder is chip]
+        held: list[Element | Note] = [element for element, holder in self.chips.items() if holder is chip]
         held += [note for note in self.notes if note.level is chip]
         style = self.chip_styles.get(name, {}).copy()
         if display_name is not None and display_name != name:
@@ -216,11 +226,11 @@ class ChipOperations:
             self.edited.emit()
             self.rebuild(chip)
 
-    def style_chip(self, name: str, **changes: object):
+    def style_chip(self: Scene, name: str, **changes: object):
         """Updates a saved chip's appearance and refreshes its copies on the canvas."""
         try:
             path = chip_file(name)
-            data = read_json(path)
+            data = read_record(path)
             style = data.get("appearance", {}) | changes
             data["appearance"] = style
             store(path, data)
@@ -234,7 +244,7 @@ class ChipOperations:
                 self.place(chip, item.pos())
         self.rewire()
 
-    def delete_chip(self, name: str):
+    def delete_chip(self: Scene, name: str):
         """Delete a library chip and preserve the titles of its copies on the canvas."""
         try:
             chip_file(name).unlink()
@@ -250,11 +260,11 @@ class ChipOperations:
                 self.edited.emit()
         self.chip_styles.pop(name, None)
 
-    def insert_chip(self, name: str, position: QPointF):
+    def insert_chip(self: Scene, name: str, position: QPointF):
         """Insert a copy of a library chip at the given position and select it."""
         try:
             path = chip_file(name)
-            data = read_json(path)
+            data = read_record(path)
             self.insert(data, position, chip_name=name, folder=path.parent)
         except Exception as error:
             log.exception("Chip %s failed to load", name)

@@ -148,7 +148,7 @@ def test_plugins_find_the_names_they_build_on():
 def test_node_keeps_mutable_state_on_the_instance(cls: type[ld.Node]):
     for base in cls.__mro__:
         for name, value in vars(base).items():
-            if name in {"ports", "__annotations__"} or (base is ld.Node and name == "USED"):
+            if name in {"ports", "__annotations__", "__annotations_cache__"} or (base is ld.Node and name == "USED"):
                 continue
             assert not isinstance(value, (MutableMapping, MutableSequence, MutableSet, np.ndarray)), (
                 f"{base.__name__}.{name} shares mutable state across node instances"
@@ -163,8 +163,12 @@ def test_mutable_input_defaults_belong_to_each_node_and_row():
     graph = Graph()
     first, second = graph.add(Samples), graph.add(Samples)
     graph.push(first, "rows")
-    first.values_in[0].append(1)
-    first.rows[0].fields["tags"].append("a")
+    values = first.values_in
+    assert values is not None
+    values[0].append(1)
+    fields = first.rows[0].fields
+    assert isinstance(fields, dict)
+    fields["tags"].append("a")
     assert second.values_in == [[]]
     assert Samples.values_in.default == [[]]
     assert second.rows[0].fields == first.rows[1].fields == {"tags": []}
@@ -173,7 +177,7 @@ def test_mutable_input_defaults_belong_to_each_node_and_row():
 @pytest.mark.parametrize("name", ["node", "stack", "key", "index", "has_changed", "is_wired", "input_type", "port"])
 def test_stack_rejects_names_reserved_by_entries(name: str):
     with pytest.raises(TypeError, match=name):
-        ld.Stack(**{name: ld.In(ld.Number)})
+        ld.Stack(minimum=0, **{name: ld.In(ld.Number)})
 
 
 def test_required_inputs_and_explicit_triggers():
@@ -190,7 +194,12 @@ def test_required_inputs_and_explicit_triggers():
 
         def update(self, ports: set[str]) -> None:
             self.calls.append(ports)
-            self.out = self.value + sum(row.value for row in self.rows)
+            total = self.value
+            for row in self.rows:
+                value = row.value
+                assert isinstance(value, int | float)
+                total += value
+            self.out = total
 
     class PulseSink(ld.Node):
         level = ld.In(ld.Bool)
@@ -268,17 +277,20 @@ def test_custom_type_casts_converts_and_round_trips_inside_a_union(tmp_path: pat
         out = ld.Out(kind)
 
         def update(self, _ports: set[str]) -> None:
-            self.out = self.value
+            value = self.value
+            assert value is None or isinstance(value, Sample)
+            self.out = value
 
     class Sink(ld.Node):
         value = ld.In(ld.Array)
 
     graph = ld.Graph()
-    source, sink, convert = (graph.add(cls) for cls in (Source, Sink, Convert))
+    source, sink, convert = graph.add(Source), graph.add(Sink), graph.add(Convert)
     graph.connect(source, "out", sink, "value")
     graph.connect(source, "out", convert, "value")
     path = tmp_path / "reading.sample"
     path.write_text("5")
+    assert union.load_file is not None
     assert union.load_file(str(path)) == Sample(5)
     assert union.file_filter.endswith("All files (*)")
     assert ld.ui.preview_for(union, Sample(5)) is widget
@@ -290,6 +302,7 @@ def test_custom_type_casts_converts_and_round_trips_inside_a_union(tmp_path: pat
     np.testing.assert_array_equal(sink.value, [7])
     np.testing.assert_array_equal(convert.out, [7])
     (copy,) = ld.Graph().load(json.loads(json.dumps(graph.dump([source]))), [Source])
+    assert isinstance(copy, Source)
     assert copy.value == Sample(7)
 
 
@@ -334,7 +347,7 @@ graph.pause()
 """
     readme = (pathlib.Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
     example = readme.split("### Build a graph", 1)[1].split("```python\n", 1)[1].split("```", 1)[0]
-    run = subprocess.run([sys.executable, "-c", source + example], check=True, capture_output=True)  # noqa: S603 - Run the repository example with the current interpreter.
+    run = subprocess.run([sys.executable, "-c", source + example], check=True, capture_output=True)
     assert run.stdout.strip() == b"25.0"
 
 

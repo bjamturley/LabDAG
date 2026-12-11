@@ -6,9 +6,9 @@ import csv
 import pathlib
 import re
 import sqlite3
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing
-from typing import TYPE_CHECKING, ClassVar, overload
+from typing import TYPE_CHECKING, ClassVar, SupportsIndex, overload
 
 import numpy as np
 
@@ -24,7 +24,7 @@ TABLE_SUFFIXES = (*DELIMITERS, *SQLITE_SUFFIXES)
 NUMBERS = (int, float, complex, np.number)
 
 
-def column(values: Sequence | np.ndarray):
+def column(values: Iterable[object]) -> np.ndarray:
     """Keep one cell per row, including lists and arrays stored in individual cells."""
     if isinstance(values, np.ndarray):
         if values.ndim != 1:
@@ -81,7 +81,7 @@ class LogColumn:
             self.array = np.concatenate([self.array, room])
         self.array[count - 1] = cell
 
-    def snapshot(self):
+    def snapshot(self) -> np.ndarray:
         """Gives the cells as an array that keeps its values while the column grows."""
         cells = self.array[: len(self.cells)]
         cells.flags.writeable = False
@@ -106,8 +106,8 @@ def distinct_names(names: Iterable[str]):
                     break
 
 
-def read_columns(header: Iterable, rows: Iterable):
-    columns = {name: [] for name in distinct_names(header)}
+def read_columns(header: Iterable[str], rows: Iterable[Sequence]) -> dict[str, list]:
+    columns: dict[str, list] = {name: [] for name in distinct_names(header)}
     for number, row in enumerate(rows, 2):
         if len(row) != len(columns):
             raise ValueError(f"Expected {len(columns)} fields in row {number}, found {len(row)}.")
@@ -119,7 +119,7 @@ def read_columns(header: Iterable, rows: Iterable):
 PADDED_INTEGER = re.compile(r"^[+-]?0\d", re.MULTILINE)
 
 
-def csv_column(cells: Sequence):
+def csv_column(cells: list[str]) -> list[str] | np.ndarray:
     """Read numeric columns while preserving identifiers such as 007."""
     stripped = [cell.strip() for cell in cells]
     if not any(stripped) or PADDED_INTEGER.search("\n".join(stripped)):
@@ -137,7 +137,7 @@ def csv_column(cells: Sequence):
         return cells
 
 
-def sql_identifier(name: str):
+def sql_identifier(name: str) -> str:
     """Quote a SQLite table or column name."""
     if not name:
         raise ValueError("Enter a SQLite table or column name.")
@@ -184,26 +184,30 @@ class Table:
         return self._log_token
 
     @classmethod
-    def from_records(cls, records: Iterable[dict[str, object]]) -> Table:
+    def from_records(cls, records: Iterable[object]) -> Table:
         records = list(records)
-        if not all(isinstance(record, dict) for record in records):
+        rows = [record for record in records if isinstance(record, dict)]
+        if len(rows) < len(records):
             raise ValueError("Expected a list of records.")
-        names = dict.fromkeys(name for record in records for name in record)
-        return cls({name: [r.get(name) for r in records] for name in names}, row_count=len(records))
+        names = dict.fromkeys(name for row in rows for name in row)
+        return cls({name: [row.get(name) for row in rows] for name in names}, row_count=len(rows))
 
     def __len__(self) -> int:
         return self._length
+
+    def __iter__(self) -> Iterator[dict[str, object]]:
+        return (self[index] for index in range(len(self)))
 
     @overload
     def __getitem__(self, key: str) -> np.ndarray: ...
 
     @overload
-    def __getitem__(self, key: int) -> dict[str, object]: ...
+    def __getitem__(self, key: SupportsIndex) -> dict[str, object]: ...
 
     @overload
     def __getitem__(self, key: slice) -> Table: ...
 
-    def __getitem__(self, key: str | int | slice) -> np.ndarray | Table | dict[str, object]:
+    def __getitem__(self, key: str | SupportsIndex | slice) -> np.ndarray | Table | dict[str, object]:
         if isinstance(key, str):
             return self.columns[key]
         if isinstance(key, slice):
@@ -218,23 +222,35 @@ class Table:
         return f"{len(self)} rows, {len(self.columns)} columns"
 
 
-def read_relation(db: sqlite3.Connection, name: str):
+def read_relation(db: sqlite3.Connection, name: str) -> Table:
     result = db.execute(f"SELECT * FROM {sql_identifier(name)}")  # noqa: S608 - sql_identifier quotes the relation name.
     return Table(read_columns([field[0] for field in result.description], result))
 
 
-def read_table_file(path: str, *, read_sqlite: Callable | None = None):
+@overload
+def read_table_file(path: str) -> Table: ...
+
+
+@overload
+def read_table_file(
+    path: str, *, read_sqlite: Callable[[sqlite3.Connection, tuple[str, ...]], Table | None]
+) -> Table | None: ...
+
+
+def read_table_file(
+    path: str, *, read_sqlite: Callable[[sqlite3.Connection, tuple[str, ...]], Table | None] | None = None
+) -> Table | None:
     """Read a table. A SQLite reader can choose a relation from the open database."""
-    path = pathlib.Path(path)
-    suffix = path.suffix.lower()
+    file = pathlib.Path(path)
+    suffix = file.suffix.lower()
     if suffix in DELIMITERS:
-        with path.open(encoding="utf-8-sig", newline="") as file:
+        with file.open(encoding="utf-8-sig", newline="") as file:
             reader = csv.reader(file, delimiter=DELIMITERS[suffix], strict=True)
             columns = read_columns(next(reader, []), reader)
         return Table({name: csv_column(cells) for name, cells in columns.items()})
     if suffix not in SQLITE_SUFFIXES:
         raise ValueError("Choose a CSV, TSV, or SQLite file.")
-    uri = path.resolve().as_uri() + "?mode=ro"
+    uri = file.resolve().as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         names = tuple(
             name
@@ -248,7 +264,7 @@ def read_table_file(path: str, *, read_sqlite: Callable | None = None):
         return read_sqlite(db, names) if read_sqlite else read_relation(db, names[0])
 
 
-def table_view():
+def table_view() -> tuple[TableView, Callable[[Table | None], None]]:
     from labdag.ui.table_view import TableView  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
     view = TableView()
@@ -265,19 +281,19 @@ TableType = Table.wire_type = ld.register_type(
 )
 
 
-class TablePreview(ld.Node):
+class TablePreview(ld.Node["TableView"]):
     """Show the table from a node's out port."""
 
     out: ld.Out[Table]
 
-    def figure(self):
+    def figure(self) -> TableView:
         return table_view()[0]
 
     def draw(self, figure: TableView):
         figure.display(self.out)
 
 
-class Name(ld.In):
+class Name(ld.In[str | None]):
     """Accept a saved or wired name before the source supplies its choices."""
 
     def __init__(self):
@@ -291,8 +307,8 @@ class Name(ld.In):
 
 
 def replace_cells(
-    values: Sequence | np.ndarray, index: int | list, value: object, source_dtype: np.dtype | None = None
-):
+    values: np.ndarray, index: int | list, value: object, source_dtype: np.dtype | None = None
+) -> np.ndarray:
     """Copy a column and preserve cell values when an edit requires a different type."""
     if values.dtype == source_dtype or (value is None and values.dtype.kind in "fcMm"):
         result = values.copy()
@@ -311,10 +327,10 @@ class TableSelection(TablePreview):
     row = ld.In(ld.Number, 1)
     out = ld.Out(TableType)
 
-    def hidden_ports(self):
+    def hidden_ports(self) -> set[str]:
         return {"column"} if self.scope == "Row" else {"row"}
 
-    def positions(self, cells: Sequence):
+    def positions(self, cells: np.ndarray) -> Sequence[int | None]:
         """Return a permutation for a sort, or replace rejected indexes with None for a filter."""
         raise NotImplementedError
 
@@ -332,7 +348,7 @@ class TableSelection(TablePreview):
             if number is None or not 1 <= number <= len(table) or number != int(number):
                 raise ValueError(f"Choose a whole row number from 1 to {len(table)}.")
             row = int(number) - 1
-            cells = tuple(table[row].values())
+            cells = np.fromiter(table[row].values(), dtype=object, count=len(names))
             columns = table.columns.copy()
             for target, source in enumerate(self.positions(cells)):
                 if target == source:
@@ -355,5 +371,5 @@ class TableSelection(TablePreview):
         if None in positions:
             selected = replace_cells(cells, [i is None for i in positions], None)
         else:
-            selected = cells[positions]
+            selected = cells[np.asarray(positions, dtype=np.intp)]
         self.out = Table(table.columns | {self.column: selected})

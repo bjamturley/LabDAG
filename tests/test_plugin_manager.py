@@ -12,7 +12,7 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QApplication, QMenuBar, QPushButton, QToolButton
 
 from labdag import loader
-from labdag.loader import load, optional
+from labdag.loader import Plugin, load, optional
 from labdag.plugins.default.values import Path
 from labdag.plugins.matlab import MATLABFunction
 from labdag.ui.plugins import PluginDialog, enabled_plugins, set_enabled_plugins
@@ -30,11 +30,11 @@ def window(app: QApplication):
     set_enabled_plugins(set())
 
 
-def plugin(name: str):
+def plugin(name: str) -> Plugin:
     return next(plugin for plugin in optional() if plugin.name == name)
 
 
-def others(window: Window):
+def others(window: Window) -> list[str]:
     _, bar = window.findChildren(QMenuBar)
     return [action.text() for action in bar.actions()]
 
@@ -56,6 +56,7 @@ def test_plus_button_opens_the_dialog_with_a_check_for_each_enabled_plugin(
     (plus,) = [b for b in window.findChildren(QToolButton) if b.accessibleName() == "Manage plugins"]
     plus.click()
     dialog = window.plugin_dialog
+    assert dialog is not None
     assert dialog.isVisible()
     assert dialog.windowTitle() == "Plugins"
     assert list(dialog.rows) == ["basler", "matlab", "mne", "mouselite", "ponemah"]
@@ -74,6 +75,7 @@ def test_enable_and_disable_update_the_plugin_menu(window: Window):
     assert others(window) == []
     window.manage_plugins()
     dialog = window.plugin_dialog
+    assert dialog is not None
     dialog.rows["ponemah"][3].click()
     assert enabled_plugins() == {"ponemah"}
     assert others(window) == ["Ponemah"]
@@ -92,10 +94,12 @@ def test_file_drops_follow_plugin_changes_on_the_open_canvas(window: Window, tmp
     path.touch()
     scene = window.scene
     window.manage_plugins()
+    dialog = window.plugin_dialog
+    assert dialog is not None
     assert scene.file_node(path) == (Path, "value")
-    window.plugin_dialog.rows["matlab"][3].click()
+    dialog.rows["matlab"][3].click()
     assert scene.file_node(path) == (MATLABFunction, "file")
-    window.plugin_dialog.rows["matlab"][3].click()
+    dialog.rows["matlab"][3].click()
     assert scene.file_node(path) == (Path, "value")
 
 
@@ -112,6 +116,7 @@ def test_install_fetches_missing_libraries_before_turning_the_plugin_on(
     monkeypatch.setattr("labdag.ui.plugins.install_command", command)
     window.manage_plugins()
     dialog = window.plugin_dialog
+    assert dialog is not None
     dialog.rows["mne"][3].click()
     assert commands == ["mne"]
     assert dialog.process is not None
@@ -134,6 +139,7 @@ def test_failed_install_leaves_the_plugin_off_and_shows_why(
     )
     window.manage_plugins()
     dialog = window.plugin_dialog
+    assert dialog is not None
     dialog.rows["basler"][3].click()
     wait_for_install(app, dialog)
     assert enabled_plugins() == set()
@@ -148,7 +154,9 @@ def test_dialog_shows_why_an_enabled_plugin_did_not_load():
     try:
         window = Window(load(enabled=set()), {"mne": "No module named 'mne'"})
         window.manage_plugins()
-        assert window.plugin_dialog.rows["mne"][2].text() == "Did not load: No module named 'mne'"
+        dialog = window.plugin_dialog
+        assert dialog is not None
+        assert dialog.rows["mne"][2].text() == "Did not load: No module named 'mne'"
         window.close()
     finally:
         set_enabled_plugins(set())
@@ -159,7 +167,9 @@ def test_plugins_folder_button_opens_the_bundled_plugins_folder(window: Window, 
     opened = []
     monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url) or True)
     window.manage_plugins()
-    (button,) = [b for b in window.plugin_dialog.findChildren(QPushButton) if b.text() == "Plugins Folder"]
+    dialog = window.plugin_dialog
+    assert dialog is not None
+    (button,) = [b for b in dialog.findChildren(QPushButton) if b.text() == "Plugins Folder"]
     assert not button.icon().isNull()
     button.click()
     assert opened == [QUrl.fromLocalFile(str(loader.BUNDLED))]

@@ -33,7 +33,9 @@ def main():
     # item on a plugin thread never returns, so this thread runs them all.
     gc.disable()
     gc.freeze()
-    collector = QTimer(app, interval=COLLECT, timeout=gc.collect)
+    collector = QTimer(app)
+    collector.setInterval(COLLECT)
+    collector.timeout.connect(gc.collect)
     collector.start()
     app.aboutToQuit.connect(lambda: window.scene.graph.pause())  # noqa: PLW0108 - Resolve the current graph at shutdown.
     window.resize(1200, 800)

@@ -47,13 +47,15 @@ class Serial(ld.Node):
         if "send" in ports:
             if self.link is None:
                 raise ValueError("Enable the port before sending.")
-            if self.link.write(self.payload.encode() + b"\n") < 0:
+            if self.link.write((self.payload or "").encode() + b"\n") < 0:
                 raise OSError(self.link.errorString())
 
-    def open(self, port: str, baud_rate: int):
+    def open(self, port: str | None, baud_rate: float | None):
         if not port:
             found = ", ".join(sorted(info.portName() for info in QSerialPortInfo.availablePorts()))
             raise ValueError(f"Enter a port. This computer has: {found or 'none'}.")
+        if baud_rate is None:
+            raise ValueError("Enter a baud rate.")
         link = QSerialPort(port)
         if not link.setBaudRate(int(baud_rate)) or not link.open(QIODevice.OpenModeFlag.ReadWrite):
             raise OSError(f"{port}: {link.errorString()}")
@@ -64,6 +66,8 @@ class Serial(ld.Node):
 
     def read(self):
         link = self.link
+        if link is None:
+            return
         while link.canReadLine():
             self.post(self.receive, bytes(link.readLine()), active=lambda: self.link is link)
 
@@ -72,8 +76,10 @@ class Serial(ld.Node):
         self.received = True
 
     def port_error(self, error: QSerialPort.SerialPortError):
+        link = self.link
+        if link is None:
+            return
         if error != QSerialPort.SerialPortError.NoError:
-            link = self.link
             self.post(self.lose, link.errorString(), active=lambda: self.link is link)
 
     def lose(self, message: str):

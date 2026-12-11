@@ -8,7 +8,7 @@ import numpy as np
 import labdag as ld
 from labdag.signals import SAMPLE_RATE, Signal, SignalType
 
-from .events import SECONDS, Ticker
+from ._tickers import SECONDS, Ticker
 
 # Each shape gives the height of a wave from -1 to 1 at a count of cycles.
 SQUARE_DUTY_CYCLE = 0.5
@@ -21,7 +21,7 @@ SHAPES = {
 }
 
 
-class Timer(Ticker, ld.Node):
+class Timer(Ticker):
     """Counts up or down from `time` by `every`, once every `every` units of time while `enabled`.
 
     Sends the count at each step. A count down stops at zero.
@@ -32,7 +32,7 @@ class Timer(Ticker, ld.Node):
     time = ld.In(ld.Number)
     count = ld.In(ld.Text, "count up", choices=("count up", "count down"))
     every = ld.In(ld.Number, 1.0)
-    unit = ld.In(ld.Text, "seconds", choices=tuple(SECONDS))
+    unit = ld.In(ld.Text, "seconds", choices=tuple(SECONDS), is_required=True)
     enabled = ld.In(ld.Bool, default=True)
     reset = ld.In(ld.Trigger)
     out = ld.Out(ld.Number)
@@ -40,7 +40,7 @@ class Timer(Ticker, ld.Node):
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
         # The count, once the graph plays.
-        self.current = None
+        self.current: float | None = None
 
     def start(self):
         if self.current is None:
@@ -54,6 +54,8 @@ class Timer(Ticker, ld.Node):
         super().update(ports)
 
     def on_tick(self):
+        if self.every is None or self.current is None:
+            return
         step = self.every if self.count == "count up" else -min(self.every, max(self.current, 0))
         if step:
             self.current += step
@@ -69,7 +71,7 @@ class Stopwatch(ld.Node):
     KIND = "labdag.stopwatch"
     trigger = ld.In(ld.Trigger, place="header")
     reset = ld.In(ld.Trigger)
-    unit = ld.In(ld.Text, "seconds", choices=tuple(SECONDS))
+    unit = ld.In(ld.Text, "seconds", choices=tuple(SECONDS), is_required=True)
     elapsed = ld.Out(ld.Number)
     interval = ld.Out(ld.Number)
 
@@ -99,11 +101,11 @@ class Waveform(ld.Node):
     """
 
     KIND = "labdag.waveform"
-    shape = ld.In(ld.Text, "Sine", choices=tuple(SHAPES))
-    frequency = ld.In(ld.Number, 440.0)
-    phase = ld.In(ld.Number)
-    duration = ld.In(ld.Number, 1.0)
-    sample_rate = ld.In(ld.Number, float(SAMPLE_RATE))
+    shape = ld.In(ld.Text, "Sine", choices=tuple(SHAPES), is_required=True)
+    frequency = ld.In(ld.Number, 440.0, is_required=True)
+    phase = ld.In(ld.Number, is_required=True)
+    duration = ld.In(ld.Number, 1.0, is_required=True)
+    sample_rate = ld.In(ld.Number, float(SAMPLE_RATE), is_required=True)
     out = ld.Out(SignalType)
 
     def update(self, _ports: set[str]):
@@ -119,8 +121,8 @@ class Random(ld.Node):
     """
 
     KIND = "labdag.random"
-    low = ld.In(ld.Number)
-    high = ld.In(ld.Number, 1.0)
+    low = ld.In(ld.Number, is_required=True)
+    high = ld.In(ld.Number, 1.0, is_required=True)
     seed = ld.In(ld.Number, None)
     trigger = ld.In(ld.Trigger, place="header")
     out = ld.Out(ld.Number)

@@ -1,13 +1,15 @@
 """Value formatting, the record view, and figure sizes for node previews."""
 
 from collections.abc import Callable, Sequence
-from typing import cast
+from typing import TypeVar
 
 import numpy as np
 from PyQt6.QtCore import QSize
 from PyQt6.QtWidgets import QHeaderView, QTreeWidget, QTreeWidgetItem
 
 PREVIEW_END_ITEMS = 3
+# A field of a record or an item of a list.
+Part = TypeVar("Part")
 
 FIGURE = QSize(320, 220)
 SMALLEST = QSize(160, 100)
@@ -25,7 +27,7 @@ def item_text(item: object) -> str:
     return f"({text})" if typed and "," in text else text
 
 
-def joined(items: Sequence, count: int, text: Callable[[object], str]) -> str:
+def joined(items: Sequence[Part] | np.ndarray, count: int, text: Callable[[Part], str]) -> str:
     """Joins the text of each item. Of more than six items, it keeps the first and last three."""
     if count > 2 * PREVIEW_END_ITEMS:
         return ", ".join([*map(text, items[:PREVIEW_END_ITEMS]), "…", *map(text, items[-PREVIEW_END_ITEMS:])])
@@ -48,7 +50,7 @@ def form(value: object) -> str:
         fields = list(value.items())
         return "{" + joined(fields, len(fields), lambda f: f"{f[0]}: {item_text(f[1])}") + "}"
     if isinstance(value, np.ndarray):
-        return "[" + joined(value.flat, value.size, item_text) + "]"
+        return "[" + joined(value.ravel(), value.size, item_text) + "]"
     if isinstance(value, list):
         return "[" + joined(value, len(value), item_text) + "]"
     return str(value)
@@ -70,17 +72,21 @@ class RecordView(QTreeWidget):
         super().__init__()
         self.setColumnCount(2)
         self.setHeaderLabels(["Field", "Value"])
-        cast("QHeaderView", self.header()).setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        if (header := self.header()) is not None:
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.setAlternatingRowColors(True)
         self.setUniformRowHeights(True)
-        self.record = None
+        self.record: dict | None = None
         self.itemExpanded.connect(lambda: self.display(self.record))
 
     def display(self, record: dict | None) -> None:
         self.record = record
         fields = record or {}
         self.setRootIsDecorated(any(map(holds_parts, fields.values())))
-        self.fill(cast("QTreeWidgetItem", self.invisibleRootItem()), fields)
+        root = self.invisibleRootItem()
+        if root is None:
+            return
+        self.fill(root, fields)
 
     def fill(self, item: QTreeWidgetItem, value: dict | list | np.ndarray) -> None:
         """Gives an item one row for each part of its value, and keeps the rows it has.
@@ -103,7 +109,7 @@ class RecordView(QTreeWidget):
                 self.fill(child, part)
 
 
-def record_preview():
+def record_preview() -> tuple[RecordView, Callable[[dict | None], None]]:
     """Builds a view of a record, and returns it with the function that shows a record in it."""
     view = RecordView()
     return view, view.display

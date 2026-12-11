@@ -1,9 +1,12 @@
 """HTTP requests and incoming webhooks."""
 
+from __future__ import annotations
+
 import http.client
 import threading
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import cast
 from urllib.parse import SplitResult, urlsplit
 
 import labdag as ld
@@ -23,7 +26,9 @@ class HTTP(ld.Node):
     """
 
     KIND = "labdag.http"
-    method = ld.In(ld.Text, "GET", choices=("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"))
+    method = ld.In(
+        ld.Text, "GET", choices=("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"), is_required=True
+    )
     url = ld.In(ld.Text)
     headers = ld.Stack(name=ld.In(ld.Text), value=ld.In(ld.Text))
     authorization = ld.In(ld.Text)
@@ -37,19 +42,26 @@ class HTTP(ld.Node):
     def update(self, ports: set[str]):
         if "send" not in ports:
             return
-        url = urlsplit(self.url)
-        if url.scheme not in ("http", "https") or not url.hostname:
+        url = urlsplit(self.url or "")
+        host = url.hostname
+        if url.scheme not in ("http", "https") or not host:
             raise ValueError("Enter an http:// or https:// URL with a host.")
-        headers = {row.name.strip(): row.value for row in self.headers if row.name.strip()}
+        headers = {}
+        for row in self.headers:
+            name, value = row.name, row.value
+            if isinstance(name, str) and name.strip():
+                headers[name.strip()] = value if isinstance(value, str) else ""
         if self.authorization:
             headers["Authorization"] = self.authorization
-        request = partial(self.request, self.method, url, headers, self.body.encode())
+        request = partial(self.request, self.method, host, url, headers, (self.body or "").encode())
         self.background(request, self.deliver)
 
     @staticmethod
-    def request(method: str, url: SplitResult, headers: dict[str, str], body: bytes) -> tuple[int, dict[str, str], str]:
+    def request(
+        method: str, host: str, url: SplitResult, headers: dict[str, str], body: bytes
+    ) -> tuple[int, dict[str, str], str]:
         client = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
-        connection = client(url.hostname, url.port, timeout=CLIENT_TIMEOUT_SECONDS)
+        connection = client(host, url.port, timeout=CLIENT_TIMEOUT_SECONDS)
         try:
             target = url.path or "/"
             if url.query:
@@ -75,8 +87,10 @@ class WebhookHandler(BaseHTTPRequestHandler):
     timeout = 5
 
     def do_POST(self):
-        node = self.server.node
-        path, reply = self.server.route
+        # Only a WebhookServer serves this handler.
+        server = cast("WebhookServer", self.server)
+        node = server.node
+        path, reply = server.route
         if self.path.partition("?")[0] != path:
             self.send_error(404)
             return
@@ -113,6 +127,17 @@ class WebhookHandler(BaseHTTPRequestHandler):
         self.wfile.write(reply)
 
 
+class WebhookServer(ThreadingHTTPServer):
+    """Serves the webhook of a node on its own threads."""
+
+    def __init__(self, address: tuple[str, int], node: Webhook, route: tuple[str, bytes]) -> None:
+        super().__init__(address, WebhookHandler)
+        self.node = node
+        # The path that the webhook accepts and the reply that it sends.
+        self.route = route
+        self.thread = threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+
+
 class Webhook(ld.Node):
     """Accept a POST at the configured path and return the reply text with status 200.
 
@@ -134,9 +159,8 @@ class Webhook(ld.Node):
 
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
-        self.server = None
+        self.server: WebhookServer | None = None
         self.settings = None
-        self.thread = None
 
     def start(self):
         settings = (self.host, self.port) if self.enabled else ()
@@ -146,20 +170,17 @@ class Webhook(ld.Node):
             self.settings = settings
         if not self.enabled:
             return
-        if not self.path.startswith("/") or "?" in self.path or "#" in self.path:
+        path = self.path
+        if not path or not path.startswith("/") or "?" in path or "#" in path:
             self.stop()
             self.bound_port = None
             raise ValueError("Enter a path that starts with / and has no query or fragment.")
-        route = self.path, self.reply.encode()
+        route = path, (self.reply or "").encode()
         if self.server is None:
-            address = self.host, port_number(self.port, local=True)
-            self.server = ThreadingHTTPServer(address, WebhookHandler)
-            self.server.node = self
-            self.server.route = route
-            self.thread = threading.Thread(
-                target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
-            )
-            self.thread.start()
+            if self.host is None:
+                raise ValueError("Enter the host to listen on.")
+            self.server = WebhookServer((self.host, port_number(self.port, local=True)), self, route)
+            self.server.thread.start()
             self.bound_port = self.server.server_port
         else:
             self.server.route = route
@@ -174,4 +195,4 @@ class Webhook(ld.Node):
             server, self.server = self.server, None
             server.shutdown()
             server.server_close()
-            self.thread.join()
+            server.thread.join()

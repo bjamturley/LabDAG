@@ -22,20 +22,20 @@ if TYPE_CHECKING:
 Key = TypeVar("Key", int, str)
 
 
-class GeometryNode(GeometryObject):
+class GeometryNode(GeometryObject["GeometryEditor"]):
     """Edits planar geometry over an optional image or video."""
 
     reference = ld.In(ImageType | VideoType, place="bottom")
     editor_type: ClassVar[type[GeometryEditor]]
 
-    def hidden_ports(self):
+    def hidden_ports(self) -> set[str]:
         return super().hidden_ports() - {"reference"}
 
     def update(self, ports: set[str]):
         if ports != {"reference"} or "out" not in self.sent:
             super().update(ports)
 
-    def figure(self):
+    def figure(self) -> GeometryEditor:
         return self.editor_type(self)
 
     def draw(self, figure: GeometryEditor):
@@ -72,13 +72,15 @@ class GeometryEditor(QWidget, Generic[Key]):
 
     def preview(self) -> Shape | None:
         value = self.node.current_value()
-        return Shape((value,)) if isinstance(value, Point) else value
+        if isinstance(value, Point):
+            return Shape((value,))
+        return value if isinstance(value, Shape) else None
 
     def vertices(self) -> dict[Key, Point]:
         """Return the handles for this editor in source coordinates."""
         return {}
 
-    def place_point(self, _position: QPointF, _transform: QTransform) -> Key | None:
+    def place_point(self, _position: QPointF, _transform: QTransform, /) -> Key | None:
         """Place a handle and return its key to start a drag."""
         return None
 
@@ -111,7 +113,7 @@ class GeometryEditor(QWidget, Generic[Key]):
         transform.translate(-domain.center().x(), -domain.center().y())
         return canvas, transform, transform.mapRect(domain), reference
 
-    def paintEvent(self, _event: QPaintEvent) -> None:
+    def paintEvent(self, _event: QPaintEvent | None) -> None:
         canvas, transform, target, image = self.layout_canvas()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -179,8 +181,8 @@ class GeometryEditor(QWidget, Generic[Key]):
                 hits.append((distance, not self.can_move(key), key))
         return min(hits)[2] if hits else None
 
-    def mousePressEvent(self, event: QMouseEvent) -> None:
-        if self.editor is None or self.node.uses_value or event.button() != Qt.MouseButton.LeftButton:
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:
+        if event is None or self.editor is None or self.node.uses_value or event.button() != Qt.MouseButton.LeftButton:
             return
         _, transform, target, _ = self.layout_canvas()
         pos = event.position()
@@ -210,10 +212,10 @@ class GeometryEditor(QWidget, Generic[Key]):
     def port(self, key: Key) -> str:
         return str(key)
 
-    def can_move(self, key: Key) -> bool:
+    def can_move(self, key: Key, /) -> bool:
         return not self.node.is_wired(self.port(key))
 
-    def set_point(self, key: Key, point: Point) -> None:
+    def set_point(self, key: Key, point: Point, /) -> None:
         if self.editor is not None:
             self.editor.send(self.node, self.port(key), point)
 
@@ -230,7 +232,9 @@ class GeometryEditor(QWidget, Generic[Key]):
 
         self.node.graph.queue(apply, self.node)
 
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+    def mouseMoveEvent(self, event: QMouseEvent | None) -> None:
+        if event is None:
+            return
         if self.node.uses_value:
             self.drag = self.drag_domain = self.hover = None
             self.unsetCursor()
@@ -258,14 +262,14 @@ class GeometryEditor(QWidget, Generic[Key]):
         self.setCursor(cursor)
         self.update()
 
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+    def mouseReleaseEvent(self, event: QMouseEvent | None) -> None:
         if self.drag is not None:
             self.mouseMoveEvent(event)
         self.drag = None
         self.drag_domain = None
         self.mouseMoveEvent(event)
 
-    def leaveEvent(self, _event: QEvent) -> None:
+    def leaveEvent(self, _event: QEvent | None) -> None:
         self.hover = None
         self.update()
 
@@ -283,8 +287,8 @@ class VertexEditor(GeometryEditor[int]):
             if isinstance(point := ld.Entry(self.node, "vertices", key).point, Point)
         }
 
-    def mousePressEvent(self, event: QMouseEvent) -> None:
-        if self.editor is None:
+    def mousePressEvent(self, event: QMouseEvent | None) -> None:
+        if event is None or self.editor is None:
             return
         if not self.node.uses_value and event.button() == Qt.MouseButton.RightButton:
             _, transform, _, _ = self.layout_canvas()

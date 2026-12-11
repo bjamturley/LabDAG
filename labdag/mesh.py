@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 import pathlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from math import dist, isfinite
 from numbers import Real
 from operator import attrgetter
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 import numpy as np
 import shapely
@@ -18,6 +18,9 @@ from numpy.typing import ArrayLike
 
 import labdag as ld
 from labdag.geometry import Shape
+
+if TYPE_CHECKING:
+    from labdag.mesh_preview import MeshPreview
 
 MATRIX_DIMENSIONS = 2
 SPACE_DIMENSIONS = 3
@@ -27,18 +30,18 @@ MAX_SPHERE_RESOLUTION = 256
 MESH_SUFFIXES = (".obj", ".stl", ".ply", ".off", ".glb", ".gltf")
 
 
-def mesh_preview():
+def mesh_preview() -> tuple[MeshPreview, Callable[[Mesh | Cube | Sphere | None], None]]:
     """Builds an orbitable view of a mesh, a cube, or a sphere."""
     # That module builds its nodes on this one.
     from labdag.mesh_preview import MeshPreview  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
     view = MeshPreview()
-    return view, lambda value: view.set_mesh(getattr(value, "mesh", value))
+    return view, lambda value: view.set_mesh(value.mesh if isinstance(value, Cube | Sphere) else value)
 
 
 def read_mesh(path: str | pathlib.Path) -> Mesh:
     """Reads triangle geometry from a local file in scene coordinates."""
-    import trimesh  # noqa: PLC0415 - Load the file codec on first use.
+    import trimesh
 
     path = pathlib.Path(path)
     suffix = path.suffix.lower()
@@ -128,7 +131,7 @@ SphereType: ld.DataType[Sphere] = ld.register_type(
 ld.register_cast(SphereType, MeshType, attrgetter("mesh"))
 
 
-def numeric_rows(values: object, label: str):
+def numeric_rows(values: object, label: str) -> np.ndarray:
     if isinstance(values, str):
         values = json.loads(values)
     if isinstance(values, (tuple, list)):
@@ -155,7 +158,7 @@ class MeshRowsInput(ld.In):
     def encode(self, value: str | np.ndarray) -> str:
         return value if isinstance(value, str) else json.dumps(value.tolist())
 
-    def receive(self, value: object):
+    def receive(self, value: object) -> str | np.ndarray | None:
         if value is None:
             return None
         rows = numeric_rows(value, self.name.capitalize())
@@ -270,7 +273,7 @@ class Cube:
 class Sphere:
     origin: Point3D
     radius: float
-    resolution: int = 24
+    resolution: float = 24
     wire_type = SphereType
 
     def __post_init__(self) -> None:

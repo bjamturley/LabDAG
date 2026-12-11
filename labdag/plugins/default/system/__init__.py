@@ -6,13 +6,20 @@ import datetime as dt
 import os
 import pathlib
 from collections.abc import Callable
-from typing import Self
+from functools import partial
+from typing import TYPE_CHECKING, ClassVar, Self, SupportsIndex, TypeVar
 
 import labdag as ld
+
+if TYPE_CHECKING:
+    from PyQt6.QtWidgets import QWidget
 
 DATES = {"YYYY-MM-DD": "%Y-%m-%d", "MM/DD/YYYY": "%m/%d/%Y", "DD.MM.YYYY": "%d.%m.%Y"}
 TIMES = {"HH:MM:SS": "%H:%M:%S", "HH:MM:SS.ffffff": "%H:%M:%S.%f", "HH:MM": "%H:%M"}
 DATETIMES = {f"{day} {hour}": f"{DATES[day]} {TIMES[hour]}" for day in DATES for hour in TIMES}
+
+# The value of a Date or a Time input.
+Temporal = TypeVar("Temporal", bound=dt.date | dt.time)
 
 
 class Directory(ld.Node):
@@ -40,71 +47,100 @@ class Directory(ld.Node):
         self.out = sorted(files)
 
 
-def stamped(name: str, base: type, formats: dict[str, str], part: Callable):
-    """Builds a kind of date or time that writes itself as text in a format of its own.
+class Stamp:
+    """A date or time that writes itself as text in a format of its own.
 
-    `part` takes the kind's share of a datetime.
+    A subclass names a date, time, or datetime class as its next base, which supplies the
+    methods that this class declares.
     """
 
-    class Stamped(base):
-        patterns = tuple(formats.values())
-        format = patterns[0]
+    # The formats that read() accepts. The first is the default format.
+    patterns: ClassVar[tuple[str, ...]]
+    format: str
+    wire_type: ClassVar[ld.DataType]
+    strftime: Callable[[str], str]
+    isoformat: Callable[..., str]
+    replace: Callable[..., Self]
+    fromisoformat: ClassVar[Callable[[str], Self]]
 
-        def __str__(self):
-            return self.strftime(self.format)
+    def __str__(self) -> str:
+        return self.strftime(self.format)
 
-        def replace(self, *args: object, **parts: int) -> Self:
-            value = super().replace(*args, **parts)
-            value.format = self.format
-            return value
+    def __reduce_ex__(
+        self, protocol: SupportsIndex, /
+    ) -> tuple[Callable[[dict[str, str]], Self], tuple[dict[str, str]]]:
+        return type(self).decode, (self.encode(self),)
 
-        def __reduce_ex__(self, protocol: int):
-            return type(self).decode, (self.encode(self),)
+    @staticmethod
+    def part(moment: dt.datetime) -> dt.date | dt.time:
+        """Returns the share of a datetime that this kind holds."""
+        raise NotImplementedError
 
-        @classmethod
-        def encode(cls, value: dt.date | dt.time) -> dict[str, str]:
-            return {"iso": value.isoformat(), "format": getattr(value, "format", cls.format)}
+    @classmethod
+    def encode(cls, value: Stamp | dt.date | dt.time) -> dict[str, str]:
+        return {"iso": value.isoformat(), "format": getattr(value, "format", cls.format)}
 
-        @classmethod
-        def decode(cls, value: dict[str, str]) -> Self:
-            restored = cls.fromisoformat(value["iso"])
-            pattern = value["format"]
-            if pattern not in cls.patterns:
-                raise ValueError(f"Unknown display format: {pattern!r}")
-            restored.format = pattern
-            return restored
+    @classmethod
+    def decode(cls, value: dict[str, str]) -> Self:
+        restored = cls.fromisoformat(value["iso"])
+        pattern = value["format"]
+        if pattern not in cls.patterns:
+            raise ValueError(f"Unknown display format: {pattern!r}")
+        restored.format = pattern
+        return restored
 
-        @classmethod
-        def stamp(cls, value: dt.date | dt.time, pattern: str) -> Self:
-            """Copies a value of the base kind and gives the copy a format."""
-            copy = cls.fromisoformat(value.isoformat())
-            copy.format = pattern
-            return copy
+    @classmethod
+    def stamp(cls, value: Stamp | dt.date | dt.time, pattern: str) -> Self:
+        """Copies a value of the base kind and gives the copy a format."""
+        copy = cls.fromisoformat(value.isoformat())
+        copy.format = pattern
+        return copy
 
-        @classmethod
-        def now(cls) -> Self:
-            return cls.stamp(part(dt.datetime.now()), cls.format)
+    @classmethod
+    def now(cls, tz: dt.tzinfo | None = None) -> Self:
+        return cls.stamp(cls.part(dt.datetime.now(tz)), cls.format)
 
-        @classmethod
-        def read(cls, text: str) -> Self:
-            """Reads a value from text in any of the formats, and keeps that format."""
-            for pattern in cls.patterns:
-                try:
-                    return cls.stamp(part(dt.datetime.strptime(text, pattern)), pattern)
-                except ValueError:
-                    continue
-            raise ValueError(text)
-
-    Stamped.__name__ = Stamped.__qualname__ = name
-    return Stamped
-
-
-Day = stamped("Day", dt.date, DATES, dt.datetime.date)
-Hour = stamped("Hour", dt.time, TIMES, dt.datetime.time)
-Moment = stamped("Moment", dt.datetime, DATETIMES, lambda moment: moment)
+    @classmethod
+    def read(cls, text: str) -> Self:
+        """Reads a value from text in any of the formats, and keeps that format."""
+        for pattern in cls.patterns:
+            try:
+                return cls.stamp(cls.part(dt.datetime.strptime(text, pattern)), pattern)
+            except ValueError:
+                continue
+        raise ValueError(text)
 
 
-def stamp_editor(port: ld.In, send: Callable):
+class Day(Stamp, dt.date):
+    patterns = tuple(DATES.values())
+    format = patterns[0]
+
+    @staticmethod
+    def part(moment: dt.datetime) -> dt.date:
+        return moment.date()
+
+
+class Hour(Stamp, dt.time):
+    patterns = tuple(TIMES.values())
+    format = patterns[0]
+
+    @staticmethod
+    def part(moment: dt.datetime) -> dt.time:
+        return moment.time()
+
+
+class Moment(Stamp, dt.datetime):
+    patterns = tuple(DATETIMES.values())
+    format = patterns[0]
+
+    @staticmethod
+    def part(moment: dt.datetime) -> dt.datetime:
+        return moment
+
+
+def stamp_editor(
+    stamp_class: type[Stamp], port: ld.In, send: Callable[[object], object]
+) -> tuple[QWidget, Callable[[object], None]]:
     """Pair text entry with a calendar, a time selector, or both."""
     from PyQt6.QtCore import QDate, QTime  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
     from PyQt6.QtWidgets import (  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
@@ -132,21 +168,25 @@ def stamp_editor(port: ld.In, send: Callable):
         show(value)
         send(value)
 
-    edit, display = line_editor(port.type.parse, submit)
+    edit, display = line_editor(stamp_class.read, submit)
 
     def pick() -> None:
-        value = current if current is not None else port.type.default
-        initial = current if current is not None else dt.datetime.now()
+        # A blank value of the kind completes the picked parts while the input lacks a value.
+        blank = stamp_class.stamp(stamp_class.part(dt.datetime.min), stamp_class.format)
+        value = current if isinstance(current, Stamp) else blank
+        now = dt.datetime.now()
+        initial_day = current if isinstance(current, dt.date) else now
+        initial_time = current if isinstance(current, dt.datetime | dt.time) else now
         dialog = QDialog(QApplication.activeWindow())
         dialog.setWindowTitle(label)
         layout = QFormLayout(dialog)
         if kind != "Time":
             calendar = QCalendarWidget()
             calendar.setDateRange(QDate(1, 1, 1), QDate(9999, 12, 31))
-            calendar.setSelectedDate(QDate(initial.year, initial.month, initial.day))
+            calendar.setSelectedDate(QDate(initial_day.year, initial_day.month, initial_day.day))
             layout.addRow(calendar)
         if kind != "Date":
-            clock = QTimeEdit(QTime(initial.hour, initial.minute, initial.second))
+            clock = QTimeEdit(QTime(initial_time.hour, initial_time.minute, initial_time.second))
             clock.setDisplayFormat("HH:mm:ss")
             layout.addRow("&Time", clock)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -161,33 +201,37 @@ def stamp_editor(port: ld.In, send: Callable):
             if kind != "Date":
                 hour = clock.time().toPyTime()
                 parts.update(hour=hour.hour, minute=hour.minute, second=hour.second)
-            submit(value.replace(**parts))
+            submit(stamp_class.stamp(value.replace(**parts), value.format))
         dialog.deleteLater()
 
     button.clicked.connect(pick)
     return beside(edit, button), show
 
 
-def stamp_type(name: str, value: object, default: object, color: str):
-    dtype = ld.DataType(
-        name,
-        default,
-        color,
-        parse=value.read,
-        encode=value.encode,
-        decode=value.decode,
-    )
-    ld.ui.register_editor(dtype, stamp_editor)
-    ld.register_python_type(value, dtype)
-    return dtype
+def register_stamp(stamp_class: type[Stamp], dtype: ld.DataType) -> None:
+    """Gives a date or time class its wire type and an editor for its values."""
+    stamp_class.wire_type = dtype
+    ld.ui.register_editor(dtype, partial(stamp_editor, stamp_class))
+    ld.register_python_type(stamp_class, dtype)
 
 
-DateType = Day.wire_type = stamp_type("Date", Day, Day(1970, 1, 1), "#26a69a")
-TimeType = Hour.wire_type = stamp_type("Time", Hour, Hour(), "#00acc1")
-DatetimeType = Moment.wire_type = stamp_type("Datetime", Moment, Moment(1970, 1, 1), "#5c6bc0")
+DateType: ld.DataType[dt.date] = ld.DataType(
+    "Date", Day(1970, 1, 1), "#26a69a", parse=Day.read, encode=Day.encode, decode=Day.decode
+)
+TimeType: ld.DataType[dt.time] = ld.DataType(
+    "Time", Hour(), "#00acc1", parse=Hour.read, encode=Hour.encode, decode=Hour.decode
+)
+DatetimeType: ld.DataType[dt.datetime] = ld.DataType(
+    "Datetime", Moment(1970, 1, 1), "#5c6bc0", parse=Moment.read, encode=Moment.encode, decode=Moment.decode
+)
+register_stamp(Day, DateType)
+register_stamp(Hour, TimeType)
+register_stamp(Moment, DatetimeType)
 
 
-def holder(kind_id: str, kind: ld.DataType, value: object, formats: dict[str, str]):
+def holder(
+    kind_id: str, kind: ld.DataType[Temporal], stamp_class: type[Stamp], formats: dict[str, str]
+) -> type[ld.Node]:
     """Builds the node that holds a date or a time and sends it on in the chosen format.
 
     A trigger sets the value to the present.
@@ -197,16 +241,19 @@ def holder(kind_id: str, kind: ld.DataType, value: object, formats: dict[str, st
         KIND = kind_id
         value = ld.In(kind)
         trigger = ld.In(ld.Trigger, place="header")
-        format = ld.In(ld.Text, next(iter(formats)), choices=tuple(formats))
+        format = ld.In(ld.Text, next(iter(formats)), choices=tuple(formats), is_required=True)
         out = ld.Out(kind, like="value")
 
         def __init__(self, graph: ld.Graph):
             super().__init__(graph)
-            self.values["value"] = value.now()
+            self.values["value"] = stamp_class.now()
 
         def update(self, ports: set[str]) -> None:
-            current = value.now() if "trigger" in ports else self.value
-            stamped = value.stamp(current, formats[self.format])
+            current = stamp_class.now() if "trigger" in ports else self.value
+            if current is None:
+                self.out = None
+                return
+            stamped = stamp_class.stamp(current, formats[self.format])
             if "trigger" in ports or str(stamped) != str(self.value):
                 self.set_local("value", stamped)
             self.out = self.value
@@ -227,7 +274,7 @@ class Datetime(ld.Node):
     date = ld.In(DateType)
     time = ld.In(TimeType)
     trigger = ld.In(ld.Trigger, place="header")
-    format = ld.In(ld.Text, next(iter(DATETIMES)), choices=tuple(DATETIMES))
+    format = ld.In(ld.Text, next(iter(DATETIMES)), choices=tuple(DATETIMES), is_required=True)
     out = ld.Out(DatetimeType)
 
     def __init__(self, graph: ld.Graph):
@@ -238,5 +285,8 @@ class Datetime(ld.Node):
         if "trigger" in ports:
             self.set_local("date", Day.now())
             self.set_local("time", Hour.now())
+        if self.date is None or self.time is None:
+            self.out = None
+            return
         joined = dt.datetime.combine(self.date, self.time)
         self.out = Moment.stamp(joined, DATETIMES[self.format])

@@ -10,6 +10,8 @@ from tempfile import TemporaryDirectory
 
 from PyQt6.QtCore import QIODevice, QSaveFile, QStandardPaths
 
+import labdag as ld
+
 BUNDLED = pathlib.Path(__file__).parents[1] / "chips"
 CHIPS = (
     pathlib.Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.GenericDataLocation))
@@ -27,6 +29,10 @@ class Chip:
 
     def __init__(self, name: str | None):
         self.name = name
+
+
+# A node or a chip: what the canvas shows as one item.
+Element = ld.Node | Chip
 
 
 def in_library(path: str | pathlib.Path) -> bool:
@@ -53,7 +59,7 @@ def configurations() -> dict[str, pathlib.Path]:
     return {file.stem: file for file in files if in_library(file)}
 
 
-def chip_file(name: str):
+def chip_file(name: str) -> pathlib.Path:
     """Resolve a chip name to a file inside the chip library."""
     if not name or name in {".", ".."} or re.search(r'[<>:"/\\|?*\x00-\x1f]', name):
         raise ValueError("Use a filename without directory or reserved characters.")

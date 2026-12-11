@@ -2,14 +2,16 @@ import socket
 import sys
 import time
 from collections.abc import Callable
+from unittest.mock import Mock
 
 import pytest
 
 import labdag as ld
 from labdag.graph import Graph
 from labdag.loader import load
+from labdag.plugins.ponemah import Ponemah, Stream
 
-(Ponemah,) = load()["ponemah"]
+assert load()["ponemah"] == [Ponemah]
 # The label of each parameter that a node offers, by the name that Ponemah gives it.
 LABELS = {name: label for label, name in sys.modules[Ponemah.__module__].PARAMETERS.items()}
 
@@ -30,16 +32,16 @@ PRESSURE = (
 )
 
 
-def frame(*messages: str):
+def frame(*messages: str) -> bytes:
     """Writes messages as Ponemah sends them: each after its length in two bytes."""
     return b"".join(len(message).to_bytes(2, "big") + message.encode() for message in messages)
 
 
-def header(channel: int, subject: str):
+def header(channel: int, subject: str | int) -> str:
     return f"1;{channel};;HD-X11 ({subject});1;Pressure;BP;{PRESSURE}"
 
 
-def line(channel: int, **values: object):
+def line(channel: int, **values: object) -> str:
     """Writes a line of a pressure channel. A parameter without a value gets a zero."""
     start = {"ElapsedTime": "0000:00:15.0", "RealTime": "08/19/2026 18:04:51", "Event": ""}
     filled = start | {name: str(value) for name, value in values.items()}
@@ -65,7 +67,7 @@ def server(monkeypatch: pytest.MonkeyPatch):
         yield listener
 
 
-def reader(graph: Graph, server: socket.socket, *names: str):
+def reader(graph: Graph, server: socket.socket, *names: str) -> Ponemah:
     """Adds a node that reads the server and has a parameter of each name."""
     node = graph.add(Ponemah, {"parameters": list(range(len(names)))})
     node.host, node.port = "127.0.0.1", float(server.getsockname()[1])
@@ -74,14 +76,21 @@ def reader(graph: Graph, server: socket.socket, *names: str):
     return node
 
 
-def accept(server: socket.socket):
+def accept(server: socket.socket) -> socket.socket:
     """Takes the connection that a stream opens."""
     client, _ = server.accept()
     client.settimeout(5)
     return client
 
 
-def run(graph: Graph, done: Callable[[], bool]):
+def stream_of(node: Ponemah) -> Stream:
+    """Returns the stream that a node reads."""
+    stream = node.stream
+    assert stream is not None
+    return stream
+
+
+def run(graph: Graph, done: Callable[[], object]):
     """Runs the graph until a condition holds."""
     deadline = time.monotonic() + 5
     while not done():
@@ -221,15 +230,15 @@ def test_queued_line_from_previous_server_cannot_fire_after_address_change(monke
     graph.connect(node, "received", counter, "trigger")
     graph.play()
     graph.flush()
-    old = node.stream
+    old = stream_of(node)
     monkeypatch.setattr(stream, "messages", lambda _self, _link: [header(0, "A"), line(0, Mean=98)])
     node.host = "new-server"
-    old.read(None)
+    old.read(Mock(spec=socket.socket))
     graph.flush()
     assert node.stream is not old
     assert counter.count == 0
     assert "parameters.0.out" not in node.sent
-    node.stream.read(None)
+    stream_of(node).read(Mock(spec=socket.socket))
     graph.flush()
     assert counter.count == 1
     assert node.sent["parameters.0.out"] == 98
@@ -242,9 +251,9 @@ def test_ponemah_keeps_connection_transitions_in_order(monkeypatch: pytest.Monke
     graph = Graph()
     first = graph.add(Ponemah)
     graph.play()
-    first.stream.tell(connected=True)
+    stream_of(first).tell(connected=True)
     late = graph.add(Ponemah)
-    first.stream.tell(connected=False)
+    stream_of(first).tell(connected=False)
     states = {first: [], late: []}
     graph.changed = lambda node, port: states[node].append(node.sent[port])
     graph.flush()
@@ -260,8 +269,8 @@ def test_ponemah_rejoin_discards_queued_work_from_the_same_stream(monkeypatch: p
     first, second = graph.add(Ponemah), graph.add(Ponemah)
     graph.play()
     graph.flush()
-    first.stream.tell(connected=True)
-    first.stream.read(None)
+    stream_of(first).tell(connected=True)
+    stream_of(first).read(Mock(spec=socket.socket))
     graph.remove(second)
     graph.readmit([second], [])
     states = []
@@ -292,7 +301,7 @@ def test_ponemah_rejects_invalid_ports_and_recovers(monkeypatch: pytest.MonkeyPa
 
     node.port = 6732
     graph.flush()
-    first = node.stream
+    first = stream_of(node)
     first.tell(connected=True)
     graph.flush()
     assert first.address == ("localhost", 6732)
@@ -309,6 +318,6 @@ def test_ponemah_rejects_invalid_ports_and_recovers(monkeypatch: pytest.MonkeyPa
     node.port = 6733
     graph.play()
     graph.flush()
-    assert node.stream.address == ("localhost", 6733)
+    assert stream_of(node).address == ("localhost", 6733)
     assert errors == [message, message]
     graph.pause()

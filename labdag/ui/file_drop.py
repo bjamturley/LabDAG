@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import pathlib
+from collections.abc import Mapping, Sequence
 from itertools import chain
+from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import (
     QMimeDatabase,
@@ -16,9 +18,12 @@ import labdag as ld
 from labdag.ui.canvas_style import GRID
 from labdag.ui.items import NodeItem
 
+if TYPE_CHECKING:
+    from labdag.ui.scene import Scene
+
 
 class FileDrop:
-    def set_plugins(self, plugins: dict[str, list[type[ld.Node]]]):
+    def set_plugins(self: Scene, plugins: Mapping[str, Sequence[type[ld.Node]]]):
         """Use these plugins for node selection and file drops on the canvas."""
         self.clear_file_previews()
         self.plugins = plugins
@@ -38,7 +43,7 @@ class FileDrop:
                         else:
                             targets[match] = cls, name
 
-    def file_node(self, path: pathlib.Path):
+    def file_node(self: Scene, path: pathlib.Path) -> tuple[type[ld.Node], str] | None:
         """Match a folder by its contents or a file by a test, its suffix, or its media type."""
         if path.is_dir():
             return next(
@@ -56,12 +61,12 @@ class FileDrop:
         category = mime.name().partition("/")[0]
         return self.file_nodes.get(category, self.file_nodes.get("*"))
 
-    def clear_file_previews(self):
+    def clear_file_previews(self: Scene):
         for item in self.file_previews:
             self.removeItem(item)
         self.file_previews.clear()
 
-    def move_file_previews(self, event: QGraphicsSceneDragDropEvent):
+    def move_file_previews(self: Scene, event: QGraphicsSceneDragDropEvent):
         position = event.scenePos() - self.file_previews[0].header.center()
         for item in self.file_previews:
             item.setPos(position)
@@ -69,15 +74,18 @@ class FileDrop:
         event.setDropAction(Qt.DropAction.CopyAction)
         event.accept()
 
-    def dragEnterEvent(self, event: QGraphicsSceneDragDropEvent):
+    def dragEnterEvent(self: Scene, event: QGraphicsSceneDragDropEvent | None) -> None:
+        if event is None:
+            return
         self.clear_file_previews()
-        if not event.mimeData().hasUrls():
+        mime = event.mimeData()
+        if mime is None or not mime.hasUrls():
             super().dragEnterEvent(event)
             return
         event.ignore()
         if not event.possibleActions() & Qt.DropAction.CopyAction:
             return
-        for url in event.mimeData().urls():
+        for url in mime.urls():
             if not url.isLocalFile():
                 continue
             path = pathlib.Path(url.toLocalFile())
@@ -94,20 +102,26 @@ class FileDrop:
         if self.file_previews:
             self.move_file_previews(event)
 
-    def dragMoveEvent(self, event: QGraphicsSceneDragDropEvent):
+    def dragMoveEvent(self: Scene, event: QGraphicsSceneDragDropEvent | None) -> None:
+        if event is None:
+            return
         if self.file_previews:
             self.move_file_previews(event)
         else:
             super().dragMoveEvent(event)
 
-    def dragLeaveEvent(self, event: QGraphicsSceneDragDropEvent):
+    def dragLeaveEvent(self: Scene, event: QGraphicsSceneDragDropEvent | None) -> None:
+        if event is None:
+            return
         if self.file_previews:
             self.clear_file_previews()
             event.accept()
         else:
             super().dragLeaveEvent(event)
 
-    def dropEvent(self, event: QGraphicsSceneDragDropEvent):
+    def dropEvent(self: Scene, event: QGraphicsSceneDragDropEvent | None) -> None:
+        if event is None:
+            return
         if not self.file_previews:
             super().dropEvent(event)
             return
@@ -115,7 +129,7 @@ class FileDrop:
         items, self.file_previews = self.file_previews, []
         self.clearSelection()
         with self.edit():
-            self.graph.attach([item.node for item in items])
+            self.graph.attach([item.node for item in items if isinstance(item.node, ld.Node)])
             for item in items:
                 self.hold(item.node)
                 self.styles[item.node] = item.look

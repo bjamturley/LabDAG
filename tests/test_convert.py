@@ -16,7 +16,7 @@ from labdag.tables import Table, TableType
 from labdag.types import DataType
 
 
-def converted(value: object, to: str):
+def converted(value: object, to: str) -> object:
     graph = Graph(failed=pytest.fail)
     node = graph.add(Convert)
     node.to, node.value = to, value
@@ -44,6 +44,7 @@ def test_convert_reads_table_rows_and_cells():
 )
 def test_convert_builds_a_table_from_records_or_array_columns(value: dict | list | np.ndarray, columns: dict):
     table = converted(value, "Table")
+    assert isinstance(table, Table)
     assert {name: cells.tolist() for name, cells in table.columns.items()} == columns
 
 
@@ -55,7 +56,9 @@ def test_converted_table_feeds_table_nodes():
     column.column = "Column 2"
     graph.play()
     graph.flush()
-    assert column.sent["out"].tolist() == [2, 4]
+    cells = column.sent["out"]
+    assert isinstance(cells, np.ndarray)
+    assert cells.tolist() == [2, 4]
 
 
 @pytest.mark.parametrize("value", ["3, -1.5", [3, -1.5], np.array([3, -1.5])])
@@ -76,8 +79,12 @@ def test_convert_exchanges_geometry_and_arrays():
     assert triangle == geo.Shape(tuple(geo.Point(x, y) for x, y in corners))
     np.testing.assert_array_equal(converted(triangle, "Array"), corners, strict=True)
     box = geo.Box((geo.Point(0, 0), geo.Point(2, 1)))
-    assert converted(box, "Array").tolist() == [[0, 0], [2, 0], [2, 1], [0, 1]]
-    assert converted(geo.Shape(()), "Array").shape == (0, 2)
+    vertices = converted(box, "Array")
+    assert isinstance(vertices, np.ndarray)
+    assert vertices.tolist() == [[0, 0], [2, 0], [2, 1], [0, 1]]
+    empty = converted(geo.Shape(()), "Array")
+    assert isinstance(empty, np.ndarray)
+    assert empty.shape == (0, 2)
 
 
 @pytest.mark.parametrize(
@@ -158,7 +165,9 @@ def test_unary_operations(operation: str, value: float, expected: float):
     assert node.sent["out"] == pytest.approx(expected)
     node.numbers[0].value = np.array([value, value])
     graph.flush()
-    np.testing.assert_allclose(node.sent["out"], [expected, expected])
+    applied = node.sent["out"]
+    assert isinstance(applied, np.ndarray)
+    np.testing.assert_allclose(applied, [expected, expected])
     node.numbers[0].value = "text"
     graph.flush()
     assert errors == [f"Operation: {operation} requires a number or an array."]
@@ -183,22 +192,29 @@ def test_operation_keeps_a_signal_through_arithmetic():
     graph.connect(node, "out", gain, "signal")
     stereo = Signal(np.array([[1, -1], [0.5, -0.5]]), 8000, ("left", "right"))
     source.value = stereo
-    node.operation, node.numbers[1].value = "×", 2.0  # noqa: RUF001
+    node.operation, node.numbers[1].value = "×", 2.0
     graph.play()
     graph.flush()
     result = node.sent["out"]
+    assert isinstance(result, Signal)
     assert node.sent_types["out"] == SignalType
     assert (result.sample_rate, result.channels) == (8000, ("left", "right"))
     np.testing.assert_array_equal(result.samples, stereo.samples * 2)
-    assert gain.sent["out"].sample_rate == 8000
+    gained = gain.sent["out"]
+    assert isinstance(gained, Signal)
+    assert gained.sample_rate == 8000
 
     node.operation = "Abs"
     graph.flush()
-    np.testing.assert_array_equal(node.sent["out"].samples, np.abs(stereo.samples))
+    absolute = node.sent["out"]
+    assert isinstance(absolute, Signal)
+    np.testing.assert_array_equal(absolute.samples, np.abs(stereo.samples))
     node.operation = "+"
     node.numbers[1].value = Signal(np.ones((2, 2)), 8000)
     graph.flush()
-    np.testing.assert_array_equal(node.sent["out"].samples, stereo.samples + 1)
+    total = node.sent["out"]
+    assert isinstance(total, Signal)
+    np.testing.assert_array_equal(total.samples, stereo.samples + 1)
     graph.disconnect(node, "out", gain, "signal")
     node.operation = "median"
     node.numbers[1].value = None

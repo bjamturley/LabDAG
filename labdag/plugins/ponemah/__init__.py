@@ -12,6 +12,8 @@ Ponemah sends the header of every channel when a client connects. A line, of kin
 value for each parameter of its channel. Some versions of Ponemah put commas between the values.
 """
 
+from __future__ import annotations
+
 import logging
 import re
 import socket
@@ -60,7 +62,7 @@ PARAMETERS = {
 }
 
 # The open stream of each address.
-STREAMS = {}
+STREAMS: dict[tuple[str, int], Stream] = {}
 STREAM_LOCK = threading.Lock()
 
 
@@ -73,7 +75,7 @@ class Stream:
     def __init__(self, address: tuple[str, int]):
         self.address = address
         # Each event stays set for one subscription.
-        self.nodes = {}
+        self.nodes: dict[Ponemah, threading.Event] = {}
         self.connected = False
         self.closed = threading.Event()
 
@@ -161,7 +163,7 @@ class Ponemah(ld.Node):
 
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
-        self.stream = None
+        self.stream: Stream | None = None
         self.address = None
 
     def start(self):
@@ -169,6 +171,8 @@ class Ponemah(ld.Node):
         self.stop()
         self.address = self.host, self.port
         try:
+            if self.host is None:
+                raise ValueError("Enter the host of the computer that runs Ponemah.")
             address = self.host, port_number(self.port)
         except ValueError:
             self.connected = False
@@ -205,16 +209,17 @@ class Ponemah(ld.Node):
 
         `names` holds the parameters of the channel, in the order of the values.
         """
-        if self.subject not in subject or self.channel not in label:
+        if self.subject is None or self.channel is None or self.subject not in subject or self.channel not in label:
             return
         if len(values) != len(names):
             raise ValueError(f"{label} sent {len(values)} values for {len(names)} parameters.")
         line = dict(zip(names, values, strict=True))
-        chosen = [PARAMETERS[parameter.name] for parameter in self.parameters]
-        missing = [name for name in chosen if name not in line]
+        # A row without a parameter sends nothing.
+        chosen = [(row, PARAMETERS[parameter]) for row in self.parameters if isinstance(parameter := row.name, str)]
+        missing = [name for _, name in chosen if name not in line]
         if missing:
             raise ValueError(f"{label} has no {', '.join(missing)}. It has {', '.join(names)}.")
-        numbers = [float(line[name]) for name in chosen]
-        for parameter, number in zip(self.parameters, numbers, strict=True):
-            parameter.out = number
+        numbers = [float(line[name]) for _, name in chosen]
+        for (row, _), number in zip(chosen, numbers, strict=True):
+            row.out = number
         self.received = True

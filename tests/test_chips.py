@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import pathlib
 
+import numpy as np
 import pytest
 import soundfile as sf
 from PyQt6.QtCore import QPointF, Qt
@@ -14,6 +15,7 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QToolButton,
 )
@@ -25,8 +27,10 @@ from labdag.plugins.default.functions import Convert
 from labdag.plugins.default.functions.arrays import Length
 from labdag.plugins.default.functions.signals import Gain
 from labdag.plugins.default.objects import Array
+from labdag.signals import Signal
 from labdag.ui import chips as library
-from labdag.ui.chips import Chip
+from labdag.ui.chips import Chip, Element
+from labdag.ui.items import NodeItem
 from labdag.ui.scene import LEAD, Scene
 from labdag.ui.window import SETTLE, Window
 
@@ -42,8 +46,8 @@ class Feed(ld.Node):
 
 class Sum(ld.Node):
     KIND = "test.sum"
-    a = ld.In(ld.Number)
-    b = ld.In(ld.Number)
+    a = ld.In(ld.Number, is_required=True)
+    b = ld.In(ld.Number, is_required=True)
     out = ld.Out(ld.Number)
 
     def update(self, _ports: set[str]):
@@ -53,7 +57,7 @@ class Sum(ld.Node):
 PLUGINS = {"values": [Feed, Sum]}
 
 
-def adder(scene: Scene):
+def adder(scene: Scene) -> tuple[Feed, Feed, Sum, Feed, Chip]:
     """Builds two feeds, a sum of the first feed, and a feed of the sum.
 
     Puts the first feed and the sum in a chip, and returns the nodes and the chip.
@@ -61,16 +65,29 @@ def adder(scene: Scene):
     for cls, place in ((Feed, (0, 0)), (Feed, (0, 200)), (Sum, (300, 100)), (Feed, (600, 100))):
         scene.add(cls, QPointF(*place))
     first, second, total, last = scene.graph.nodes
+    assert isinstance(first, Feed)
+    assert isinstance(second, Feed)
+    assert isinstance(total, Sum)
+    assert isinstance(last, Feed)
     scene.graph.connect(first, "out", total, "a")
     scene.graph.connect(total, "out", last, "value")
     scene.rewire()
     for node in (first, total):
         scene.node_items[node].setSelected(True)
     scene.chip()
-    return first, second, total, last, scene.selectedItems()[0].node
+    chip = selected_element(scene)
+    assert isinstance(chip, Chip)
+    return first, second, total, last, chip
 
 
-def chips(scene: Scene):
+def selected_element(scene: Scene) -> Element:
+    """Returns the node or the chip of the first selected item."""
+    item = scene.selectedItems()[0]
+    assert isinstance(item, NodeItem)
+    return item.node
+
+
+def chips(scene: Scene) -> list[Chip]:
     return [element for element in scene.styles if isinstance(element, Chip)]
 
 
@@ -92,7 +109,7 @@ def test_create_chip_shows_for_selected_nodes_that_links_join():
     scene.node_items[second].setSelected(False)
     assert creator.isVisible()
     creator.click()
-    assert isinstance(scene.selectedItems()[0].node, Chip)
+    assert isinstance(selected_element(scene), Chip)
     assert not creator.isVisible()
     window.close()
 
@@ -103,7 +120,7 @@ def test_chip_shows_the_ports_without_a_link_and_those_linked_outside():
     first, second, total, last, chip = adder(scene)
     item = scene.node_items[chip]
     assert list(item.ports) == [(first, "value"), (total, "b"), (total, "out")]
-    assert [label.text() for label in item.panel.findChildren(QLabel)] == [
+    assert [label.text() for label in item.panel_widget.findChildren(QLabel)] == [
         "Feed",
         "Sum b",
         "Sum",
@@ -136,8 +153,8 @@ def test_right_click_locks_ports_and_keeps_values_and_external_wires(app: QAppli
     def right_click(name: str) -> None:
         handle = scene.node_items[total].ports[total, name]
         point = view.mapFromScene(handle.scenePos())
-        event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, view.viewport().mapToGlobal(point))
-        app.sendEvent(view.viewport(), event)
+        event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, view.viewport_widget.mapToGlobal(point))
+        app.sendEvent(view.viewport_widget, event)
 
     scene.graph.play()
     total.b = 89
@@ -150,6 +167,7 @@ def test_right_click_locks_ports_and_keeps_values_and_external_wires(app: QAppli
 
     restored = Scene.from_data(PLUGINS, scene.dump())
     copied = restored.graph.nodes[2]
+    assert isinstance(copied, Sum)
     assert copied.locked == {"b", "out"}
     assert copied.b == 89
     assert (copied, "b") not in restored.exposed(chips(restored)[0])
@@ -187,6 +205,7 @@ def test_value_set_on_a_chip_reaches_the_node_inside():
     first, _, total, last, chip = adder(scene)
     scene.graph.play()
     field = scene.node_items[chip].fields[first, "value"][0]
+    assert isinstance(field, QLineEdit)
     field.setText("4")
     field.setModified(True)
     field.editingFinished.emit()
@@ -194,8 +213,12 @@ def test_value_set_on_a_chip_reaches_the_node_inside():
     scene.refresh()
     assert first.value == 4.0
     assert last.value == 4.0
-    assert scene.node_items[chip].fields[total, "out"][0].text() == "4"
-    assert scene.node_items[first].fields[first, "value"][0].text() == "4"
+    shown = scene.node_items[chip].fields[total, "out"][0]
+    assert isinstance(shown, QLineEdit)
+    assert shown.text() == "4"
+    inside = scene.node_items[first].fields[first, "value"][0]
+    assert isinstance(inside, QLineEdit)
+    assert inside.text() == "4"
     scene.graph.pause()
 
 
@@ -214,6 +237,9 @@ def test_chip_can_disconnect_an_array_source_from_a_signal_transform(*, tmp_path
     for x, cls in enumerate((Array, Gain, Convert, Length)):
         scene.add(cls, QPointF(300 * x, 0))
     source, gain, convert, length = scene.graph.nodes
+    assert isinstance(gain, Gain)
+    assert isinstance(convert, Convert)
+    assert isinstance(length, Length)
     graph = scene.graph
     graph.connect(gain, "out", convert, "value")
     convert.to = "Array"
@@ -222,25 +248,31 @@ def test_chip_can_disconnect_an_array_source_from_a_signal_transform(*, tmp_path
     for node in (gain, convert, length):
         scene.node_items[node].setSelected(True)
     scene.chip()
-    chip = scene.selectedItems()[0].node
+    chip = selected_element(scene)
     if remember_file:
         path = tmp_path / "source.wav"
-        sf.write(path, [0.25, 0.5, 0.75], 8000)
+        sf.write(path, np.array([0.25, 0.5, 0.75]), 8000)
         scene.select_file(gain, "signal", str(path))
-    scene.link(scene.handle(source, "out"), scene.handle(gain, "signal"))
+    output = scene.handle(source, "out")
+    assert output is not None
+    scene.link(output, scene.handle(gain, "signal"))
     graph.play()
-    source.append = 0.25
+    graph.send(source, "append", 0.25)
     graph.flush()
     assert length.sent["out"] == 1
     graph.disconnect(source, "out", gain, "signal")
     graph.flush()
     scene.rewire()
     assert graph.links == [(gain, "out", convert, "value"), (convert, "out", length, "array")]
-    assert scene.handle(gain, "signal").parentItem() is scene.node_items[chip]
+    signal = scene.handle(gain, "signal")
+    assert signal is not None
+    assert signal.parentItem() is scene.node_items[chip]
     assert graph.resolve(gain, "out").name == "Signal"
     if remember_file:
         assert length.sent["out"] == 3
-        assert gain.sent["out"].sample_rate == 8000
+        sent = gain.sent["out"]
+        assert isinstance(sent, Signal)
+        assert sent.sample_rate == 8000
     else:
         assert gain.signal is None
     graph.pause()
@@ -255,7 +287,9 @@ def test_enter_shows_the_inside_of_a_chip_and_escape_leads_back(app: QApplicatio
     assert not view.pill.isVisible()
     scene.clearSelection()
     assert not view.saver.isVisible()
-    scene.node_items[chip].opener.click()
+    opener = scene.node_items[chip].opener
+    assert opener is not None
+    opener.click()
     QTest.qWait(20)
     assert scene.level is chip
     assert view.saver.isVisible()
@@ -373,7 +407,8 @@ def test_chip_in_a_chip_returns_from_a_file_a_delete_and_a_copy():
         scene.node_items[element].setSelected(True)
     assert scene.joined()
     scene.chip()
-    outer = scene.selectedItems()[0].node
+    outer = selected_element(scene)
+    assert isinstance(outer, Chip)
     assert scene.path(first) == [inner, outer]
     assert list(scene.node_items[outer].ports) == [(first, "value"), (total, "b"), (last, "out")]
     saved = scene.dump()
@@ -407,7 +442,7 @@ def test_chip_in_a_chip_returns_from_a_file_a_delete_and_a_copy():
     scene.paste()
     assert len(scene.graph.nodes) == 7
     assert len(chips(scene)) == 4
-    copy = scene.selectedItems()[0].node
+    copy = selected_element(scene)
     assert copy is not outer
     assert len(scene.node_items[copy].ports) == 3
     scene.enter(outer)
@@ -436,6 +471,7 @@ def test_save_shortcut_updates_the_open_chip(
     scene.enter(chip)
     app.processEvents()
     field = scene.node_items[first].fields[first, "value"][0]
+    assert isinstance(field, QLineEdit)
     field.setFocus()
     field.selectAll()
     QTest.keyClicks(field, "42")
@@ -502,6 +538,7 @@ def test_chip_shelf_saves_and_loads_paths_relative_to_the_chip_file():
     plugins = {"test": [Record]}
     scene = Scene(plugins)
     record = scene.add(Record, QPointF())
+    assert record is not None
     path = library.CHIPS / "samples.csv"
     scene.send(record, "path", str(path))
     chip = scene.create_chip([record], None)
@@ -510,7 +547,9 @@ def test_chip_shelf_saves_and_loads_paths_relative_to_the_chip_file():
     assert data["nodes"][0]["values"]["path"] == path.name
     reopened = Scene(plugins)
     reopened.insert_chip("Reader", QPointF())
-    assert reopened.graph.nodes[0].path == str(path)
+    inserted = reopened.graph.nodes[0]
+    assert isinstance(inserted, Record)
+    assert inserted.path == str(path)
 
 
 @pytest.mark.usefixtures("app")
@@ -595,7 +634,8 @@ def test_graph_autosave_keeps_chip_edits_local_to_the_canvas(
         assert not button.text()
         assert not button.icon().pixmap(16, 16).isNull()
     add.click()
-    copy = scene.selectedItems()[0].node
+    copy = selected_element(scene)
+    assert isinstance(copy, Chip)
     assert copy is not chip
     assert copy.name == "Adder"
     assert len(scene.graph.nodes) == 6
@@ -657,7 +697,8 @@ def test_chip_menu_edits_saved_appearance(monkeypatch: pytest.MonkeyPatch):
     assert add.text() == "Sum"
     assert not add.icon().isNull()
     add.click()
-    copy = scene.selectedItems()[0].node
+    copy = selected_element(scene)
+    assert isinstance(copy, Chip)
     assert len(scene.members(copy)) == 2
     assert scene.title(copy) == "Sum"
     assert scene.node_items[copy].color == QColor("#235789")
@@ -696,7 +737,7 @@ def test_range_chip_tells_whether_a_number_is_in_range(tmp_path: pathlib.Path, m
     item = scene.node_items[chip]
     assert item.title.text() == "Range"
     assert chip.name == "Range"
-    assert [label.text() for label in item.panel.findChildren(QLabel)] == [
+    assert [label.text() for label in item.panel_widget.findChildren(QLabel)] == [
         "Value",
         "Min",
         "Max",
@@ -704,7 +745,7 @@ def test_range_chip_tells_whether_a_number_is_in_range(tmp_path: pathlib.Path, m
         "Max test",
         "In Range",
     ]
-    labels = [label.text() for label in item.panel.findChildren(QLabel)]
+    labels = [label.text() for label in item.panel_widget.findChildren(QLabel)]
     ports = dict(zip(labels, item.ports, strict=True))
     scene.graph.play()
     for port, value in (("Min", 2.0), ("Max", 5.0)):

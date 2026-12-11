@@ -155,7 +155,7 @@ def register_cast(source: DataType[Value], target: DataType[Other], func: Callab
 
 
 def register_converter(
-    target: DataType[Other], func: Callable[[Value], Other], sources: Iterable[DataType[Value]] = ()
+    target: DataType[Other], func: Callable[[Value], Other], sources: Iterable[DataType] = ()
 ) -> None:
     """Offer an explicit conversion for the listed sources, or all sources when omitted."""
     register_type(target)
@@ -225,7 +225,7 @@ def read_json(path: str | os.PathLike[str]) -> object:
         return json.load(file)
 
 
-def read_record(path: str) -> dict:
+def read_record(path: str | os.PathLike[str]) -> dict:
     value = read_json(path)
     if not isinstance(value, dict):
         raise ValueError("A record requires a JSON object with named fields.")  # noqa: TRY004 - A valid JSON document can hold a non-record value.

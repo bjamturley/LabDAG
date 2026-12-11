@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import AbstractContextManager
+from functools import partial
 from typing import TYPE_CHECKING
 
 from labdag import types
+from labdag.ports import In, Out
 from labdag.types import DataType, value_type
 
 if TYPE_CHECKING:
     from PyQt6.QtWidgets import QWidget
 
-    from labdag.ports import In
-
-EditorFactory = Callable[["In", Callable], tuple["QWidget", Callable]]
+EditorFactory = Callable[[In, Callable], tuple["QWidget", Callable]]
 PreviewFactory = Callable[[], tuple["QWidget", Callable]]
 _editors: dict[DataType, EditorFactory] = {}
 _previews: dict[DataType, PreviewFactory] = {}
@@ -29,13 +30,16 @@ def register_preview(dtype: DataType, factory: PreviewFactory) -> None:
     _previews[dtype] = factory
 
 
-def editor_for(dtype: DataType, *, is_output: bool = False) -> EditorFactory | None:
-    """Select the editor of a port. An output shows the editor of a built-in type only."""
-    if not is_output and dtype in _editors:
-        return _editors[dtype]
+def editor_for(port: In | Out) -> Callable[[Callable], tuple[QWidget, Callable]] | None:
+    """Select the editor of a port and bind it to the port.
+
+    An output shows the editor of a built-in type only.
+    """
+    if isinstance(port, In) and port.type in _editors:
+        return partial(_editors[port.type], port)
     from labdag.ui.factories import EDITORS  # noqa: PLC0415 - Factories depend on the editor registry.
 
-    return EDITORS.get(dtype)
+    return partial(EDITORS[port.type], port) if port.type in EDITORS else None
 
 
 def preview_for(dtype: DataType, value: object = None) -> PreviewFactory | None:
@@ -54,6 +58,6 @@ def preview_for(dtype: DataType, value: object = None) -> PreviewFactory | None:
     return PREVIEWS.get(dtype)
 
 
-def ui_registration_scope():
+def ui_registration_scope() -> AbstractContextManager[None]:
     """Discard widget factories from a rejected plugin."""
     return types.rollback(_editors, _previews)

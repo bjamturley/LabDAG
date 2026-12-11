@@ -3,7 +3,7 @@ import pathlib
 import sys
 
 import pytest
-from PyQt6.QtCore import QSettings
+from PyQt6.QtCore import QCoreApplication, QSettings
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from labdag import types, ui
@@ -18,7 +18,7 @@ def chip_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path):
 
 
 @pytest.fixture(scope="session")
-def app():
+def app() -> QCoreApplication:
     return QApplication.instance() or QApplication(["pytest", "-platform", "offscreen"])
 
 

@@ -7,13 +7,14 @@ from math import isfinite
 import labdag as ld
 from labdag.geometry import (
     GeometryInput,
+    Point,
     PointType,
     ShapeType,
     contains,
     intersects,
     offset,
 )
-from labdag.mesh import CubeType, MeshType, Point3DType, SphereType
+from labdag.mesh import CubeType, MeshType, Point3D, Point3DType, SphereType
 
 POINT = PointType | Point3DType
 
@@ -27,16 +28,20 @@ class Distance(ld.Node):
     out = ld.Out(ld.Number)
 
     def update(self, _ports: set[str]):
-        if self.a is None or self.b is None:
-            self.out = None
-        elif self.a.wire_type != self.b.wire_type:
-            raise ValueError("Distance requires two points of the same dimension.")
-        else:
-            self.out = self.a.distance(self.b)
+        a, b = self.a, self.b
+        match a, b:
+            case (None, _) | (_, None):
+                self.out = None
+            case Point(), Point():
+                self.out = a.distance(b)
+            case Point3D(), Point3D():
+                self.out = a.distance(b)
+            case _:
+                raise ValueError("Distance requires two points of the same dimension.")
 
 
 class CenterOutput(ld.Out):
-    def carried_type(self, source: ld.DataType, _value: object):
+    def carried_type(self, source: ld.DataType, _value: object) -> ld.DataType:
         if source == ld.Any:
             return ld.Any
         return Point3DType if source == Point3DType or MeshType.can_accept(source) else PointType
@@ -86,14 +91,14 @@ class Project(ld.Node):
 
     KIND = "labdag.project"
     mesh = GeometryInput(MeshType)
-    plane = ld.In(ld.Text, "XY", choices=("XY", "XZ", "YZ"))
+    plane = ld.In(ld.Text, "XY", choices=("XY", "XZ", "YZ"), is_required=True)
     out = ld.Out(ShapeType)
 
     def update(self, _ports: set[str]):
         self.out = self.mesh.project(self.plane) if self.mesh is not None else None
 
 
-def boundary_offset(kind_id: str, name: str, sign: float):
+def boundary_offset(kind_id: str, name: str, sign: float) -> type[ld.Node]:
     class Offset(ld.Node):
         KIND = kind_id
         shape = ld.In(ShapeType)

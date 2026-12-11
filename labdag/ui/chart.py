@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from typing import NamedTuple
+from collections.abc import Callable, Iterator, Sequence
+from typing import NamedTuple, overload
 
 import numpy as np
 from PyQt6.QtCore import QLineF, QPointF, QRectF, QSize, Qt, pyqtSignal
@@ -36,10 +36,12 @@ class FigureView(QWidget):
         self.args = args
         self.update()
 
-    def resizeEvent(self, event: QResizeEvent):
+    def resizeEvent(self, event: QResizeEvent | None) -> None:
+        if event is None:
+            return
         self.resized.emit(event.size())
 
-    def paintEvent(self, _event: QPaintEvent):
+    def paintEvent(self, _event: QPaintEvent | None) -> None:
         with QPainter(self) as painter:
             painter.fillRect(self.rect(), self.palette().base())
             if self.args:
@@ -52,14 +54,14 @@ LABEL = 70
 AXIS_HEIGHT = 22
 
 
-def ticks(low: float, high: float):
+def ticks(low: float, high: float) -> np.ndarray:
     """Lists round values that span a range in at most six steps."""
     step = 10 ** np.floor(np.log10((high - low) / TICK_INTERVALS))
     step *= next(scale for scale in (1, 2, 5, 10) if (high - low) / (step * scale) <= TICK_INTERVALS)
     return np.arange(np.ceil(low / step), np.floor(high / step) + 1) * step
 
 
-def thin(y: np.ndarray, columns: int):
+def thin(y: np.ndarray, columns: int) -> tuple[np.ndarray, np.ndarray]:
     """Picks the places and the values to draw of an array, for a plot some pixels wide.
 
     A long array keeps the low and the high of each stretch that shares a pixel.
@@ -82,7 +84,7 @@ class Chart(FigureView):
 
     def plot(self, axes: Sequence[tuple[str, Sequence[object] | np.ndarray]], y: np.ndarray) -> None:
         self.samples = y
-        self.set_plot(axes, [Series(y, "", QColor(INK))], self.has_bars, self.has_dots, False)  # noqa: FBT003 - FigureView forwards the positional chart arguments.
+        self.set_plot(axes, [Series(y, "", QColor(INK))], self.has_bars, self.has_dots, False)
 
 
 def plot_waveform(chart: Chart, signal: Signal | None) -> None:
@@ -95,18 +97,18 @@ def plot_waveform(chart: Chart, signal: Signal | None) -> None:
     chart.plot([("s", positions / signal.sample_rate)], levels)
 
 
-def line_preview():
+def line_preview() -> tuple[Chart, Callable[[object], None]]:
     """Builds a line chart of the items of an array."""
     chart = Chart(has_bars=False, has_dots=False)
     return chart, lambda y: chart.plot([], np.asarray([] if y is None else y, float).ravel())
 
 
-def waveform_preview():
+def waveform_preview() -> tuple[Chart, Callable[[Signal | None], None]]:
     chart = Chart(has_bars=False, has_dots=False)
     return chart, lambda signal: plot_waveform(chart, signal)
 
 
-def numeric_positions(values: Sequence | np.ndarray):
+def numeric_positions(values: Sequence | np.ndarray) -> np.ndarray | None:
     """Reads a one-dimensional numeric axis."""
     try:
         positions = np.asarray(values, float)
@@ -115,7 +117,7 @@ def numeric_positions(values: Sequence | np.ndarray):
     return positions if positions.ndim == 1 else None
 
 
-def sample_ticks(places: np.ndarray, valid: np.ndarray, spacing: float):
+def sample_ticks(places: np.ndarray, valid: np.ndarray, spacing: float) -> Iterator[int]:
     """Picks samples in X order with enough space between their labels."""
     indexes = np.flatnonzero(valid)
     indexes = indexes[np.argsort(places[indexes], kind="stable")]
@@ -133,8 +135,8 @@ def paint_chart(
     axes: Sequence[tuple[str, Sequence | np.ndarray]],
     series: Sequence[Series],
     has_bars: bool,  # noqa: FBT001 - FigureView passes the series options by position.
-    has_dots: bool,  # noqa: FBT001
-    share_scale: bool,  # noqa: FBT001
+    has_dots: bool,  # noqa: FBT001 - FigureView passes the series options by position.
+    share_scale: bool,  # noqa: FBT001 - FigureView passes the series options by position.
     bin_edges: np.ndarray | None = None,
 ):
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -209,9 +211,17 @@ def paint_chart(
         pad = max(1, abs(left) * 0.01)
         left, right = left - pad, right + pad
 
+    @overload
+    def across(place: float) -> float: ...
+    @overload
+    def across(place: np.ndarray) -> np.ndarray: ...
     def across(place: float | np.ndarray) -> float | np.ndarray:
         return frame.left() + (place - left) / (right - left) * frame.width()
 
+    @overload
+    def up(value: float) -> float: ...
+    @overload
+    def up(value: np.ndarray) -> np.ndarray: ...
     def up(value: float | np.ndarray) -> float | np.ndarray:
         return frame.bottom() - (value - low) / (high - low) * frame.height()
 

@@ -30,7 +30,7 @@ class Format(ld.Node):
     """
 
     KIND = "labdag.format"
-    template = ld.In(ld.Text, "{}")
+    template = ld.In(ld.Text, "{}", is_required=True)
     args = ld.Stack(minimum=1, value=ld.In(ld.Any))
     out = ld.Out(ld.Text)
 
@@ -49,7 +49,7 @@ class Match(ld.Node):
 
     KIND = "labdag.match"
     text = ld.In(ld.Text, None, is_required=True)
-    pattern = ld.In(ld.Text, ".+")
+    pattern = ld.In(ld.Text, ".+", is_required=True)
     out = ld.Out(ld.Text)
     groups = ld.Out(ld.List)
     matched = ld.Out(ld.Bool)
@@ -71,7 +71,7 @@ class ParseJSON(ld.Node):
     reload = ld.In(ld.Trigger)
     out = ld.Out(ld.Any)
 
-    def hidden_ports(self):
+    def hidden_ports(self) -> set[str]:
         return {"text"} if self.path else {"reload"}
 
     def update(self, ports: set[str]):

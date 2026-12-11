@@ -24,15 +24,15 @@ class Shape(GeometryNode):
     out = ld.Out(geo.ShapeType, like="value")
     points = ld.Out(ld.List)
 
-    def construct(self) -> geo.Shape | None:
-        points = tuple(row.point for row in self.vertices if row.point is not None)
+    def construct(self) -> geo.Shape:
+        points = tuple(point for row in self.vertices if isinstance(point := row.point, geo.Point))
         return self.geometry_class(points)
 
-    def send_components(self, value: geo.Shape | None):
-        self.points = value.to_list() if value is not None else None
+    def send_components(self, value: object):
+        self.points = value.to_list() if isinstance(value, geo.Point | geo.Shape) else None
 
 
-def bounded(kind_id: str, shape: type[geo.Shape]):
+def bounded(kind_id: str, shape: type[geo.Shape]) -> type[GeometryNode]:
     """Constructs a shape from opposite corners of its bounding box."""
 
     class Bounded(GeometryNode):
@@ -46,11 +46,12 @@ def bounded(kind_id: str, shape: type[geo.Shape]):
         bottom_corner_out = ld.Out(geo.PointType, beside="bottom_corner")
 
         def construct(self) -> geo.Shape | None:
-            corners = (self.top_corner, self.bottom_corner)
-            return shape(corners) if None not in corners else None
+            if self.top_corner is None or self.bottom_corner is None:
+                return None
+            return shape((self.top_corner, self.bottom_corner))
 
-        def send_components(self, value: geo.Shape | None) -> None:
-            self.top_corner_out, self.bottom_corner_out = value.points if value is not None else (None, None)
+        def send_components(self, value: object) -> None:
+            self.top_corner_out, self.bottom_corner_out = value.points if isinstance(value, geo.Shape) else (None, None)
 
     Bounded.__name__ = shape.__name__
     Bounded.__doc__ = f"Accepts {shape.__name__} values or constructs one from opposite corners."
@@ -85,11 +86,13 @@ class Point(GeometryNode):
     y_out = ld.Out(ld.Number, beside="y")
 
     def construct(self) -> geo.Point | None:
-        return geo.Point(self.x, self.y) if None not in (self.x, self.y) else None
+        if self.x is None or self.y is None:
+            return None
+        return geo.Point(self.x, self.y)
 
-    def send_components(self, value: geo.Point | None):
-        self.x_out = value.x if value is not None else None
-        self.y_out = value.y if value is not None else None
+    def send_components(self, value: object):
+        self.x_out = value.x if isinstance(value, geo.Point) else None
+        self.y_out = value.y if isinstance(value, geo.Point) else None
 
 
 class Point3D(geo.GeometryObject):
@@ -106,11 +109,12 @@ class Point3D(geo.GeometryObject):
     z_out = ld.Out(ld.Number, beside="z")
 
     def construct(self) -> spatial.Point3D | None:
-        axes = (self.x, self.y, self.z)
-        return spatial.Point3D(*axes) if None not in axes else None
+        if self.x is None or self.y is None or self.z is None:
+            return None
+        return spatial.Point3D(self.x, self.y, self.z)
 
-    def send_components(self, value: spatial.Point3D | None):
-        self.x_out, self.y_out, self.z_out = value.xyz if value is not None else (None, None, None)
+    def send_components(self, value: object):
+        self.x_out, self.y_out, self.z_out = value.xyz if isinstance(value, spatial.Point3D) else (None, None, None)
 
 
 class Cube(MeshObject):
@@ -125,12 +129,13 @@ class Cube(MeshObject):
     side_out = ld.Out(ld.Number, beside="side")
 
     def construct(self) -> spatial.Cube | None:
-        inputs = self.center, self.side
-        return spatial.Cube(*inputs) if None not in inputs else None
+        if self.center is None or self.side is None:
+            return None
+        return spatial.Cube(self.center, self.side)
 
-    def send_components(self, value: spatial.Cube | None):
-        self.center_out = value.center() if value is not None else None
-        self.side_out = value.side if value is not None else None
+    def send_components(self, value: object):
+        self.center_out = value.center() if isinstance(value, spatial.Cube) else None
+        self.side_out = value.side if isinstance(value, spatial.Cube) else None
 
 
 class Sphere(MeshObject):
@@ -147,13 +152,14 @@ class Sphere(MeshObject):
     resolution_out = ld.Out(ld.Number, beside="resolution")
 
     def construct(self) -> spatial.Sphere | None:
-        inputs = (self.center, self.radius, self.resolution)
-        return spatial.Sphere(*inputs) if None not in inputs else None
+        if self.center is None or self.radius is None or self.resolution is None:
+            return None
+        return spatial.Sphere(self.center, self.radius, self.resolution)
 
-    def send_components(self, value: spatial.Sphere | None):
-        self.center_out = value.center() if value is not None else None
-        self.radius_out = value.radius if value is not None else None
-        self.resolution_out = value.resolution if value is not None else None
+    def send_components(self, value: object):
+        self.center_out = value.center() if isinstance(value, spatial.Sphere) else None
+        self.radius_out = value.radius if isinstance(value, spatial.Sphere) else None
+        self.resolution_out = value.resolution if isinstance(value, spatial.Sphere) else None
 
 
 class Mesh(MeshObject):
@@ -177,6 +183,6 @@ class Mesh(MeshObject):
             return None
         return spatial.Mesh(self.vertices, self.faces)
 
-    def send_components(self, value: spatial.Mesh | None):
-        self.vertices_out = value.vertices if value is not None else None
-        self.faces_out = value.faces if value is not None else None
+    def send_components(self, value: object):
+        self.vertices_out = value.vertices if isinstance(value, spatial.Mesh) else None
+        self.faces_out = value.faces if isinstance(value, spatial.Mesh) else None

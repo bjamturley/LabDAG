@@ -7,12 +7,14 @@ import pathlib
 import sys
 import threading
 import time
+from collections.abc import Callable
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 from PyQt6.QtCore import QBuffer, QByteArray, QIODevice
+from PyQt6.QtGui import QImage
 from PyQt6.QtSerialPort import QSerialPort
 
 import labdag as ld
@@ -20,7 +22,20 @@ from labdag import loader
 from labdag.graph import Graph
 from labdag.loader import load
 from labdag.node import Node
+from labdag.plugins.default import _tickers
+from labdag.plugins.default._figure import SeriesPlot
+from labdag.plugins.default.events import Button, Clock, Delay, Scheduler
+from labdag.plugins.default.functions import Convert, Counter, Gate, Merge, Operation, Python, Round, Type, TypeCheck
+from labdag.plugins.default.functions.arrays import Get, Iterator, Join, Slice
+from labdag.plugins.default.generators import Random, Stopwatch, Timer, Waveform
+from labdag.plugins.default.objects import Bundle
+from labdag.plugins.default.objects import Signal as SignalNode
+from labdag.plugins.default.outputs import Speakers
+from labdag.plugins.default.system import Datetime
+from labdag.plugins.default.system.serial_port import Serial
+from labdag.plugins.default.values import Number, Path, Text
 from labdag.signals import Signal as SignalValue
+from labdag.tables import Table as TableValue
 from labdag.types import converters
 
 PLUGINS = load()
@@ -28,10 +43,31 @@ NODES = {cls.__name__: cls for classes in PLUGINS.values() for cls in classes}
 ARRAY_NODES = {cls.__name__: cls for cls in PLUGINS["functions.arrays"]}
 
 
-def playing(**options: object):
-    graph = Graph(**options)
+def playing(failed: Callable[[str], None] | None = None) -> Graph:
+    graph = Graph(failed=failed)
     graph.play()
     return graph
+
+
+def collection(node: Node) -> list | np.ndarray:
+    """Returns the collection that a List or Array node sends."""
+    items = node.sent["out"]
+    assert isinstance(items, list | np.ndarray)
+    return items
+
+
+def sent_array(node: Node, port: str = "out") -> np.ndarray:
+    """Returns the array that the node last sent on the port."""
+    data = node.sent[port]
+    assert isinstance(data, np.ndarray)
+    return data
+
+
+def sent_table(node: Node) -> TableValue:
+    """Returns the table that the node last sent."""
+    table = node.sent["out"]
+    assert isinstance(table, TableValue)
+    return table
 
 
 def press(graph: Graph, button: Node):
@@ -193,7 +229,8 @@ def test_outputs_load_without_portaudio(monkeypatch: pytest.MonkeyPatch):
         "SaveTable",
         "SaveVideo",
     }
-    assert Graph().add(nodes["Speakers"]).devices == {}
+    # The reloaded module defines a class of its own, so the test reads the attribute directly.
+    assert vars(Graph().add(nodes["Speakers"]))["devices"] == {}
 
 
 def test_each_concrete_default_data_type_has_a_node():
@@ -209,12 +246,15 @@ def test_each_concrete_default_data_type_has_a_node():
                     kinds.update(t for t in (kind, *kind.takes) if " or " not in t.name)
     for kind in kinds - {ld.Any}:
         cls = NODES["Button" if kind == ld.Trigger else kind.name]
-        assert cls.ports["out"].type == kind
+        out = cls.ports["out"]
+        assert isinstance(out, ld.Out)
+        assert out.type == kind
 
 
 def test_single_item_bundle_sends_the_current_value_only_on_each_trigger():
     graph = playing()
-    source, bundle, sink = (graph.add(NODES[name]) for name in ("Text", "Bundle", "List"))
+    source, bundle, sink = graph.add(NODES["Text"]), graph.add(NODES["Bundle"]), graph.add(NODES["List"])
+    assert isinstance(source, Text)
     button = graph.add(NODES["Button"])
     graph.connect(source, "out", bundle, "items.0.value")
     graph.connect(button, "out", bundle, "trigger")
@@ -230,12 +270,14 @@ def test_single_item_bundle_sends_the_current_value_only_on_each_trigger():
     assert bundle.sent["items.0.out"] == "first"
     press(graph, button)
     press(graph, button)
-    assert sink.items == ["first", "second", "second"]
+    assert collection(sink) == ["first", "second", "second"]
 
 
 def test_gate_sends_current_values_on_open_and_updates_while_enabled():
     graph = playing()
-    source, gate, sink = (graph.add(NODES[name]) for name in ("Text", "Gate", "List"))
+    source, gate, sink = graph.add(NODES["Text"]), graph.add(NODES["Gate"]), graph.add(NODES["List"])
+    assert isinstance(source, Text)
+    assert isinstance(gate, Gate)
     graph.connect(source, "out", gate, "items.0.value")
     graph.connect(gate, "items.0.out", sink, "append")
     assert graph.resolve(gate, "items.0.out") == ld.Text
@@ -245,6 +287,7 @@ def test_gate_sends_current_values_on_open_and_updates_while_enabled():
 
     graph.push(gate, "items")
     number = graph.add(NODES["Number"])
+    assert isinstance(number, Number)
     numbers = graph.add(NODES["List"])
     graph.connect(number, "out", gate, "items.1.value")
     graph.connect(gate, "items.1.out", numbers, "append")
@@ -254,8 +297,8 @@ def test_gate_sends_current_values_on_open_and_updates_while_enabled():
     source.value = "first"
     gate.enabled = True
     graph.flush()
-    assert sink.items == ["first"]
-    assert numbers.items == [89]
+    assert collection(sink) == ["first"]
+    assert collection(numbers) == [89]
 
     gate.enabled = True
     source.value = ""
@@ -266,14 +309,16 @@ def test_gate_sends_current_values_on_open_and_updates_while_enabled():
     number.value = 2
     source.value = "next"
     graph.flush()
-    assert sink.items == ["first", "", "", "latest", "next"]
-    assert numbers.items == [89, 89, 2]
-    assert states.items == [True, True, False, True]
+    assert collection(sink) == ["first", "", "", "latest", "next"]
+    assert collection(numbers) == [89, 89, 2]
+    assert collection(states) == [True, True, False, True]
 
 
 def test_merge_forwards_simultaneous_updates_in_stack_order():
     graph = playing()
-    bundle, merge, sink = (graph.add(NODES[name]) for name in ("Bundle", "Merge", "List"))
+    bundle, merge, sink = graph.add(NODES["Bundle"]), graph.add(NODES["Merge"]), graph.add(NODES["List"])
+    assert isinstance(bundle, Bundle)
+    assert isinstance(merge, Merge)
     for node in (bundle, merge):
         graph.push(node, "items")
     for key in (0, 1):
@@ -282,21 +327,23 @@ def test_merge_forwards_simultaneous_updates_in_stack_order():
     graph.move(merge, "items", 1, 0)
     bundle.items[0].value, bundle.items[1].value = "one", 2
     graph.flush()
-    assert sink.items == []
+    assert collection(sink) == []
     bundle.trigger = True
     bundle.trigger = False
     bundle.trigger = True
     graph.flush()
-    assert sink.items == [2, "one", 2, "one"]
+    assert collection(sink) == [2, "one", 2, "one"]
     merge.items[0].value = None
     graph.pop(merge, "items", 0)
     graph.flush()
-    assert sink.items == [2, "one", 2, "one", None]
+    assert collection(sink) == [2, "one", 2, "one", None]
 
 
 def test_merge_preserves_each_trigger_through_a_gate():
     graph = playing()
-    button, merge, gate = (graph.add(NODES[name]) for name in ("Button", "Merge", "Gate"))
+    button, merge, gate = graph.add(NODES["Button"]), graph.add(NODES["Merge"]), graph.add(NODES["Gate"])
+    assert isinstance(merge, Merge)
+    assert isinstance(gate, Gate)
     sink = graph.add(Sink)
     graph.push(merge, "items")
     for item in merge.items:
@@ -310,7 +357,10 @@ def test_merge_preserves_each_trigger_through_a_gate():
 
 def test_type_reports_each_input_type_as_text():
     graph = playing()
-    path, merge, kind = (graph.add(NODES[name]) for name in ("Path", "Merge", "Type"))
+    path, merge, kind = graph.add(NODES["Path"]), graph.add(NODES["Merge"]), graph.add(NODES["Type"])
+    assert isinstance(path, Path)
+    assert isinstance(merge, Merge)
+    assert isinstance(kind, Type)
     graph.push(merge, "items")
     graph.connect(path, "out", merge, "items.0.value")
     graph.connect(merge, "out", kind, "value")
@@ -327,7 +377,15 @@ def test_type_reports_each_input_type_as_text():
 
 def test_type_check_compares_wire_types_on_relink_and_merge_updates():
     graph = playing()
-    path, text, merge, check = (graph.add(NODES[name]) for name in ("Path", "Text", "Merge", "TypeCheck"))
+    path, text, merge, check = (
+        graph.add(NODES["Path"]),
+        graph.add(NODES["Text"]),
+        graph.add(NODES["Merge"]),
+        graph.add(NODES["TypeCheck"]),
+    )
+    assert isinstance(path, Path)
+    assert isinstance(text, Text)
+    assert isinstance(check, TypeCheck)
     graph.push(check, "items")
     graph.push(merge, "items")
     graph.connect(path, "out", check, "items.0.value")
@@ -351,7 +409,8 @@ def test_type_check_compares_wire_types_on_relink_and_merge_updates():
 
 def test_type_check_reads_values_from_any_outputs():
     graph = playing()
-    rounding, number, check = (graph.add(NODES[name]) for name in ("Round", "Number", "TypeCheck"))
+    rounding, number, check = graph.add(NODES["Round"]), graph.add(NODES["Number"]), graph.add(NODES["TypeCheck"])
+    assert isinstance(rounding, Round)
     graph.push(check, "items")
     graph.connect(rounding, "out", check, "items.0.value")
     graph.connect(number, "out", check, "items.1.value")
@@ -365,7 +424,9 @@ def test_type_check_reads_values_from_any_outputs():
 
 def test_convert_extracts_signal_samples():
     graph = playing()
-    signal, convert = (graph.add(NODES[name]) for name in ("Signal", "Convert"))
+    signal, convert = graph.add(NODES["Signal"]), graph.add(NODES["Convert"])
+    assert isinstance(signal, SignalNode)
+    assert isinstance(convert, Convert)
     graph.connect(signal, "out", convert, "value")
     convert.to = "Array"
     samples = np.array([[1, 0.25], [-1, -0.25]], dtype=np.float32)
@@ -390,7 +451,9 @@ def test_speakers_play_each_incoming_signal(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setitem(sys.modules, "sounddevice", None)
     monkeypatch.setattr(sys.modules[NODES["Speakers"].__module__], "Speaker", Speaker)
     graph = Graph(failed=errors.append)
-    tone, audio = (graph.add(NODES[name]) for name in ("Waveform", "Speakers"))
+    tone, audio = graph.add(NODES["Waveform"]), graph.add(NODES["Speakers"])
+    assert isinstance(tone, Waveform)
+    assert isinstance(audio, Speakers)
     audio.devices = {"": (0, 1)}
     graph.play()
     graph.flush()
@@ -447,7 +510,7 @@ def test_component_output(*, name: str, inputs: dict, expected: bool | float | l
         graph.send(node, port, value)
     graph.play()
     graph.flush()
-    assert node.out == expected
+    assert node.sent.get("out") == expected
     # After the first live edit the other operand still holds its numeric default.
     if running and name == "IF" and isinstance(inputs["a"], (str, dt.time)):
         assert len(errors) == 1
@@ -469,13 +532,20 @@ class Sink(ld.Node):
         self.fired += "trigger" in ports
 
 
+def received_signal(sink: Sink) -> SignalValue:
+    """Returns the signal that the sink holds."""
+    signal = sink.value
+    assert isinstance(signal, SignalValue)
+    return signal
+
+
 def test_waveform_sends_its_shape_when_its_inputs_change():
     graph = playing()
     wave, sink = graph.add(NODES["Waveform"]), graph.add(Sink)
     graph.connect(wave, "out", sink, "value")
     graph.flush()
-    assert sink.value.samples.shape == (48000,)
-    assert sink.value.sample_rate == 48000
+    assert received_signal(sink).samples.shape == (48000,)
+    assert received_signal(sink).sample_rate == 48000
     graph.send(wave, "frequency", 2.0)
     graph.send(wave, "sample_rate", 8.0)
     for shape, expected in (
@@ -486,12 +556,12 @@ def test_waveform_sends_its_shape_when_its_inputs_change():
     ):
         graph.send(wave, "shape", shape)
         graph.flush()
-        assert sink.value.samples.shape == (8,)
-        assert sink.value.sample_rate == 8
-        np.testing.assert_allclose(sink.value.samples[:4], expected, atol=1e-6)
+        assert received_signal(sink).samples.shape == (8,)
+        assert received_signal(sink).sample_rate == 8
+        np.testing.assert_allclose(received_signal(sink).samples[:4], expected, atol=1e-6)
     graph.send(wave, "phase", 90.0)
     graph.flush()
-    np.testing.assert_allclose(sink.value.samples[:4], [-0.5, 0, 0.5, -1], atol=1e-6)
+    np.testing.assert_allclose(received_signal(sink).samples[:4], [-0.5, 0, 0.5, -1], atol=1e-6)
 
 
 def test_if_reports_values_without_an_order():
@@ -511,26 +581,26 @@ def test_if_reports_values_without_an_order():
 
 def test_array_and_list_collect_values_until_cleared():
     graph = playing()
-    number, array, items = (graph.add(NODES[name]) for name in ("Number", "Array", "List"))
+    number, array, items = graph.add(NODES["Number"]), graph.add(NODES["Array"]), graph.add(NODES["List"])
     graph.flush()
-    assert array.sent["out"].tolist() == []
+    assert sent_array(array).tolist() == []
     assert items.sent["out"] == []
     graph.connect(number, "out", array, "append")
     graph.connect(array, "out", items, "append")
     for value in (2.0, 2.0, 5.0):
         graph.send(number, "value", value)
         graph.flush()
-    assert array.sent["out"].tolist() == [0.0, 2.0, 2.0, 5.0]
-    assert [item.tolist() for item in items.sent["out"]][-2:] == [[0, 2, 2], [0, 2, 2, 5]]
+    assert sent_array(array).tolist() == [0.0, 2.0, 2.0, 5.0]
+    assert [item.tolist() for item in collection(items)][-2:] == [[0, 2, 2], [0, 2, 2, 5]]
     graph.send(array, "clear", value=True)
     graph.send(array, "append", 7.0)
     graph.flush()
-    assert array.sent["out"].tolist() == [7.0]
+    assert sent_array(array).tolist() == [7.0]
     graph.pause()
     graph.play()
     graph.flush()
-    assert array.sent["out"].tolist() == [7.0]
-    assert [item.tolist() for item in items.sent["out"]] == [
+    assert sent_array(array).tolist() == [7.0]
+    assert [item.tolist() for item in collection(items)] == [
         [0],
         [0, 2],
         [0, 2, 2],
@@ -545,33 +615,34 @@ def test_collection_size_keeps_newest_items(name: str):
     graph = Graph(failed=pytest.fail)
     node = graph.add(NODES[name])
     graph.play()
-    node.size = 2
+    graph.send(node, "size", 2)
     for value in (1, 2, 3):
-        node.append = value
+        graph.send(node, "append", value)
     graph.flush()
-    assert list(node.sent["out"]) == [2, 3]
+    assert list(collection(node)) == [2, 3]
 
-    node.size = 1
+    graph.send(node, "size", 1)
     graph.flush()
-    assert list(node.sent["out"]) == [3]
-    node.size = 0
-    node.append = 4
+    assert list(collection(node)) == [3]
+    graph.send(node, "size", 0)
+    graph.send(node, "append", 4)
     graph.flush()
-    assert list(node.sent["out"]) == []
+    assert list(collection(node)) == []
 
-    node.size = None
+    graph.send(node, "size", None)
     for value in (5, 6, 7):
-        node.append = value
+        graph.send(node, "append", value)
     graph.flush()
-    assert list(node.sent["out"]) == [5, 6, 7]
+    assert list(collection(node)) == [5, 6, 7]
 
 
 @pytest.mark.parametrize("name", ["List", "Array"])
 def test_collection_size_wire_limits_rows_of_a_supplied_array(name: str):
     graph = Graph(failed=pytest.fail)
     node, size = graph.add(NODES[name]), graph.add(NODES["Number"])
+    assert isinstance(size, Number)
     data = np.arange(12, dtype=np.int16).reshape(4, 3)
-    node.value = data
+    graph.send(node, "value", data)
     size.value = 2
     graph.connect(size, "out", node, "size")
     graph.play()
@@ -583,7 +654,7 @@ def test_collection_size_wire_limits_rows_of_a_supplied_array(name: str):
 
     size.value = 0
     graph.flush()
-    assert len(node.sent["out"]) == 0
+    assert len(collection(node)) == 0
     graph.disconnect(size, "out", node, "size")
     graph.flush()
     np.testing.assert_array_equal(node.sent["out"], data)
@@ -595,8 +666,8 @@ def test_collection_rejects_invalid_size(size: float):
     graph = Graph(failed=errors.append)
     node = graph.add(NODES["List"])
     graph.play()
-    node.append = "first"
-    node.size = size
+    graph.send(node, "append", "first")
+    graph.send(node, "size", size)
     graph.flush()
     assert errors == ["List: Size must be blank or a nonnegative whole number."]
     assert node.sent["out"] == ["first"]
@@ -606,38 +677,40 @@ def test_array_preserves_dimensions():
     graph = Graph(failed=pytest.fail)
     array = graph.add(NODES["Array"])
     data = np.arange(12, dtype=np.int16).reshape(3, 4)
-    array.value = data
+    graph.send(array, "value", data)
     graph.play()
     graph.flush()
     assert array.sent["out"] is data
-    array.value = np.array(7)
+    graph.send(array, "value", np.array(7))
     graph.flush()
-    assert array.sent["out"] is array.value
-    assert array.sent["out"].ndim == 0
+    scalar = array.sent["out"]
+    assert scalar is array.values["value"]
+    assert isinstance(scalar, np.ndarray)
+    assert scalar.ndim == 0
 
 
 def test_list_accepts_an_array_wire_and_preserves_nested_list_items():
     graph = Graph(failed=pytest.fail)
     array, items = graph.add(NODES["Array"]), graph.add(NODES["List"])
     graph.connect(array, "out", items, "value")
-    array.value = np.arange(4).reshape(2, 2)
+    graph.send(array, "value", np.arange(4).reshape(2, 2))
     graph.play()
     graph.flush()
     assert items.sent["out"] == [[0, 1], [2, 3]]
     graph.disconnect(array, "out", items, "value")
     nested = [1, "two"]
     supplied = [nested, None]
-    items.value = supplied
+    graph.send(items, "value", supplied)
     graph.flush()
     assert items.sent["out"] is supplied
 
 
 def test_table_adds_a_line_when_a_column_receives_a_value():
     graph = playing()
-    number, timer, table = (graph.add(NODES[name]) for name in ("Number", "Text", "Table"))
+    number, timer, table = graph.add(NODES["Number"]), graph.add(NODES["Text"]), graph.add(NODES["Table"])
     graph.push(table, "columns")
     graph.flush()
-    assert len(table.sent["out"]) == 0
+    assert len(sent_table(table)) == 0
     graph.connect(number, "out", table, "columns.0.value")
     graph.connect(timer, "out", table, "columns.1.value")
     graph.flush()
@@ -646,7 +719,7 @@ def test_table_adds_a_line_when_a_column_receives_a_value():
         graph.flush()
     graph.send(table, "columns.0.label", "map")
     graph.flush()
-    assert [list(row.values()) for row in table.sent["out"]] == [
+    assert [list(row.values()) for row in sent_table(table)] == [
         [0.0, None],
         [0.0, ""],
         [1.0, ""],
@@ -655,25 +728,28 @@ def test_table_adds_a_line_when_a_column_receives_a_value():
     graph.pause()
     graph.play()
     graph.flush()
-    assert len(table.sent["out"]) == 4
+    assert len(sent_table(table)) == 4
     graph.send(table, "clear", value=True)
     graph.send(number, "value", 3.0)
     graph.flush()
-    assert list(table.sent["out"]) == [{"map": 3.0, "Text": ""}]
+    assert list(sent_table(table)) == [{"map": 3.0, "Text": ""}]
 
 
 @pytest.mark.usefixtures("app")
 def test_plot_stays_empty_from_its_clear_trigger_to_the_next_value():
     graph = playing()
     plot = graph.add(NODES["ScatterPlot"])
-    plot.axes[0].x = [1, 2]
+    assert isinstance(plot, SeriesPlot)
+    graph.send(plot, "axes.0.x", [1, 2])
     graph.send(plot, "series.0.y", np.array([3.0, 4.0]))
     graph.flush()
-    assert not plot.sent["image"].isNull()
+    drawn = plot.sent["image"]
+    assert isinstance(drawn, QImage)
+    assert not drawn.isNull()
     graph.send(plot, "clear", value=True)
     graph.flush()
     assert plot.sent["image"] is None
-    plot.axes[0].label = "Time"
+    graph.send(plot, "axes.0.label", "Time")
     graph.flush()
     figure = plot.figure()
     plot.draw(figure)
@@ -684,13 +760,16 @@ def test_plot_stays_empty_from_its_clear_trigger_to_the_next_value():
     plot.draw(figure)
     axes, series, *_ = figure.args
     assert axes == [("Time", [1, 2])]
-    assert not plot.image.isNull()
+    image = plot.image
+    assert image is not None
+    assert not image.isNull()
     np.testing.assert_array_equal(series[0].values, [5.0, 6.0])
 
 
 def test_mod_requires_a_divisor():
     graph = playing()
     node = graph.add(NODES["Operation"])
+    assert isinstance(node, Operation)
     dividend, divisor = node.numbers
     node.operation = "mod"
     dividend.value = 23.0
@@ -708,10 +787,11 @@ def test_operation_combines_its_values_in_order():
     graph = Graph(failed=errors.append)
     graph.play()
     node = graph.add(NODES["Operation"])
+    assert isinstance(node, Operation)
     graph.push(node, "numbers")
     for entry, value in zip(node.numbers, (20.0, 4.0, 2.0), strict=True):
         entry.value = value
-    expected = {"+": 26, "−": 14, "×": 160, "÷": 2.5, "^": 20**8, "mod": 0, "min": 2, "max": 20}  # noqa: RUF001
+    expected = {"+": 26, "−": 14, "×": 160, "÷": 2.5, "^": 20**8, "mod": 0, "min": 2, "max": 20}
     for operation, result in expected.items():
         graph.send(node, "operation", operation)
         graph.flush()
@@ -722,7 +802,7 @@ def test_operation_combines_its_values_in_order():
     assert errors == ["Operation: Division by zero."]
     node.numbers[2].value = np.array([1.0, 2.0])
     graph.flush()
-    assert node.sent["out"].tolist() == [5.0, 2.5]
+    assert sent_array(node).tolist() == [5.0, 2.5]
     node.numbers[0].value = np.array([1.0, 2.0, 3.0])
     graph.flush()
     assert errors[1:] == ["Operation: The arrays differ in length."]
@@ -732,40 +812,45 @@ def test_operation_combines_its_values_in_order():
 def test_unary_operation_uses_only_the_first_row(operation: str, value: float, expected: float):
     graph = playing()
     node, history = graph.add(NODES["Operation"]), graph.add(NODES["List"])
+    assert isinstance(node, Operation)
     graph.connect(node, "out", history, "append")
     first, second = node.numbers
     node.operation = operation
     first.value = value
     graph.flush()
-    assert history.items == pytest.approx([expected])
+    assert collection(history) == pytest.approx([expected])
     second.value = 2.0
     graph.flush()
-    assert len(history.items) == 1
+    assert len(collection(history)) == 1
     first.value = np.full((2, 3), value)
     graph.flush()
-    np.testing.assert_allclose(node.sent["out"], np.full((2, 3), expected))
+    np.testing.assert_allclose(sent_array(node), np.full((2, 3), expected))
     node.operation = "+"
     graph.flush()
-    np.testing.assert_allclose(node.sent["out"], np.full((2, 3), value + 2))
+    np.testing.assert_allclose(sent_array(node), np.full((2, 3), value + 2))
 
 
 @pytest.mark.parametrize("dtype", [np.int8, np.int16, np.int32, np.int64])
-def test_operation_abs_preserves_integer_magnitudes(dtype: type):
+def test_operation_abs_preserves_integer_magnitudes(dtype: type[np.signedinteger]):
     graph = playing()
     node = graph.add(NODES["Operation"])
+    assert isinstance(node, Operation)
     node.operation = "Abs"
     limits = np.iinfo(dtype)
     node.numbers[0].value = np.array([limits.min, -1, 0, limits.max], dtype=dtype)
     graph.flush()
-    assert node.sent["out"].tolist() == [-limits.min, 1, 0, limits.max]
+    assert sent_array(node).tolist() == [-limits.min, 1, 0, limits.max]
     node.numbers[0].value = dtype(limits.min)
     graph.flush()
-    assert int(node.sent["out"]) == -limits.min
+    magnitude = node.sent["out"]
+    assert isinstance(magnitude, np.integer)
+    assert int(magnitude) == -limits.min
 
 
 def test_operation_median_uses_one_array_or_multiple_rows():
     graph = playing()
     node = graph.add(NODES["Operation"])
+    assert isinstance(node, Operation)
     first, second = node.numbers
     node.operation = "median"
     first.value = np.array([])
@@ -789,6 +874,8 @@ def test_operation_median_uses_one_array_or_multiple_rows():
 def test_operation_median_waits_for_a_wired_row():
     graph = playing()
     node, source = graph.add(NODES["Operation"]), graph.add(NODES["Get"])
+    assert isinstance(node, Operation)
+    assert isinstance(source, Get)
     graph.connect(source, "out", node, "numbers.1.value")
     node.operation = "median"
     node.numbers[0].value = np.array([2, 6])
@@ -808,18 +895,20 @@ def test_round_takes_a_number_or_an_array():
     assert node.sent["out"] == 2.6
     graph.send(node, "value", np.array([0.44, 0.46]))
     graph.flush()
-    assert node.sent["out"].tolist() == [0.4, 0.5]
+    assert sent_array(node).tolist() == [0.4, 0.5]
 
 
 def test_counter_sends_the_count_for_each_value_and_reset():
     graph = playing()
-    text, counter, history = (graph.add(NODES[name]) for name in ("Text", "Counter", "List"))
+    text, counter, history = graph.add(NODES["Text"]), graph.add(NODES["Counter"]), graph.add(NODES["List"])
+    assert isinstance(text, Text)
+    assert isinstance(counter, Counter)
     values = graph.add(NODES["List"])
     graph.connect(counter, "out", history, "append")
     graph.connect(counter, "value_out", values, "append")
     graph.flush()
-    assert history.items == [0.0]
-    assert values.items == []
+    assert collection(history) == [0.0]
+    assert collection(values) == []
 
     graph.connect(text, "out", counter, "value")
     assert graph.resolve(counter, "value_out") == ld.Text
@@ -830,13 +919,13 @@ def test_counter_sends_the_count_for_each_value_and_reset():
     counter.reset = True
     text.value = "again"
     graph.flush()
-    assert history.items == [0.0, 1.0, 2.0, 3.0, 2.5, 0.0, -0.5]
-    assert values.items == ["", "repeat", "repeat", "", "again"]
+    assert collection(history) == [0.0, 1.0, 2.0, 3.0, 2.5, 0.0, -0.5]
+    assert collection(values) == ["", "repeat", "repeat", "", "again"]
 
 
 def test_counter_reset_takes_priority_over_a_simultaneous_value():
     graph = playing()
-    button, counter = (graph.add(NODES[name]) for name in ("Button", "Counter"))
+    button, counter = graph.add(NODES["Button"]), graph.add(NODES["Counter"])
     graph.connect(button, "out", counter, "value")
     sink = graph.add(Sink)
     graph.connect(counter, "value_out", sink, "trigger")
@@ -865,12 +954,12 @@ def test_array_functions():
     graph.flush()
     sent = {name: node.sent.get("out") for name, node in made.items()}
     assert (sent["Length"], sent["Get"], sent["Sum"], sent["Mean"]) == (3, 2, 6, 2)
-    assert sent["Sort"].tolist() == [1, 2, 3]
-    assert sent["Reverse"].tolist() == [2, 1, 3]
-    assert sent["Slice"].tolist() == [1, 2]
-    assert sent["Join"].tolist() == [3, 1, 2, 9]
+    assert sent_array(made["Sort"]).tolist() == [1, 2, 3]
+    assert sent_array(made["Reverse"]).tolist() == [2, 1, 3]
+    assert sent_array(made["Slice"]).tolist() == [1, 2]
+    assert sent_array(made["Join"]).tolist() == [3, 1, 2, 9]
     assert made["Pop"].sent["item"] == 2
-    assert made["Pop"].sent["rest"].tolist() == [3, 1]
+    assert sent_array(made["Pop"], "rest").tolist() == [3, 1]
     graph.send(made["Mean"], "array", np.zeros(0))
     graph.send(made["Length"], "array", np.zeros(0))
     graph.flush()
@@ -884,13 +973,16 @@ def test_all_array_functions_accept_a_list_wire():
     graph.play()
     source, received = graph.add(NODES["List"]), graph.add(NODES["List"])
     for value in (3, 1, 2):
-        source.append = value
+        graph.send(source, "append", value)
     graph.flush()
 
     nodes = {name: graph.add(cls) for name, cls in ARRAY_NODES.items()}
     graph.connect(nodes["Iterator"], "out", received, "append")
-    nodes["Get"].index = -1
-    nodes["Slice"].first, nodes["Slice"].count = 1, 2
+    get, sliced = nodes["Get"], nodes["Slice"]
+    assert isinstance(get, Get)
+    assert isinstance(sliced, Slice)
+    get.index = -1
+    sliced.first, sliced.count = 1, 2
     for name, node in nodes.items():
         port = {"Join": "arrays.0.array", "Iterator": "items"}.get(name, "array")
         graph.connect(source, "out", node, port)
@@ -905,9 +997,9 @@ def test_all_array_functions_accept_a_list_wire():
     assert nodes["Reverse"].sent["out"] == [2, 1, 3]
     assert nodes["Sum"].sent["out"] == 6
     assert nodes["Mean"].sent["out"] == 2
-    assert received.items == [3, 1, 2]
+    assert collection(received) == [3, 1, 2]
     assert not errors
-    source.clear = True
+    graph.send(source, "clear", value=True)
     graph.flush()
     assert nodes["Sum"].sent["out"] == nodes["Length"].sent["out"] == 0
     assert nodes["Mean"].sent["out"] == 2
@@ -917,22 +1009,28 @@ def test_all_array_functions_accept_a_list_wire():
 def test_list_operations_preserve_items_and_use_python_sort_order():
     graph = playing()
     source = graph.add(NODES["List"])
-    get, pop, length, sort = (graph.add(ARRAY_NODES[name]) for name in ("Get", "Pop", "Length", "Sort"))
+    get, pop, length, sort = (
+        graph.add(ARRAY_NODES["Get"]),
+        graph.add(ARRAY_NODES["Pop"]),
+        graph.add(ARRAY_NODES["Length"]),
+        graph.add(ARRAY_NODES["Sort"]),
+    )
+    assert isinstance(get, Get)
     for node in (get, pop, length):
         graph.connect(source, "out", node, "array")
     marker = [None, "nested"]
-    source.append = "first"
-    source.append = marker
+    graph.send(source, "append", "first")
+    graph.send(source, "append", marker)
     get.index = -1
     graph.flush()
     assert length.sent["out"] == 2
     assert get.sent["out"] is pop.sent["item"] is marker
     assert pop.sent["rest"] == ["first"]
-    assert source.items == ["first", marker]
-    sort.array = ["z", "aa", "a"]
+    assert collection(source) == ["first", marker]
+    graph.send(sort, "array", ["z", "aa", "a"])
     graph.flush()
     assert sort.sent["out"] == ["a", "aa", "z"]
-    assert sort.array == ["z", "aa", "a"]
+    assert sort.values["array"] == ["z", "aa", "a"]
 
 
 @pytest.mark.parametrize(("name", "expected"), [("Sum", 10), ("Mean", 2.5)])
@@ -941,11 +1039,11 @@ def test_list_reductions_accept_numeric_rows_and_reject_text(name: str, expected
     graph = Graph(failed=errors.append)
     graph.play()
     node = graph.add(NODES[name])
-    node.array = [["1", "2"]]
+    graph.send(node, "array", [["1", "2"]])
     graph.flush()
     assert errors
     assert not node.sent
-    node.array = [[1, 2], [3, 4]]
+    graph.send(node, "array", [[1, 2], [3, 4]])
     graph.flush()
     assert node.sent["out"] == expected
 
@@ -953,6 +1051,7 @@ def test_list_reductions_accept_numeric_rows_and_reject_text(name: str, expected
 def test_join_returns_an_array_after_replacing_its_list_input():
     graph = playing()
     join = graph.add(NODES["Join"])
+    assert isinstance(join, Join)
     graph.push(join, "arrays")
     words = ["first", ["nested"]]
     numbers = np.array([1, 2], dtype=np.int16)
@@ -969,12 +1068,12 @@ def test_collection_output_can_be_wired_first_and_follows_its_source():
         value = ld.In(ld.Array)
 
     graph = playing()
-    reverse, numbers, words = (graph.add(NODES[name]) for name in ("Reverse", "Array", "List"))
+    reverse, numbers, words = graph.add(NODES["Reverse"]), graph.add(NODES["Array"]), graph.add(NODES["List"])
     sink = graph.add(ArraySink)
     graph.connect(reverse, "out", sink, "value")
     graph.connect(numbers, "out", reverse, "array")
     assert graph.resolve(reverse, "out") == ld.Array
-    numbers.append = 7
+    graph.send(numbers, "append", 7)
     graph.flush()
     np.testing.assert_array_equal(sink.value, [7])
     graph.disconnect(numbers, "out", reverse, "array")
@@ -988,21 +1087,22 @@ def test_collection_output_can_be_wired_first_and_follows_its_source():
 def test_iterator_sends_each_item_on_its_own_downstream_turn():
     graph = playing()
     iterator, sink = graph.add(NODES["Iterator"]), graph.add(NODES["List"])
+    assert isinstance(iterator, Iterator)
     graph.connect(iterator, "out", sink, "append")
     iterator.items = ["one", None, [2, 3], "one"]
     graph.flush()
-    assert sink.items == ["one", None, [2, 3], "one"]
+    assert collection(sink) == ["one", None, [2, 3], "one"]
     matrix = np.arange(6).reshape(2, 3)
     iterator.items = matrix
     graph.flush()
-    np.testing.assert_array_equal(sink.items[4:], matrix)
+    np.testing.assert_array_equal(collection(sink)[4:], matrix)
     iterator.items = np.array(7)
     graph.flush()
-    assert sink.items[-1] == 7
+    assert collection(sink)[-1] == 7
     iterator.items = []
     iterator.loop = True
     graph.flush()
-    assert len(sink.items) == 7
+    assert len(collection(sink)) == 7
     assert graph.deferred.empty()
 
 
@@ -1015,68 +1115,70 @@ def test_iterator_finishes_each_list_from_a_single_update():
             self.out = [3, 4]
 
     graph = playing()
-    lists, iterator, sink = (graph.add(cls) for cls in (Lists, NODES["Iterator"], NODES["List"]))
+    lists, iterator, sink = graph.add(Lists), graph.add(NODES["Iterator"]), graph.add(NODES["List"])
     graph.connect(lists, "out", iterator, "items")
     graph.connect(iterator, "out", sink, "append")
     graph.flush(should_limit_to_pending=True)
-    assert sink.items == [1]
+    assert collection(sink) == [1]
     graph.flush()
-    assert sink.items == [1, 2, 3, 4]
+    assert collection(sink) == [1, 2, 3, 4]
 
 
 def test_iterator_steps_pauses_wraps_and_restarts_with_new_input():
     graph = playing()
-    iterator, button, sink = (graph.add(NODES[name]) for name in ("Iterator", "Button", "List"))
+    iterator, button, sink = graph.add(NODES["Iterator"]), graph.add(NODES["Button"]), graph.add(NODES["List"])
+    assert isinstance(iterator, Iterator)
     graph.connect(button, "out", iterator, "trigger")
     graph.connect(iterator, "out", sink, "append")
     iterator.step = True
     iterator.items = ["a", "b"]
     graph.flush()
-    assert sink.items == []
+    assert collection(sink) == []
     press(graph, button)
     iterator.enabled = False
     press(graph, button)
     iterator.enabled = True
     press(graph, button)
     press(graph, button)
-    assert sink.items == ["a", "b"]
+    assert collection(sink) == ["a", "b"]
     iterator.loop = True
     press(graph, button)
     iterator.items = ["c", "d"]
     press(graph, button)
-    assert sink.items == ["a", "b", "a", "c"]
+    assert collection(sink) == ["a", "b", "a", "c"]
     iterator.loop = iterator.step = False
     graph.flush()
     press(graph, button)
-    assert sink.items == ["a", "b", "a", "c", "d"]
+    assert collection(sink) == ["a", "b", "a", "c", "d"]
 
 
 def test_automatic_iterator_yields_between_loops_and_cancels_queued_work():
     graph = playing()
     iterator, sink = graph.add(NODES["Iterator"]), graph.add(NODES["List"])
+    assert isinstance(iterator, Iterator)
     graph.connect(iterator, "out", sink, "append")
     iterator.loop = True
     iterator.items = [1, 2]
     graph.flush(0.1)
-    assert sink.items == [1, 2]
+    assert collection(sink) == [1, 2]
     graph.flush()
-    assert sink.items == [1, 2, 1, 2]
+    assert collection(sink) == [1, 2, 1, 2]
     iterator.step = True
     graph.flush()
-    assert sink.items == [1, 2, 1, 2]
+    assert collection(sink) == [1, 2, 1, 2]
     iterator.items = [3, 4, 5]
     iterator.step = False
     graph.flush(should_limit_to_pending=True)
-    assert sink.items[-1] == 3
+    assert collection(sink)[-1] == 3
     links = graph.remove(iterator)
     graph.readmit([iterator], links)
     graph.flush()
-    assert sink.items[-3:] == [3, 4, 5]
+    assert collection(sink)[-3:] == [3, 4, 5]
     graph.pause()
     iterator.enabled = False
     graph.play()
     graph.flush()
-    assert sink.items == [1, 2, 1, 2, 3, 4, 5]
+    assert collection(sink) == [1, 2, 1, 2, 3, 4, 5]
 
 
 def test_random_sends_a_number_in_its_range_when_triggered():
@@ -1090,7 +1192,9 @@ def test_random_sends_a_number_in_its_range_when_triggered():
     drawn = set()
     for _ in range(20):
         press(graph, button)
-        drawn.add(random.sent["out"])
+        number = random.sent["out"]
+        assert isinstance(number, float)
+        drawn.add(number)
     assert len(drawn) > 1
     assert all(5.0 <= number <= 6.0 for number in drawn)
 
@@ -1098,6 +1202,7 @@ def test_random_sends_a_number_in_its_range_when_triggered():
 def test_random_nodes_repeat_the_seeded_sequence_independently():
     graph = playing()
     original = graph.add(NODES["Random"])
+    assert isinstance(original, Random)
     original.seed = 0
     graph.flush()
     (copy,) = graph.load(graph.dump([original]), [NODES["Random"]])
@@ -1164,14 +1269,16 @@ def test_date_follows_trigger_and_format():
     button, date = graph.add(NODES["Button"]), graph.add(NODES["Date"])
     graph.connect(button, "out", date, "trigger")
     graph.flush()
-    assert date.value == dt.date.today()
+    assert date.values["value"] == dt.date.today()
     graph.send(date, "value", dt.date(2001, 2, 3))
     graph.send(date, "format", "MM/DD/YYYY")
     graph.flush()
-    assert str(date.value) == str(date.sent["out"]) == "02/03/2001"
-    assert date.inputs["value"].type.parse("03.02.2001") == dt.date(2001, 2, 3)
+    assert str(date.values["value"]) == str(date.sent["out"]) == "02/03/2001"
+    parse = date.inputs["value"].type.parse
+    assert parse is not None
+    assert parse("03.02.2001") == dt.date(2001, 2, 3)
     with pytest.raises(ValueError, match="tomorrow"):
-        date.inputs["value"].type.parse("tomorrow")
+        parse("tomorrow")
     press(graph, button)
     assert date.sent["out"] == dt.date.today()
     assert str(date.sent["out"]) == dt.date.today().strftime("%m/%d/%Y")
@@ -1181,24 +1288,25 @@ def test_time_round_trip_keeps_precision_with_a_short_display_format():
     graph = playing()
     clock = graph.add(NODES["Time"])
     value = dt.time(12, 34, 56, 789000)
-    clock.value = value
-    clock.format = "HH:MM"
+    graph.send(clock, "value", value)
+    graph.send(clock, "format", "HH:MM")
     graph.flush()
     saved = json.loads(json.dumps(graph.dump()))
     restored = Graph()
     restored.load(saved, NODES.values())
     restored.flush()
-    assert str(restored.nodes[0].value) == "12:34"
+    assert str(restored.nodes[0].values["value"]) == "12:34"
     restored.play()
     restored.flush()
     clock = restored.nodes[0]
-    assert clock.value == value
-    assert str(clock.value) == "12:34"
+    assert clock.values["value"] == value
+    assert str(clock.values["value"]) == "12:34"
 
 
 def test_paste_restores_timer_inputs_and_delivers_the_initial_count_once():
     graph = Graph()
     timer, array = graph.add(NODES["Timer"]), graph.add(NODES["Array"])
+    assert isinstance(timer, Timer)
     timer.time, timer.enabled = 60.0, False
     graph.connect(timer, "out", array, "append")
     graph.flush()
@@ -1207,21 +1315,21 @@ def test_paste_restores_timer_inputs_and_delivers_the_initial_count_once():
         timer, array = copy.load(graph.dump(), NODES.values())
         copy.flush()
         assert timer.sent["out"] == 60
-        assert array.items.tolist() == [60]
+        assert sent_array(array).tolist() == [60]
     finally:
         copy.pause()
 
 
 def test_disconnect_clears_join_output_and_downstream_length():
     graph = playing()
-    wave, join, length = (graph.add(NODES[name]) for name in ("Waveform", "Join", "Length"))
+    wave, join, length = graph.add(NODES["Waveform"]), graph.add(NODES["Join"]), graph.add(NODES["Length"])
     graph.connect(wave, "out", join, "arrays.0.array")
     graph.connect(join, "out", length, "array")
     graph.flush()
     assert length.sent["out"] == 48000
     graph.disconnect(wave, "out", join, "arrays.0.array")
     graph.flush()
-    assert join.sent["out"].size == 0
+    assert sent_array(join).size == 0
     assert length.sent["out"] == 0
 
 
@@ -1245,7 +1353,9 @@ def test_datetime_joins_date_and_time():
 
 def test_scheduler_fires_each_row_with_its_previous_and_next_datetimes():
     graph = Graph()
-    scheduler, source, sink = (graph.add(NODES[name]) for name in ("Scheduler", "Datetime", "List"))
+    scheduler, source, sink = graph.add(NODES["Scheduler"]), graph.add(NODES["Datetime"]), graph.add(NODES["List"])
+    assert isinstance(scheduler, Scheduler)
+    assert isinstance(source, Datetime)
     graph.push(scheduler, "times")
     graph.push(scheduler, "times")
     first = dt.datetime.now() + dt.timedelta(milliseconds=200)
@@ -1279,7 +1389,7 @@ def test_scheduler_fires_each_row_with_its_previous_and_next_datetimes():
             (last, None),
         ]
         assert all(previous <= observed for previous, _, observed in signals)
-        assert sink.items == [True, True, True]
+        assert collection(sink) == [True, True, True]
         assert all(entry.datetime is None for entry in scheduler.times)
         scheduler.clear = True
         graph.flush()
@@ -1291,6 +1401,7 @@ def test_scheduler_fires_each_row_with_its_previous_and_next_datetimes():
 def test_scheduler_edits_removal_clear_and_saved_rows():
     graph = playing()
     scheduler = graph.add(NODES["Scheduler"])
+    assert isinstance(scheduler, Scheduler)
     graph.push(scheduler, "times")
     first = dt.datetime.now(dt.UTC) + dt.timedelta(days=1)
     last = first + dt.timedelta(days=1)
@@ -1305,6 +1416,7 @@ def test_scheduler_edits_removal_clear_and_saved_rows():
         graph.flush()
         assert scheduler.sent["next"] == scheduler.times[0].datetime
         (copy,) = graph.load(graph.dump(), [NODES["Scheduler"]])
+        assert isinstance(copy, Scheduler)
         graph.flush()
         assert copy.sent["next"] == scheduler.times[0].datetime
         copy.clear = True
@@ -1320,6 +1432,7 @@ def test_scheduler_edits_removal_clear_and_saved_rows():
 def test_scheduler_handles_changes_before_a_queued_signal(action: str, monkeypatch: pytest.MonkeyPatch):
     graph = playing()
     scheduler, sink = graph.add(NODES["Scheduler"]), graph.add(Sink)
+    assert isinstance(scheduler, Scheduler)
     graph.connect(scheduler, "out", sink, "trigger")
     clock = Mock()
     now = dt.datetime.now(dt.UTC)
@@ -1334,7 +1447,9 @@ def test_scheduler_handles_changes_before_a_queued_signal(action: str, monkeypat
         elif action == "resend":
             scheduler.times[0].datetime = due.replace()
         clock.now.return_value = due + dt.timedelta(seconds=1)
-        scheduler.alarm.function()
+        alarm = scheduler.alarm
+        assert alarm is not None
+        alarm.function()
         if action == "pause":
             graph.pause()
             graph.play()
@@ -1368,6 +1483,7 @@ def test_listener_passes_each_input_through_and_fires_once():
 def test_delay_fires_once_per_trigger_after_its_duration():
     graph = playing()
     button, delay, sink = graph.add(NODES["Button"]), graph.add(NODES["Delay"]), graph.add(Sink)
+    assert isinstance(delay, Delay)
     graph.connect(button, "out", delay, "trigger")
     graph.connect(delay, "out", sink, "trigger")
     try:
@@ -1393,6 +1509,7 @@ def test_delay_fires_once_per_trigger_after_its_duration():
 def test_delay_discards_queued_triggers_on_restart(restart: str):
     graph = playing()
     delay, sink = graph.add(NODES["Delay"]), graph.add(Sink)
+    assert isinstance(delay, Delay)
     link = (delay, "out", sink, "trigger")
     graph.connect(*link)
     delay.duration = 0
@@ -1427,7 +1544,9 @@ def test_clock_fires_at_its_interval_while_enabled():
     graph = Graph(failed=errors.append)
     graph.play()
     clock, sink = graph.add(NODES["Clock"]), graph.add(Sink)
+    assert isinstance(clock, Clock)
     unit = graph.add(NODES["Text"])
+    assert isinstance(unit, Text)
     graph.connect(unit, "out", clock, "unit")
     graph.connect(clock, "out", sink, "trigger")
     graph.send(clock, "every", 20.0)
@@ -1452,6 +1571,7 @@ def test_stopwatch_measures_from_play_from_reset_and_from_the_trigger_before(mon
     monkeypatch.setattr(time, "perf_counter", lambda: now)
     graph = playing()
     watch = graph.add(NODES["Stopwatch"])
+    assert isinstance(watch, Stopwatch)
 
     def fire(port: str, at: float) -> None:
         nonlocal now
@@ -1482,6 +1602,7 @@ def test_stopwatch_measures_from_play_from_reset_and_from_the_trigger_before(mon
 def test_timer_counts_down_to_zero_and_up_from_a_new_time():
     graph = playing()
     timer, sink = graph.add(NODES["Timer"]), graph.add(Sink)
+    assert isinstance(timer, Timer)
     graph.connect(timer, "out", sink, "value")
     graph.send(timer, "time", 60.0)
     graph.send(timer, "count", "count down")
@@ -1498,6 +1619,7 @@ def test_timer_counts_down_to_zero_and_up_from_a_new_time():
     graph.send(timer, "enabled", value=False)
     graph.flush()
     counted = sink.value
+    assert isinstance(counted, float)
     assert 160.0 <= counted <= 340.0
     assert counted % 20 == 0
     time.sleep(0.1)
@@ -1520,6 +1642,8 @@ def test_timer_counts_down_to_zero_and_up_from_a_new_time():
 def test_timer_reset_restores_the_start_time_and_discards_pending_ticks():
     graph = Graph()
     button, timer, sink = graph.add(NODES["Button"]), graph.add(NODES["Timer"]), graph.add(Sink)
+    assert isinstance(button, Button)
+    assert isinstance(timer, Timer)
     graph.connect(button, "out", timer, "reset")
     graph.connect(timer, "out", sink, "value")
     timer.time, timer.every, timer.unit = 10.0, 50.0, "milliseconds"
@@ -1531,7 +1655,10 @@ def test_timer_reset_restores_the_start_time_and_discards_pending_ticks():
             tick.clear()
             assert tick.wait(2)
             graph.flush(should_limit_to_pending=True)
-            assert sink.value > timer.time
+            count, start = sink.value, timer.time
+            assert count is not None
+            assert start is not None
+            assert count > start
 
             button.value = True
             button.value = False
@@ -1548,16 +1675,17 @@ def test_convert_sends_arrays_and_lists_and_rejects_an_unavailable_target():
     graph = Graph(failed=errors.append)
     graph.play()
     node = graph.add(NODES["Convert"])
+    assert isinstance(node, Convert)
     graph.flush()
     assert node.sent == {}
     graph.send(node, "to", "Array")
     graph.send(node, "value", [1, 2])
     graph.flush()
-    assert node.sent["out"].tolist() == [1.0, 2.0]
-    assert node.sent["out"].dtype == float
+    assert sent_array(node).tolist() == [1.0, 2.0]
+    assert sent_array(node).dtype == float
     graph.send(node, "value", 4.0)
     graph.flush()
-    assert node.sent["out"].tolist() == [4.0]
+    assert sent_array(node).tolist() == [4.0]
     graph.send(node, "to", "List")
     graph.send(node, "value", np.array([1.0, 2.0]))
     graph.flush()
@@ -1576,7 +1704,9 @@ def test_operation_joins_texts_with_plus():
     errors = []
     graph = Graph(failed=errors.append)
     node = graph.add(NODES["Operation"])
+    assert isinstance(node, Operation)
     read = node.inputs["numbers.0.value"].type.parse
+    assert read is not None
     assert (read("3"), read("Mouse_")) == (3.0, "Mouse_")
     node.numbers[0].value, node.numbers[1].value = "Mouse_", "1"
     graph.play()
@@ -1591,12 +1721,12 @@ def test_operation_joins_texts_with_plus():
 def test_clock_keeps_its_schedule_when_an_input_receives_the_value_it_has(monkeypatch: pytest.MonkeyPatch):
     graph = Graph()
     clock, sink = graph.add(NODES["Clock"]), graph.add(Sink)
+    assert isinstance(clock, Clock)
     graph.connect(clock, "out", sink, "trigger")
     clock.every = 10.0
-    events = sys.modules[type(clock).__module__]
     monotonic = Mock(return_value=0.0)
-    monkeypatch.setattr(events, "time", SimpleNamespace(monotonic=monotonic))
-    monkeypatch.setattr(events, "threading", SimpleNamespace(Thread=Mock()))
+    monkeypatch.setattr(_tickers, "time", SimpleNamespace(monotonic=monotonic))
+    monkeypatch.setattr(_tickers, "threading", SimpleNamespace(Thread=Mock()))
 
     def wait(seconds: float) -> bool:
         # Deliver an unchanged interval halfway through each wait.
@@ -1621,7 +1751,7 @@ def test_clock_keeps_its_schedule_when_an_input_receives_the_value_it_has(monkey
         graph.pause()
 
 
-def write_plugins(folder: pathlib.Path, **modules: object):
+def write_plugins(folder: pathlib.Path, **modules: str):
     folder.mkdir()
     for name, source in modules.items():
         (folder / f"{name}.py").write_text(source, encoding="utf-8")
@@ -1866,6 +1996,7 @@ def test_python_runs_its_code_on_the_arguments_and_reports_a_failure():
     errors = []
     graph = playing(failed=errors.append)
     node = graph.add(NODES["Python"])
+    assert isinstance(node, Python)
     graph.push(node, "args")
     first, second = node.args
     first.value, second.value = np.array([1.0, 2.0]), 3
@@ -1884,6 +2015,7 @@ def test_serial_reads_complete_lines_and_writes_utf8(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(QSerialPort, "open", Mock(return_value=True))
     graph = playing()
     node = graph.add(NODES["Serial"])
+    assert isinstance(node, Serial)
     sink = graph.add(Sink)
     graph.connect(node, "out", sink, "value")
     graph.connect(node, "received", sink, "trigger")
@@ -1892,6 +2024,7 @@ def test_serial_reads_complete_lines_and_writes_utf8(monkeypatch: pytest.MonkeyP
     node.enabled = True
     graph.flush()
     link = node.link
+    assert link is not None
     assert node.sent["connected"]
     assert (link.portName(), link.baudRate()) == ("COM3", 19200)
     data = QByteArray()
@@ -1937,14 +2070,16 @@ def test_serial_reports_open_errors_and_device_loss(monkeypatch: pytest.MonkeyPa
     errors = []
     graph = playing(failed=errors.append)
     node = graph.add(NODES["Serial"])
+    assert isinstance(node, Serial)
     node.enabled = True
     graph.flush()
     empty = graph.failures()[node, "start"]
     assert "Enter a port." in empty
-    node.port = "LabDAG-missing-serial-port"
+    port = "LabDAG-missing-serial-port"
+    node.port = port
     graph.flush()
     missing = graph.failures()[node, "start"]
-    assert node.port in missing
+    assert port in missing
     assert node.link is None
     assert node.sent["connected"] is False
 
@@ -1952,6 +2087,7 @@ def test_serial_reports_open_errors_and_device_loss(monkeypatch: pytest.MonkeyPa
     node.port = "COM3"
     graph.flush()
     link = node.link
+    assert link is not None
     link.close = Mock()
     link.errorOccurred.emit(QSerialPort.SerialPortError.NoError)
     graph.flush()

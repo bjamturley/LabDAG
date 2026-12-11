@@ -13,12 +13,14 @@ from labdag.signals import SAMPLE_RATE, Signal, SignalType
 from labdag.widgets import Chart, plot_waveform
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     import sounddevice as sd
 
 MENU = "system"
 
 
-class Microphone(CaptureSource):
+class Microphone(CaptureSource[int], ld.Node[Chart]):
     """Sends each block of mono samples as a signal at the chosen capture rate."""
 
     KIND = "labdag.microphone"
@@ -34,8 +36,8 @@ class Microphone(CaptureSource):
         self.settings = None
         self.stream = None
 
-    def available_devices(self):
-        import sounddevice as sd  # noqa: PLC0415 - Load the native audio library on first use.
+    def available_devices(self) -> Iterator[tuple[str, int]]:
+        import sounddevice as sd
 
         try:
             for index, device in enumerate(sd.query_devices()):
@@ -53,12 +55,12 @@ class Microphone(CaptureSource):
         self.stop()
         settings = self.samples, self.sample_rate, self.device
         samples, rate, _ = settings
-        if not float(samples).is_integer() or samples <= 0:
+        if samples is None or not float(samples).is_integer() or samples <= 0:
             raise ValueError("Samples must be a positive whole number.")
-        if not isfinite(rate) or rate <= 0:
+        if rate is None or not isfinite(rate) or rate <= 0:
             raise ValueError("Sample rate must be a positive, finite number.")
 
-        import sounddevice as sd  # noqa: PLC0415 - Load the native audio library on first use.
+        import sounddevice as sd
 
         capture = {
             "device": self.selected_device(),
@@ -125,7 +127,7 @@ class Microphone(CaptureSource):
             messages.append("The input device dropped audio samples during capture.")
         self.report(" ".join(messages))
 
-    def figure(self):
+    def figure(self) -> Chart:
         return Chart(has_bars=False, has_dots=False)
 
     def draw(self, figure: Chart):

@@ -23,7 +23,12 @@ mouselite = ["mouselite==0.1.3", "rfdetr>=1.12.1", "torch", "torchvision"]
 labdag = "labdag.__main__:main"
 
 [dependency-groups]
-dev = ["av", "pytest", "ruff"]
+dev = [
+    "av",
+    "pytest",
+    "ruff",
+    "ty>=1.4.0",
+]
 
 # PyPI has no torch build for NVIDIA GPUs on Windows. This one also runs without such a GPU.
 [tool.uv.sources]
@@ -52,53 +57,68 @@ fix = true
 
 [tool.ruff.lint]
 select = ["ALL"]
+# Operator symbols that the arithmetic node offers.
+allowed-confusables = ["−", "×"]
 ignore = [
-    "YTT",
-    "DTZ",
-    "FA",
-    "D",
+    "C901",
     "COM812",
     "CPY",
+    "D",
+    "DTZ",
+    "EM101",
+    "EM102",
+    "FA",
+    "FBT003",
     "FIX",
-    "TD",
-    "TC",
+    "G004",
     "ISC001",
+    "N818",
     "PLR0911",
     "PLR0912",
     "PLR0913",
     "PLR0915",
     "PLR0917",
+    "S311",
+    "S603",
     "SIM105",
     "SIM108",
-    "ANN201",
-    "ANN204",
-    "EM101",
-    "EM102",
+    "TC",
+    "TD",
     "TRY003",
-    "C901",
-    "S311",
+    "TRY301",
+    "YTT"
 ]
 
 [tool.ruff.lint.per-file-ignores]
+"labdag/plugins/default/*.py" = ["INP001"]
 "test_*.py" = [
-    "S101",
     "PLR2004",
+    "S101",
     "S311",
+    "SLF001",
+    "TID253"
 ]
 "tests/*.py" = ["INP001"]
-"labdag/plugins/default/*.py" = ["INP001"]
 "tests/test_networking.py" = ["N815"] # BaseHTTPRequestHandler dispatches to do_METHOD.
+"typings/**/*.pyi" = ["N802", "N803"] # Stubs keep the names of the Qt API.
 
-[tool.ruff.lint.flake8-boolean-trap]
-extend-allowed-calls = ["numpy.bool_", "unittest.mock.call", "PyQt6.QtGui.QKeyEvent", "PyQt6.QtGui.QWheelEvent"]
+[tool.ruff.lint.flake8-annotations]
+suppress-none-returning = true
 
 [tool.ruff.lint.pep8-naming]
 # Qt overrides and pypylon methods use names from the native APIs.
 extend-ignore-names = [
     "boundingRect", "closeEvent", "columnCount", "contextMenuEvent", "dragEnterEvent",
     "dragLeaveEvent", "dragMoveEvent", "drawBackground", "drawForeground", "dropEvent",
-    "eventFilter", "focusOutEvent", "headerData", "helpEvent", "hideEvent", "itemChange",
-    "keyPressEvent", "leaveEvent", "mouseDoubleClickEvent", "mouseMoveEvent",
-    "mousePressEvent", "mouseReleaseEvent", "paintEvent", "resizeEvent", "rowCount",
-    "showEvent", "sizeHint", "wheelEvent", "GetChunkNode", "GrabSucceeded",
+    "eventFilter", "focusOutEvent", "GetChunkNode", "GrabSucceeded", "headerData", "helpEvent",
+    "hideEvent", "itemChange", "keyPressEvent", "leaveEvent", "mouseDoubleClickEvent",
+    "mouseMoveEvent", "mousePressEvent", "mouseReleaseEvent", "paintEvent", "resizeEvent",
+    "rowCount", "showEvent", "sizeHint", "wheelEvent",
 ]
+
+[tool.ruff.lint.flake8-tidy-imports]
+banned-module-level-imports = ["huggingface_hub", "matlab", "mouselite", "openpyxl", "pypylon", "PyQt6.QtMultimedia", "sounddevice", "soundfile", "trimesh"]
+
+[tool.ty.environment]
+# Corrected stubs for third-party modules.
+extra-paths = ["typings"]

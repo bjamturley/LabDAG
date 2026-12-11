@@ -5,8 +5,8 @@ from __future__ import annotations
 import datetime as dt
 import pathlib
 import sqlite3
-from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 
@@ -26,8 +26,6 @@ from labdag.tables import (
     read_table_file,
 )
 
-from .functions.arrays import sequence
-
 if TYPE_CHECKING:
     from labdag.preview import RecordView
     from labdag.ui.chart import Chart
@@ -45,17 +43,19 @@ class CollectionInput(ld.In):
             raise ValueError(f"{self.name} expects {self.type.name} values.")
 
 
-def newest(collection: list | np.ndarray, size: int | None):
+def newest(collection: list | np.ndarray | None, size: float | None) -> list | np.ndarray | None:
     if size is None or collection is None:
         return collection
-    values = sequence(collection)
+    values = collection if isinstance(collection, list) else np.atleast_1d(collection)
     if len(values) <= size:
         return collection
     kept = values[len(values) - int(size) :]
     return kept.copy() if isinstance(kept, np.ndarray) else kept
 
 
-def collector(kind_id: str, kind: ld.DataType, item_type: ld.DataType, empty: list | np.ndarray, add: Callable):
+def collector(
+    kind_id: str, kind: ld.DataType, item_type: ld.DataType, empty: list | np.ndarray, add: Callable
+) -> type[ld.ObjectNode]:
     """Builds a collection from individual arrivals or accepts a whole collection."""
 
     class Collector(ld.ObjectNode):
@@ -96,7 +96,7 @@ def collector(kind_id: str, kind: ld.DataType, item_type: ld.DataType, empty: li
             self.items = newest(self.items, size)
             collection = newest(self.value, size) if supplied else self.items
             if isinstance(collection, np.ndarray) and kind == ld.List:
-                collection = sequence(collection).tolist()
+                collection = np.atleast_1d(collection).tolist()
             self.out = collection
 
     Collector.__name__ = kind.name
@@ -111,7 +111,7 @@ List = collector("labdag.list", ld.List, ld.Any, [], lambda items, value: [*item
 Array = collector("labdag.array", ld.Array, ld.Number, np.zeros(0), np.append)
 
 
-class Record(ld.Node):
+class Record(ld.Node["RecordView"]):
     """Show and send the record from its input wire or selected JSON file.
 
     The figure lists each field beside its value. A field that holds a record or a list opens
@@ -128,7 +128,7 @@ class Record(ld.Node):
         if self.value is not None or self.sent:
             self.out = self.value
 
-    def figure(self):
+    def figure(self) -> RecordView:
         from labdag.widgets import RecordView  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
         return RecordView()
@@ -138,10 +138,11 @@ class Record(ld.Node):
 
 
 class TableInput(ld.In):
-    def read_file(self, node: ld.Node, path: str):
-        return node.read_path(path)
+    def read_file(self, node: ld.Node, path: str) -> tables.Table | None:
+        # Only the Table node declares this input.
+        return cast("Table", node).read_path(path)
 
-    def receive(self, value: object):
+    def receive(self, value: object) -> object:
         if isinstance(value, list):
             return tables.Table.from_records(value)
         if value is not None and not isinstance(value, (tables.Table, str)):
@@ -178,17 +179,17 @@ class Table(TablePreview, ld.ObjectNode):
         self.row_count = 0
 
     @property
-    def uses_value(self):
+    def uses_value(self) -> bool:
         return super().uses_value or "value" in self.files
 
-    def read_path(self, path: str):
+    def read_path(self, path: str) -> tables.Table | None:
         table = read_table_file(path, read_sqlite=self.read_sqlite)
         if pathlib.Path(path).suffix.lower() not in SQLITE_SUFFIXES:
             self.set_choices("table", ("",), None)
         return table
 
-    def read_sqlite(self, db: sqlite3.Connection, names: Sequence[str]):
-        selected = self.table if self.table in names else names[0]
+    def read_sqlite(self, db: sqlite3.Connection, names: tuple[str, ...]) -> tables.Table | None:
+        selected = self.table if self.table is not None and self.table in names else names[0]
         self.set_choices("table", names, selected)
         try:
             return read_relation(db, selected)
@@ -224,7 +225,12 @@ class Table(TablePreview, ld.ObjectNode):
         append = any(entry.has_changed(ports, "value") for entry in self.columns)
         history, columns = {}, {}
         entries = self.columns
-        labels = [entry.label or self.graph.resolve(self, entry.port("value")).name for entry in entries]
+        labels = [
+            label
+            if isinstance(label := entry.label, str) and label
+            else self.graph.resolve(self, entry.port("value")).name
+            for entry in entries
+        ]
         for entry, name in zip(entries, distinct_names(labels), strict=True):
             log = self.history.get(entry.key) or LogColumn(self.row_count)
             if append:
@@ -255,7 +261,7 @@ class Table(TablePreview, ld.ObjectNode):
             figure.scrollToBottom()
 
 
-class Signal(ld.Node):
+class Signal(ld.Node["Chart"]):
     """Holds a signal. The sample rate input sets the rate for sample arrays.
 
     The waveform shows the first channel against time in seconds.
@@ -263,7 +269,7 @@ class Signal(ld.Node):
 
     KIND = "labdag.signal"
     value = ld.In(SignalType, drop_files=("audio",))
-    sample_rate = ld.In(ld.Number, SAMPLE_RATE)
+    sample_rate = ld.In(ld.Number, SAMPLE_RATE, is_required=True)
     out = ld.Out(SignalType, like="value")
 
     def update(self, ports: set[str]):
@@ -275,7 +281,7 @@ class Signal(ld.Node):
         elif self.out is not None:
             self.out = None
 
-    def figure(self):
+    def figure(self) -> Chart:
         from labdag.widgets import Chart  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
 
         return Chart(has_bars=False, has_dots=False)

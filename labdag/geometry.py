@@ -7,13 +7,15 @@ from dataclasses import dataclass
 from functools import cached_property
 from math import cos, hypot, isfinite, pi, sin
 from numbers import Real
-from typing import TYPE_CHECKING, ClassVar, Self
+from typing import TYPE_CHECKING, ClassVar, Self, TypeGuard
 
 import numpy as np
 import shapely
 from shapely import affinity
 
 import labdag as ld
+from labdag.node import FigureT
+from labdag.ports import Value
 
 if TYPE_CHECKING:
     from PyQt6.QtCore import QPointF, QRectF
@@ -30,7 +32,7 @@ RELATIVE_BOUNDARY_TOLERANCE = 1e-12
 ORIGIN = shapely.Point(0, 0)
 
 
-def closest_point(point: QPointF, a: QPointF, b: QPointF):
+def closest_point(point: QPointF, a: QPointF, b: QPointF) -> QPointF:
     """Projects a QPointF onto the closed segment from a to b."""
 
     from PyQt6.QtCore import QPointF  # noqa: PLC0415 - Load the Qt preview or editor only when requested.
@@ -88,12 +90,13 @@ PointType = Point.wire_type = ld.register_type(
 BoxType: ld.DataType[Box] = ld.register_type(ld.DataType("Box", color="#4c9791"))
 EllipseType: ld.DataType[Ellipse] = ld.register_type(ld.DataType("Ellipse", color="#52968c"))
 LineType: ld.DataType[Line] = ld.register_type(ld.DataType("Line", color="#438a88"))
-ShapeType: ld.DataType[Shape] = ld.register_type(
+# A Shape input takes a Point as it arrives.
+ShapeType: ld.DataType[Shape | Point] = ld.register_type(
     ld.DataType("Shape", color="#34877e", takes=(BoxType, EllipseType, LineType, PointType))
 )
 
 
-class GeometryInput(ld.In):
+class GeometryInput(ld.In[Value]):
     def check(self, value: object):
         super().check(value)
         if value is not None and getattr(type(value), "wire_type", None) not in (
@@ -110,7 +113,7 @@ class VertexInput(GeometryInput):
         super().__init__(geometry.wire_type | ld.List)
         self.from_list = geometry.from_list
 
-    def receive(self, value: object):
+    def receive(self, value: object) -> object:
         if isinstance(value, np.ndarray):
             value = value.tolist()
         if isinstance(value, list):
@@ -121,26 +124,26 @@ class VertexInput(GeometryInput):
         return super().receive(value)
 
 
-class GeometryObject(ld.ObjectNode, ABC):
+class GeometryObject(ld.ObjectNode[FigureT], ABC):
     """Passes through supplied geometry or constructs it from the local inputs."""
 
     value: ld.In
     out: ld.Out
 
     @abstractmethod
-    def construct(self):
-        """Build the geometry from the component inputs."""
+    def construct(self) -> object:
+        """Build the geometry from the component inputs, or return None while one is missing."""
 
     @abstractmethod
     def send_components(self, value: object):
         """Send the component outputs for the current geometry."""
 
-    def hidden_ports(self):
+    def hidden_ports(self) -> set[str]:
         if self.uses_value:
             return self.ports.keys() - self.outputs.keys() - {"value"}
         return set()
 
-    def current_value(self):
+    def current_value(self) -> object:
         return self.value if self.uses_value else self.construct()
 
     def update(self, ports: set[str]):
@@ -151,7 +154,7 @@ class GeometryObject(ld.ObjectNode, ABC):
         self.send_components(value)
 
 
-def read_vertices(values: object):
+def read_vertices(values: object) -> tuple[Point, ...]:
     if not isinstance(values, (list, tuple)):
         raise ValueError("Expected a list of points.")  # noqa: TRY004 - Port conversion reports invalid input with ValueError.
     points = []
@@ -207,15 +210,19 @@ class Shape:
             path.closeSubpath()
         return path
 
+    def outline(self) -> list[Point]:
+        """Lists the points of the first contour in order."""
+        return list(self.boundary_points())
+
     def to_list(self) -> list[Point] | list[list[Point]]:
         """Lists the boundary points in order, with one list per contour for a compound shape."""
-        points = list(self.boundary_points())
+        points = self.outline()
         if self.other_rings:
             return [points, *map(list, self.other_rings)]
         return points
 
     @classmethod
-    def from_list(cls, items: list) -> Self:
+    def from_list(cls, items: object) -> Self:
         """Reads an ordered series of points or a list of contours."""
         if not isinstance(items, list):
             raise ValueError("Shape conversion requires a list of points.")  # noqa: TRY004 - Port conversion reports invalid input with ValueError.
@@ -273,7 +280,7 @@ class Line(Shape):
     closed = False
 
     @classmethod
-    def from_list(cls, items: list) -> Self:
+    def from_list(cls, items: object) -> Self:
         return cls(read_vertices(items))
 
     @cached_property
@@ -300,9 +307,9 @@ class Box(Shape):
 class Ellipse(Shape):
     wire_type = EllipseType
 
-    def to_list(self) -> list[Point] | list[list[Point]]:
+    def outline(self) -> list[Point]:
         if self.geometry.geom_type != "Polygon":
-            return super().to_list()
+            return super().outline()
         return [Point(x, y) for x, y in self.geometry.exterior.coords[:-1]]
 
     @cached_property
@@ -354,11 +361,11 @@ class Ellipse(Shape):
         return hypot(x + a * c, y + b * s) <= 1 + RELATIVE_BOUNDARY_TOLERANCE
 
 
-def is_oval(shape: Point | Shape | None):
+def is_oval(shape: Point | Shape | None) -> TypeGuard[Ellipse]:
     return isinstance(shape, Ellipse) and shape.geometry.geom_type == "Polygon"
 
 
-def boundary_tolerance(geometry: shapely.Geometry):
+def boundary_tolerance(geometry: shapely.Geometry) -> float:
     """Allows for rounding when a computed point lands on a segment."""
     if geometry.is_empty:
         return 0.0
@@ -366,7 +373,7 @@ def boundary_tolerance(geometry: shapely.Geometry):
     return RELATIVE_BOUNDARY_TOLERANCE * hypot(right - left, top - bottom)
 
 
-def contains(outer: Point | Shape | None, inner: Point | Shape | None):
+def contains(outer: Point | Shape | None, inner: Point | Shape | None) -> bool:
     """Checks the entire inner geometry, including the boundary of the outer geometry."""
     if outer is None or inner is None:
         return False
@@ -389,7 +396,7 @@ def contains(outer: Point | Shape | None, inner: Point | Shape | None):
     return False
 
 
-def intersects(a: Point | Shape | None, b: Point | Shape | None):
+def intersects(a: Point | Shape | None, b: Point | Shape | None) -> bool:
     """Returns true when any point belongs to both shapes, including their boundaries."""
     if a is None or b is None:
         return False
@@ -416,7 +423,7 @@ def intersects(a: Point | Shape | None, b: Point | Shape | None):
     return hypot(x * t / (t + rx * rx), y * t / (t + ry * ry)) <= 1 + RELATIVE_BOUNDARY_TOLERANCE
 
 
-def offset(shape: Point | Shape | None, distance: float):
+def offset(shape: Point | Shape | None, distance: float) -> Point | Shape | None:
     """Moves the boundary outward by a signed distance in coordinate units."""
     if shape is None or distance == 0:
         return shape

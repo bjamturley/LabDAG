@@ -5,10 +5,13 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections.abc import Iterable
+from typing import Generic, TypeVar
 
 import labdag as ld
 
 SYSTEM_DEFAULT = "System default"
+# The capture device that a node opens.
+DeviceT = TypeVar("DeviceT")
 
 
 class Device(ld.In):
@@ -20,7 +23,7 @@ class Device(ld.In):
         return value
 
 
-class CaptureSource(ld.Node):
+class CaptureSource(ld.Node, Generic[DeviceT]):
     """Resolve a saved device choice against the current capture devices."""
 
     device = Device(ld.Text, SYSTEM_DEFAULT, choices=(SYSTEM_DEFAULT,), should_sort_choices=False)
@@ -29,15 +32,15 @@ class CaptureSource(ld.Node):
         super().__init__(graph)
         self.refresh_devices()
 
-    def available_devices(self) -> Iterable[tuple[str, object]]:
+    def available_devices(self) -> Iterable[tuple[str, DeviceT]]:
         """Yield a display name and a capture device for each available input."""
         raise NotImplementedError
 
-    def device_key(self, label: str, _device: object) -> str:
+    def device_key(self, label: str, _device: DeviceT, /) -> str:
         """Return the value to save for this choice."""
         return label
 
-    def refresh_devices(self) -> dict[str, object]:
+    def refresh_devices(self) -> dict[str, DeviceT | None]:
         try:
             devices = list(self.available_devices())
         except (ImportError, OSError) as error:
@@ -56,7 +59,7 @@ class CaptureSource(ld.Node):
                     label = f"{name} ({numbered[name]})"
             choices[label] = device
         labels = {SYSTEM_DEFAULT: SYSTEM_DEFAULT}
-        by_key = {SYSTEM_DEFAULT: None}
+        by_key: dict[str, DeviceT | None] = {SYSTEM_DEFAULT: None}
         for label in sorted(choices, key=str.casefold):
             device = choices[label]
             key = self.device_key(label, device)
@@ -65,7 +68,7 @@ class CaptureSource(ld.Node):
         self.set_choices("device", labels)
         return by_key
 
-    def selected_device(self) -> object:
+    def selected_device(self) -> DeviceT | None:
         devices = self.refresh_devices()
         if self.device not in devices:
             raise ValueError(f"Device {self.device!r} is unavailable.")

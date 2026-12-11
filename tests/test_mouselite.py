@@ -7,14 +7,16 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 from PyQt6.QtCore import QPointF
+from PyQt6.QtWidgets import QComboBox, QLineEdit
 
 from labdag.geometry import Box, Point, Shape
 from labdag.graph import Graph
-from labdag.media.images import Image, pixels
+from labdag.media.images import Image, ImageView, pixels
 from labdag.media.video import Video
 from labdag.plugins import mouselite
 from labdag.plugins.default.functions.graphics import Mask, Overlay
@@ -33,7 +35,7 @@ def wait_for(graph: Graph, condition: Callable, seconds: int = 5):
     pytest.fail("Timed out waiting for MouseLite.")
 
 
-def image(red: int):
+def image(red: int) -> Image:
     rgb = np.full((60, 120, 3), (red, 23, 99), np.uint8)
     return Image.from_array(rgb)
 
@@ -43,6 +45,8 @@ class Pipeline:
         self.calls = []
         self.resets = 0
         self.model = object()
+        # The tracker sets the limit before each frame.
+        self.top_k: int | None = None
         self.mask = np.ones((60, 120), bool)
         self.entered = threading.Event()
         self.release = threading.Event()
@@ -51,7 +55,7 @@ class Pipeline:
     def reset(self):
         self.resets += 1
 
-    def process_frame(self, frame: np.ndarray, index: int):
+    def process_frame(self, frame: np.ndarray, index: int) -> SimpleNamespace:
         blue, green, red = frame[0, 0]
         assert (blue, green) == (99, 23)
         self.calls.append((index, red, self.top_k))
@@ -78,7 +82,7 @@ class Pipeline:
             },
         )
 
-    def annotate(self, frame: np.ndarray, _detections: SimpleNamespace):
+    def annotate(self, frame: np.ndarray, _detections: SimpleNamespace) -> np.ndarray:
         return frame.copy()
 
 
@@ -141,6 +145,7 @@ def test_identity_follows_id_through_reordering_absence_and_rebinding(tracking: 
     assert saved["nodes"][0]["values"]["mice.0.label"] == "Resident"
     assert "mice.0.track" not in saved["nodes"][0]["values"]
     reopened = Graph().load(saved, [mouselite.MouseLite])[0]
+    assert isinstance(reopened, mouselite.MouseLite)
     assert reopened.image is None
     assert reopened.mice[0].track == "Unbound"
     node.image = image(2)
@@ -183,7 +188,7 @@ def test_identity_follows_id_through_reordering_absence_and_rebinding(tracking: 
 def test_segmentation_worker_sends_only_the_shape_for_a_mask():
     mask = np.zeros((1, 1024, 1280), bool)
     mask[0, 10:20, 5:30] = True
-    detections = SimpleNamespace(xyxy=[[5, 10, 30, 20]], confidence=[0.9], tracker_id=[4], mask=mask, data={})
+    detections = Mock(xyxy=[[5, 10, 30, 20]], confidence=[0.9], tracker_id=[4], mask=mask, data={})
     (record,) = _worker.track_records(detections)
     assert isinstance(record["mask"], Shape)
     assert record["mask"].geometry.area == 250
@@ -391,7 +396,9 @@ def test_optional_dependency_failure_retries_on_play(monkeypatch: pytest.MonkeyP
     wait_for(graph, lambda: "annotated" in node.sent)
     assert node.sent["session"] == 2
     assert node.sent["frame_index"] == 0
-    np.testing.assert_array_equal(pixels(node.sent["out"]), pixels(image(1)))
+    out = node.sent["out"]
+    assert isinstance(out, Image)
+    np.testing.assert_array_equal(pixels(out), pixels(image(1)))
     graph.pause()
 
 
@@ -418,7 +425,9 @@ def test_play_retries_stalled_startup_and_worker_exit_leaves_graph_running(
     try:
         node.image = image(1)
         wait_for(graph, (tmp_path / "started").exists, seconds=20)
-        first = node.worker.process
+        worker = node.worker
+        assert worker is not None
+        first = worker.process
         assert first.poll() is None
         assert node.sent["status"] == "Starting tracker"
         node.image = image(2)
@@ -432,7 +441,9 @@ def test_play_retries_stalled_startup_and_worker_exit_leaves_graph_running(
         wait_for(graph, lambda: bool(errors), seconds=20)
         assert first.poll() is not None
         assert node.worker is None
-        assert "worker disconnected" in node.sent["status"]
+        status = node.sent["status"]
+        assert isinstance(status, str)
+        assert "worker disconnected" in status
         assert graph.is_playing
         assert "annotated" not in node.sent
     finally:
@@ -470,7 +481,9 @@ def test_model_download_shows_as_the_status(monkeypatch: pytest.MonkeyPatch, tmp
     try:
         node.image = image(1)
         wait_for(graph, lambda: statuses[-1:] == ["Downloading model"], seconds=20)
-        download = node.worker.process
+        worker = node.worker
+        assert worker is not None
+        download = worker.process
         node.size = "Small"
         node.image = image(2)
         wait_for(graph, lambda: bool(errors), seconds=20)
@@ -495,22 +508,31 @@ def test_editor_binds_a_visible_track_and_switches_model_ports(monkeypatch: pyte
     scene.add(mouselite.MouseLite, QPointF())
     graph = scene.graph
     (node,) = graph.nodes
+    assert isinstance(node, mouselite.MouseLite)
     graph.play()
     try:
         node.image = image(1)
         wait_for(graph, lambda: "annotated" in node.sent)
         scene.refresh()
         item = scene.node_items[node]
-        assert item.panel.layout().itemAt(1).widget() is item.anchors[node, "status"]
+        row = item.column.itemAt(1)
+        assert row is not None
+        assert row.widget() is item.anchors[node, "status"]
         assert item.anchors[node, "out"] is item.anchors[node, "image"]
-        assert item.fields[node, "status"][0].text() == "Tracking"
+        status = item.fields[node, "status"][0]
+        assert isinstance(status, QLineEdit)
+        assert status.text() == "Tracking"
         picker = item.fields[node, "mice.0.track"][0]
+        assert isinstance(picker, QComboBox)
         assert [picker.itemText(i) for i in range(picker.count())] == ["Unbound", "#4", "#17"]
         picker.textActivated.emit("#17")
         graph.flush()
         assert node.mice[0].track == "#17"
-        assert item.figure.image is node.sent["annotated"]
+        view = item.figure
+        assert isinstance(view, ImageView)
+        assert view.image is node.sent["annotated"]
         limit = item.fields[node, "max_mice"][0]
+        assert isinstance(limit, QLineEdit)
         assert limit.text() == ""
         node.image = image(2)
         wait_for(graph, lambda: node.sent["frame_index"] == 1)
@@ -538,7 +560,9 @@ def test_editor_binds_a_visible_track_and_switches_model_ports(monkeypatch: pyte
             item = scene.node_items[node]
             assert (node, "mice.0." + field) in item.anchors
             assert node.mice[0].track == "Unbound"
-            assert item.figure.image is None
+            view = item.figure
+            assert isinstance(view, ImageView)
+            assert view.image is None
         assert (node, "size") not in item.anchors
     finally:
         graph.pause()

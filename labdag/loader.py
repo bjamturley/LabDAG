@@ -93,9 +93,10 @@ def extras() -> dict[str, tuple[str, ...]]:
         return {}
     found = {name: [] for name in info.get_all("Provides-Extra") or ()}
     for requirement in info.get_all("Requires-Dist") or ():
-        spec, _, marker = requirement.partition(";")
-        if (extra := re.search(r"""extra\s*==\s*['"]([^'"]+)['"]""", marker)) and extra[1] in found:
-            found[extra[1]].append(re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", spec)[1])
+        # The name of the distribution, then the first extra in its environment marker.
+        dependency = re.match(r"""\s*([A-Za-z0-9][A-Za-z0-9._-]*)[^;]*;.*?extra\s*==\s*['"]([^'"]+)['"]""", requirement)
+        if dependency and dependency[2] in found:
+            found[dependency[2]].append(dependency[1])
     return {name: tuple(packages) for name, packages in found.items()}
 
 

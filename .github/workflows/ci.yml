@@ -14,4 +14,5 @@ jobs:
       - run: uv sync --extra mne --extra basler
       - run: uv run ruff check
       - run: uv run ruff format --check
+      - run: uv run ty check
       - run: uv run pytest

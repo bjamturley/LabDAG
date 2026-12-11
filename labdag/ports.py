@@ -7,7 +7,7 @@ import typing
 from collections.abc import Callable
 from math import inf
 from numbers import Real
-from typing import TYPE_CHECKING, Generic, Self, TypeVar, overload
+from typing import TYPE_CHECKING, Generic, Literal, Self, TypeVar, overload
 
 from labdag import types
 from labdag.types import DataType
@@ -17,6 +17,8 @@ if TYPE_CHECKING:
 
 
 Value = TypeVar("Value")
+# The type of the values that an input stores, for its constructor.
+Stored = TypeVar("Stored")
 
 
 class In(Generic[Value]):
@@ -28,6 +30,8 @@ class In(Generic[Value]):
     another shares that input's row in the editor and takes values by
     hand only. Trigger pulses belong to the current run. Set should_persist=False for other
     inputs that hold run-specific values.
+    Set is_required=True to hold the node's updates while the input is empty. A required input
+    reads as its type, and any other input as its type or None.
     Set is_multiline=True for a field of several lines.
     Set row_label on a stack input to name it from its zero-based row index.
     Set should_sort_choices=False to display choices in their declared order.
@@ -40,9 +44,49 @@ class In(Generic[Value]):
     on an In subclass for native values that lack Python's deepcopy protocol.
     """
 
+    @overload
+    def __init__(
+        self: In[Stored],
+        dtype: DataType[Stored],
+        default: object = ...,
+        choices: tuple | dict[str, str] = (),
+        beside: str | None = None,
+        *,
+        is_required: Literal[True],
+        should_persist: bool = True,
+        is_multiline: bool = False,
+        row_label: Callable[[int], str] | None = None,
+        should_sort_choices: bool = True,
+        drop_files: tuple = (),
+        low: float = -inf,
+        high: float = inf,
+        has_slider: bool = False,
+        place: str | None = None,
+    ) -> None: ...
+
+    @overload
+    def __init__(
+        self: In[Stored | None],
+        dtype: DataType[Stored],
+        default: object = ...,
+        choices: tuple | dict[str, str] = (),
+        beside: str | None = None,
+        *,
+        is_required: bool = False,
+        should_persist: bool = True,
+        is_multiline: bool = False,
+        row_label: Callable[[int], str] | None = None,
+        should_sort_choices: bool = True,
+        drop_files: tuple = (),
+        low: float = -inf,
+        high: float = inf,
+        has_slider: bool = False,
+        place: str | None = None,
+    ) -> None: ...
+
     def __init__(
         self,
-        dtype: DataType[Value],
+        dtype: DataType,
         default: object = ...,
         choices: tuple | dict[str, str] = (),
         beside: str | None = None,
@@ -84,7 +128,7 @@ class In(Generic[Value]):
     def __get__(self, node: None, owner: type) -> Self: ...
 
     @overload
-    def __get__(self, node: Node, owner: type | None = None) -> Value | None: ...
+    def __get__(self, node: Node, owner: type | None = None) -> Value: ...
 
     def __get__(self, node: Node | None, owner: type | None = None) -> typing.Any:
         return self if node is None else node.values[self.name]
@@ -107,7 +151,7 @@ class In(Generic[Value]):
         self.check(value)
         return value
 
-    def read_file(self, _node: Node, path: str) -> object:
+    def read_file(self, _node: Node, path: str, /) -> object:
         """Read the selected file. An input can use its node's settings to select the data."""
         if self.type.load_file is None:
             raise ValueError(f"{self.type.name} has no file loader.")
@@ -126,7 +170,7 @@ class In(Generic[Value]):
         return self.receive(value)
 
 
-class FileInput(In):
+class FileInput(In[str | None]):
     """Pick a path. Match dropped files by suffix or folders by a file inside them."""
 
     def __init__(self, *drop_files: str, is_directory: bool = False) -> None:
@@ -184,7 +228,7 @@ class Out(Generic[Value]):
     def __set__(self, node: Node, value: Value | None) -> None:
         node.graph.emit(node, self.name, value)
 
-    def carried_type(self, source: DataType, _value: object) -> DataType:
+    def carried_type(self, source: DataType, _value: object, /) -> DataType:
         """Returns the type an Any output sends for a source type or local value."""
         return source
 

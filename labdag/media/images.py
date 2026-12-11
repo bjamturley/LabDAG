@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from typing import cast
 
 import numpy as np
@@ -26,13 +27,14 @@ RGB_CHANNELS = 3
 RGBA_CHANNELS = 4
 
 
-def pixels(image: QImage, *, is_bgr: bool = False):
+def pixels(image: QImage, *, is_bgr: bool = False) -> np.ndarray:
     """Copies the pixels into an RGBA array, or a three-channel BGR array."""
     channels = RGB_CHANNELS if is_bgr else RGBA_CHANNELS
     if image.isNull():
         return np.empty((0, 0, channels), np.uint8)
     frame = image.convertToFormat(QImage.Format.Format_BGR888 if is_bgr else QImage.Format.Format_RGBA8888)
-    data = frame.constBits().asarray(frame.sizeInBytes())
+    # Qt returns a pointer for every image that is not null.
+    data = cast("sip.voidptr", frame.constBits()).asarray(frame.sizeInBytes())
     return np.ndarray(
         (frame.height(), frame.width(), channels),
         np.uint8,
@@ -145,7 +147,7 @@ class ImageView(QWidget):
         target.moveCenter(self.rect().center())
         return target
 
-    def paintEvent(self, _event: QPaintEvent) -> None:
+    def paintEvent(self, _event: QPaintEvent | None) -> None:
         painter = QPainter(self)
         painter.fillRect(self.rect(), Qt.GlobalColor.black)
         if self.image is not None:
@@ -153,7 +155,7 @@ class ImageView(QWidget):
             painter.drawImage(self.image_rect(), self.image)
 
 
-def image_preview():
+def image_preview() -> tuple[ImageView, Callable[[QImage | None], None]]:
     """Builds a view of an image, and returns it with the function that shows an image in it."""
     view = ImageView()
     return view, view.set_image
@@ -173,7 +175,7 @@ ld.register_converter(ld.Bool, bool, sources=(ImageType,))
 ld.register_converter(ImageType, Image.from_array, sources=(ld.Array,))
 
 
-def drawing_application():
+def drawing_application() -> QGuiApplication:
     """Provides Qt fonts and a palette for drawing text on images."""
     app = QApplication.instance()
     if app is None:
@@ -181,11 +183,20 @@ def drawing_application():
         args = [] if sys.platform in {"win32", "darwin"} else ["-platform", "offscreen"]
         app = QApplication(["labdag", *args])
     if not isinstance(app, QGuiApplication):
-        raise RuntimeError("Drawing text on images requires a QGuiApplication.")  # noqa: TRY004 - The existing Qt application controls font availability.
+        raise TypeError("Drawing text on images requires a QGuiApplication.")
     return app
 
 
-def draw_label(painter: QPainter, image: QImage, x: float, y: float, label: str, color: QColor, *, above: bool = False):
+def draw_label(
+    painter: QPainter,
+    image: QImage,
+    x: float,
+    y: float,
+    label: str,
+    color: QColor | Qt.GlobalColor,
+    *,
+    above: bool = False,
+):
     """Draws a label at a source pixel and keeps it inside the image."""
     metrics = painter.fontMetrics()
     width, height = metrics.horizontalAdvance(label) + 6, metrics.height() + 2
@@ -205,5 +216,6 @@ class ImagePreview:
     def figure(self) -> ImageView:
         return ImageView()
 
-    def draw(self, figure: object) -> None:
-        cast("ImageView", figure).set_image(cast("QImage | None", self.out))
+    def draw(self, figure: ImageView, /) -> None:
+        # The `out` port of a node with this preview sends images.
+        figure.set_image(cast("QImage | None", self.out))

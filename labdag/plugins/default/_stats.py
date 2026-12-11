@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from math import isfinite, isnan
+from typing import Protocol
 
 import numpy as np
 
@@ -34,11 +35,25 @@ def matched(*samples: np.ndarray) -> tuple[np.ndarray, ...]:
     return samples
 
 
+class Outcome(Protocol):
+    """The statistic and p-value of a SciPy test."""
+
+    @property
+    def statistic(self) -> float: ...
+
+    @property
+    def pvalue(self) -> float: ...
+
+
 class SampleStatistic(ld.Node):
     """Reduce all observations in a List or Array to one Number."""
 
     array = ld.In(ld.Array | ld.List)
     out = ld.Out(ld.Number)
+
+    def calculate(self, data: np.ndarray) -> float:
+        """Reduces the sample to the statistic. update() calls it while every input holds a value."""
+        raise NotImplementedError
 
     def update(self, _ports: set[str]) -> None:
         result = None
@@ -54,7 +69,12 @@ class HypothesisTest(ld.Node):
 
     statistic = ld.Out(ld.Number)
     p_value = ld.Out(ld.Number)
-    optional_inputs = ()
+    # The inputs that can lack a value when the test runs.
+    optional_inputs: tuple[str, ...] = ()
+
+    def calculate(self) -> Outcome:
+        """Runs the test. update() calls it while every input outside optional_inputs holds a value."""
+        raise NotImplementedError
 
     def update(self, _ports: set[str]) -> None:
         statistic = p_value = None

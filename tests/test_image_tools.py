@@ -6,25 +6,28 @@ from PyQt6.QtGui import QImage
 
 from labdag.graph import Graph
 from labdag.media.images import Image, pixels
+from labdag.node import Node
 from labdag.plugins.default.functions import Convert
 from labdag.plugins.default.functions import graphics as tools
 
 
-def transform(node: type, **inputs: object):
+def transform(cls: type[Node], **inputs: object) -> Image:
     errors = []
     graph = Graph(failed=errors.append)
-    node = graph.add(node)
+    node = graph.add(cls)
     for port, value in inputs.items():
         graph.send(node, port, value)
     graph.play()
     graph.flush()
     assert errors == []
-    return node.sent["out"]
+    image = node.sent["out"]
+    assert isinstance(image, Image)
+    return image
 
 
 def test_convert_round_trips_pixels_and_handles_row_padding():
     graph = Graph()
-    source, sink = (graph.add(cls) for cls in (Convert, Convert))
+    source, sink = graph.add(Convert), graph.add(Convert)
     graph.connect(source, "out", sink, "value")
     source.to, sink.to = "Image", "Array"
     original = np.arange(3 * 5 * 3, dtype=np.uint8).reshape(3, 5, 3)[:, ::-1]
@@ -33,6 +36,7 @@ def test_convert_round_trips_pixels_and_handles_row_padding():
     graph.flush()
     image, result = source.sent["out"], sink.sent["out"]
     assert isinstance(image, Image)
+    assert isinstance(result, np.ndarray)
     assert image.width() == 5
     assert image.height() == 3
     np.testing.assert_array_equal(result[..., :3], original)
@@ -67,7 +71,7 @@ def test_bgr_round_trip_preserves_colors_across_padded_rows():
         (tools.Invert, {}, [[235, 215, 195], [175, 155, 135]]),
     ],
 )
-def test_image_pixel_transforms(node: type, inputs: dict, expected: list):
+def test_image_pixel_transforms(node: type[Node], inputs: dict, expected: list):
     data = np.array([[20, 40, 60], [80, 100, 120]], np.uint8)
     source = transform(Convert, to="Image", value=data)
     image = transform(node, value=source, **inputs)
@@ -100,7 +104,9 @@ def test_resize_reports_invalid_dimensions_and_recovers(port: str, value: float)
     assert "out" not in node.sent
     graph.send(node, port, 2)
     graph.flush()
-    assert (node.sent["out"].width(), node.sent["out"].height()) == (node.width, node.height)
+    resized = node.sent["out"]
+    assert isinstance(resized, Image)
+    assert (resized.width(), resized.height()) == (node.width, node.height)
 
 
 def test_grayscale_preserves_alpha():
@@ -123,4 +129,6 @@ def test_array_to_image_reports_bad_pixels_and_recovers(bad: np.ndarray):
     assert "out" not in node.sent
     node.value = np.array([[42]])
     graph.flush()
-    assert node.sent["out"].pixelColor(0, 0).red() == 42
+    image = node.sent["out"]
+    assert isinstance(image, Image)
+    assert image.pixelColor(0, 0).red() == 42

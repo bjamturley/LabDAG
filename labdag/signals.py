@@ -13,7 +13,7 @@ import labdag as ld
 SAMPLE_RATE = 48000
 
 
-def rate(value: object):
+def rate(value: float) -> float:
     if not math.isfinite(value) or value <= 0:
         raise ValueError("Sample rate must be positive and finite.")
     return value
@@ -58,7 +58,7 @@ class Signal:
 
     @classmethod
     def read(cls, path: str) -> Signal:
-        import soundfile as sf  # noqa: PLC0415 - Load the native audio library on first use.
+        import soundfile as sf
 
         data, sample_rate = sf.read(path, dtype="float32")
         return cls(data, sample_rate)

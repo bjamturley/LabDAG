@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import pathlib
 import pickle
 import smtplib
@@ -12,12 +13,13 @@ from unittest.mock import MagicMock, Mock
 import numpy as np
 import pytest
 import soundfile as sf
-from PyQt6.QtCore import QRectF, Qt
+from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QImage, QPainter
 from PyQt6.QtWidgets import QApplication
 
 from labdag.graph import Graph
 from labdag.media.images import Image
+from labdag.plugins.default._figure import SeriesPlot
 from labdag.plugins.default.figures import BarPlot, Heatmap, Histogram, LinePlot, ScatterPlot
 from labdag.plugins.default.outputs import Email, SaveAudio, SaveImage, SaveRaw, Speaker, Speakers
 from labdag.plugins.default.system import Day, Hour, Moment
@@ -84,6 +86,7 @@ def test_email_credentials_round_trip_with_the_canvas_and_selection():
     graph.flush()
     for saved in (graph.dump(), graph.dump([email])):
         (restored,) = Graph().load(saved, [Email])
+        assert isinstance(restored, Email)
         assert (restored.username, restored.password) == ("lab", "test-password")
 
 
@@ -176,7 +179,7 @@ def test_save_audio_preserves_the_destination_if_the_encoder_fails(
     path.write_bytes(b"previous")
     save.path = str(path)
 
-    def fail(file: object, *_args: object, **_kwargs: object) -> None:
+    def fail(file: io.FileIO, *_args: object, **_kwargs: object) -> None:
         file.write(b"partial")
         raise RuntimeError("Unsupported format settings")
 
@@ -201,7 +204,8 @@ def test_uploaded_audio_keeps_its_rate_and_channels_in_save_and_playback(
     sf.write(path, data, 24000, subtype="FLOAT")
     graph = Graph()
     save, speakers = graph.add(SaveAudio), graph.add(Speakers)
-    save.path = str(tmp_path / "copy.wav")
+    copy = str(tmp_path / "copy.wav")
+    save.path = copy
     for node in (save, speakers):
         graph.set_file(node, "sound", str(path))
     graph.play()
@@ -214,7 +218,7 @@ def test_uploaded_audio_keeps_its_rate_and_channels_in_save_and_playback(
     np.testing.assert_array_equal(played[::2], data)
     np.testing.assert_array_equal(played[1::2], [data.mean(axis=0), data[-1]])
     graph.pause()
-    saved, hz = sf.read(save.path)
+    saved, hz = sf.read(copy)
     assert hz == 24000
     np.testing.assert_array_equal(saved, data)
 
@@ -265,8 +269,8 @@ def test_save_image_writes_the_latest_frame_in_the_chosen_format(
 
 
 @pytest.fixture
-def marks(monkeypatch: pytest.MonkeyPatch):
-    positions = {}
+def marks(monkeypatch: pytest.MonkeyPatch) -> dict[str, QPointF]:
+    positions: dict[str, QPointF] = {}
     draw_text = QPainter.drawText
 
     def record(painter: QPainter, rect: QRectF, flags: Qt.AlignmentFlag, label: str) -> None:
@@ -277,7 +281,7 @@ def marks(monkeypatch: pytest.MonkeyPatch):
     return positions
 
 
-def preview_image(preview: FigureView):
+def preview_image(preview: FigureView) -> QImage:
     """Renders at the plot's logical size regardless of the screen's pixel density."""
     image = QImage(preview.size(), QImage.Format.Format_RGB32)
     preview.render(image)
@@ -286,18 +290,19 @@ def preview_image(preview: FigureView):
 
 @pytest.mark.parametrize("kind", [LinePlot, BarPlot, ScatterPlot])
 @pytest.mark.usefixtures("app")
-def test_plot_draws_both_series_on_one_scale(marks: dict, kind: type):
+def test_plot_draws_both_series_on_one_scale(marks: dict, kind: type[SeriesPlot]):
     graph = Graph()
     plot = graph.add(kind)
     graph.push(plot, "series")
     first, second = plot.series
     first.label, first.y = "Control", np.array([1, 2, np.nan, 2])
     second.label, second.y = "Trial", np.array([3, 4])
-    plot.axes[0].x = [10, 20, 30, 40]
+    graph.send(plot, "axes.0.x", [10, 20, 30, 40])
     graph.play()
     graph.flush()
     assert {"Control", "Trial", "1", "4"} <= marks.keys()
     image = plot.sent["image"]
+    assert isinstance(image, Image)
     preview = plot.figure()
     preview.resize(image.size())
     plot.draw(preview)
@@ -340,6 +345,7 @@ def test_histogram_counts_groups_with_shared_edges(marks: dict):
     np.testing.assert_array_equal(groups[1].values, [0, 2])
     assert {"Y 1", "Y 2"} <= marks.keys()
     image = plot.sent["image"]
+    assert isinstance(image, Image)
     preview = plot.figure()
     preview.resize(image.size())
     plot.draw(preview)
@@ -366,6 +372,7 @@ def test_heatmap_preserves_rows_columns_scale_and_missing_cells(app: QApplicatio
     graph.play()
     graph.flush()
     image = plot.sent["image"]
+    assert isinstance(image, Image)
     assert {"0", "2"} <= marks.keys()
     low, mid, high = (image.pixelColor(x, 60) for x in (30, 140, 235))
     assert len({color.name() for color in (low, mid, high)}) == 3
@@ -381,7 +388,9 @@ def test_heatmap_preserves_rows_columns_scale_and_missing_cells(app: QApplicatio
     assert plot.sent["image"] is None
     plot.matrix = np.full((1, 2), 7)
     graph.flush()
-    assert plot.sent["image"].pixelColor(30, 60) == mid
+    repainted = plot.sent["image"]
+    assert isinstance(repainted, Image)
+    assert repainted.pixelColor(30, 60) == mid
     plot.matrix = np.full((1, 2), np.inf)
     graph.flush()
     assert plot.sent["image"] is None
@@ -395,13 +404,16 @@ def test_heatmap_preserves_rows_columns_scale_and_missing_cells(app: QApplicatio
 
 @pytest.mark.parametrize("kind", [LinePlot, BarPlot, ScatterPlot])
 @pytest.mark.usefixtures("app")
-def test_plot_exports_aligned_x_axes_before_any_preview_opens(tmp_path: pathlib.Path, marks: dict, kind: type):
+def test_plot_exports_aligned_x_axes_before_any_preview_opens(
+    tmp_path: pathlib.Path, marks: dict, kind: type[SeriesPlot]
+):
     graph = Graph()
     plot, save = graph.add(kind), graph.add(SaveImage)
     graph.push(plot, "axes")
-    first, second = plot.axes
-    first.label, first.x = "s", [10, 70, 110]
-    second.label, second.x = "ID", ["A", "B", "C"]
+    graph.send(plot, "axes.0.label", "s")
+    graph.send(plot, "axes.0.x", [10, 70, 110])
+    graph.send(plot, "axes.1.label", "ID")
+    graph.send(plot, "axes.1.x", ["A", "B", "C"])
     plot.series[0].y = np.array([2, 5, 3])
     path = tmp_path / "plot.png"
     save.path = str(path)
@@ -413,7 +425,10 @@ def test_plot_exports_aligned_x_axes_before_any_preview_opens(tmp_path: pathlib.
     assert isinstance(image, Image)
     assert QImage(str(path)) == image
     assert marks["s"].y() < marks["ID"].y()
-    for number, letter in zip(first.x, second.x, strict=True):
+    seconds, letters = plot.values["axes.0.x"], plot.values["axes.1.x"]
+    assert isinstance(seconds, list)
+    assert isinstance(letters, list)
+    for number, letter in zip(seconds, letters, strict=True):
         assert marks[str(number)].x() == marks[letter].x()
         assert marks[str(number)].y() < marks[letter].y()
     fraction = (marks["B"].x() - marks["A"].x()) / (marks["C"].x() - marks["A"].x())
@@ -443,13 +458,12 @@ def test_plot_exports_aligned_x_axes_before_any_preview_opens(tmp_path: pathlib.
 
 @pytest.mark.parametrize("kind", [LinePlot, BarPlot, ScatterPlot])
 @pytest.mark.usefixtures("app")
-def test_plot_shares_numeric_x_positions_in_preview_and_output(marks: dict, kind: type):
+def test_plot_shares_numeric_x_positions_in_preview_and_output(marks: dict, kind: type[SeriesPlot]):
     graph = Graph()
     plot = graph.add(kind)
     graph.push(plot, "axes")
-    first, second = plot.axes
-    first.x = [50, 150, 250]
-    second.x = ["150.0", "250.0", "350.0"]
+    graph.send(plot, "axes.0.x", [50, 150, 250])
+    graph.send(plot, "axes.1.x", ["150.0", "250.0", "350.0"])
     plot.series[0].y = np.array([1, 3, 2])
     preview = plot.figure()
     preview.resize(600, 280)
@@ -459,7 +473,7 @@ def test_plot_shares_numeric_x_positions_in_preview_and_output(marks: dict, kind
     assert marks["50"].x() == marks["150.0"].x()
     separate = plot.sent["image"]
 
-    plot.share_scale = True
+    graph.send(plot, "share_scale", value=True)
     marks.clear()
     graph.flush()
     assert marks["150"].x() == marks["150.0"].x()
@@ -467,18 +481,18 @@ def test_plot_shares_numeric_x_positions_in_preview_and_output(marks: dict, kind
     plot.draw(preview)
     assert separate != plot.sent["image"] == preview_image(preview)
 
-    second.x = ["350.0", np.nan]
+    graph.send(plot, "axes.1.x", ["350.0", np.nan])
     marks.clear()
     graph.flush()
     assert marks["250"].x() < marks["350.0"].x()
     assert "nan" not in marks
-    second.x = ["A", "B", "C"]
+    graph.send(plot, "axes.1.x", ["A", "B", "C"])
     graph.flush()
     assert marks["B"].x() == marks["150"].x()
     graph.pop(plot, "axes", 1)
     graph.flush()
     single = plot.sent["image"]
-    plot.share_scale = False
+    graph.send(plot, "share_scale", value=False)
     graph.flush()
     assert plot.sent["image"] == single
     graph.pause()
@@ -512,9 +526,10 @@ def test_save_raw_appends_standalone_records_of_different_types(tmp_path: pathli
         assert isinstance(restored_image, Image)
         assert restored_image.format() == image.format()
         assert restored_image.text("subject") == "test"
-        assert restored_image.constBits().asstring(image.sizeInBytes()) == image.constBits().asstring(
-            image.sizeInBytes()
-        )
+        restored_bits, bits = restored_image.constBits(), image.constBits()
+        assert restored_bits is not None
+        assert bits is not None
+        assert restored_bits.asstring(image.sizeInBytes()) == bits.asstring(image.sizeInBytes())
         assert restored_image.pixelColor(0, 0) == image.pixelColor(0, 0)
         np.testing.assert_array_equal(restored_array, array, strict=True)
         assert not file.read()

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import ClassVar
+
 import numpy as np
 from PyQt6.QtCore import QSize
 from PyQt6.QtGui import QColor, QImage, QPainter
@@ -12,9 +15,18 @@ from labdag.preview import FIGURE
 from labdag.ui.chart import INK, FigureView, Series
 
 
-class FigureNode(ld.Node):
+class FigureNode(ld.Node[FigureView]):
+    """Paints the data of a subclass in its figure and sends the painting as an image.
+
+    A subclass names the inputs that hold its data, the function that paints the data,
+    and the method that reads the data.
+    """
+
     clear = ld.In(ld.Trigger)
     image = ld.Out(ImageType)
+    data_inputs: ClassVar[tuple[str, ...]]
+    # Takes a painter, the rectangle to fill, the palette, and the data.
+    paint: Callable[..., None]
 
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
@@ -24,6 +36,10 @@ class FigureNode(ld.Node):
 
     def data_changed(self, ports: set[str]) -> bool:
         return bool(ports.intersection(self.data_inputs))
+
+    def data(self) -> tuple:
+        """Returns the arguments of paint after the palette, or nothing for a blank figure."""
+        raise NotImplementedError
 
     def update(self, ports: set[str]) -> None:
         if self.data_changed(ports):
@@ -84,5 +100,6 @@ class SeriesPlot(FigureNode):
                     max(145, base.saturation()),
                     max(160, base.value()),
                 )
-            items.append(Series(y, row.label or f"Y {row.index + 1}", ink))
+            label = row.label
+            items.append(Series(y, label if isinstance(label, str) and label else f"Y {row.index + 1}", ink))
         return items

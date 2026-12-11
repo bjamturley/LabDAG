@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pathlib
 from collections.abc import Callable
-from typing import TYPE_CHECKING, TypeVar, cast
+from typing import TYPE_CHECKING, TypeVar
 
 import numpy as np
 from PyQt6.QtCore import (
@@ -23,7 +23,6 @@ from PyQt6.QtGui import (
     QFocusEvent,
     QIcon,
     QMouseEvent,
-    QTextDocument,
 )
 from PyQt6.QtWidgets import (
     QApplication,
@@ -49,6 +48,7 @@ from labdag.preview import FIGURE, form
 from labdag.types import color_text
 
 if TYPE_CHECKING:
+    from labdag.ui import PreviewFactory
     from labdag.ui.scene import Scene
 
 Value = TypeVar("Value")
@@ -78,12 +78,23 @@ def beside(*widgets: QWidget) -> QWidget:
     return box
 
 
-def icon(name: str):
+def icon(name: str) -> QIcon:
     return QIcon(str(ICONS / f"{name}.svg"))
 
 
-def icon_button(name: str, label: str, parent: QWidget | None = None, **options: object) -> QToolButton:
-    button = QToolButton(parent, **options)
+def icon_button(
+    name: str,
+    label: str,
+    parent: QWidget | None = None,
+    *,
+    is_checkable: bool = False,
+    is_checked: bool = False,
+    should_auto_raise: bool = False,
+) -> QToolButton:
+    button = QToolButton(parent)
+    button.setCheckable(is_checkable)
+    button.setChecked(is_checked)
+    button.setAutoRaise(should_auto_raise)
     button.setIcon(icon(name))
     button.setToolTip(label)
     button.setAccessibleName(label)
@@ -95,7 +106,7 @@ def icon_button(name: str, label: str, parent: QWidget | None = None, **options:
 
 
 class PortLineEdit(QLineEdit):
-    rejected = pyqtSignal(str)
+    rejected = pyqtSignal(str, arguments=["reason"])
 
 
 def line_editor(
@@ -132,7 +143,7 @@ def line_editor(
 class Items(QAbstractListModel):
     """The items of an array or a list, one to a row."""
 
-    rows = ()
+    rows: np.ndarray | list | tuple = ()
 
     def show(self, value: object):
         self.beginResetModel()
@@ -141,8 +152,8 @@ class Items(QAbstractListModel):
         self.rows = value if isinstance(value, np.ndarray | list) else ()
         self.endResetModel()
 
-    def rowCount(self, _parent: QModelIndex | None = None):
-        return len(self.rows)
+    def rowCount(self, parent: QModelIndex | None = None) -> int:
+        return 0 if parent is not None and parent.isValid() else len(self.rows)
 
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole) -> str | None:
         if role == Qt.ItemDataRole.DisplayRole and index.isValid():
@@ -169,13 +180,13 @@ class Viewer(QLineEdit):
         self.setCursorPosition(0)
         self.items.show(value)
 
-    def mousePressEvent(self, _event: QMouseEvent):
+    def mousePressEvent(self, _event: QMouseEvent | None) -> None:
         if len(self.items.rows):
             self.popup.setGeometry(QRect(self.mapToGlobal(self.rect().bottomLeft()), LIST))
             self.popup.show()
 
 
-def items_preview():
+def items_preview() -> tuple[QListView, Callable[[object], None]]:
     """Builds a list of the items of an array or a list."""
     view, items = QListView(), Items()
     view.setModel(items)
@@ -208,18 +219,18 @@ def path_editor(
     return beside(edit, browse), show
 
 
-def bool_editor(send: Callable):
+def bool_editor(send: Callable) -> tuple[QWidget, Callable[[object], None]]:
     """Two buttons, of which the one for the value is down."""
     buttons = {value: QPushButton(form(value)) for value in (True, False)}
     for value, button in buttons.items():
         button.setCheckable(True)
-        button.setProperty("choice", True)  # noqa: FBT003 - Qt takes the property value by position.
+        button.setProperty("choice", True)
         button.setAutoExclusive(True)
         button.clicked.connect(lambda _, value=value: send(value))
     return beside(*buttons.values()), lambda value: buttons[bool(value)].setChecked(True)
 
 
-def choice_editor(port: ld.In, send: Callable):
+def choice_editor(port: ld.In, send: Callable) -> tuple[QComboBox, Callable[[object], None]]:
     box = QComboBox()
 
     def activate(label: str) -> None:
@@ -257,25 +268,26 @@ class TextBox(QPlainTextEdit):
         self.setFixedHeight(5 * self.fontMetrics().lineSpacing() + 12)
 
     def display(self, value: object):
-        if not cast("QTextDocument", self.document()).isModified():
+        document = self.document()
+        if document is not None and not document.isModified():
             self.setPlainText(form(value))
 
-    def focusOutEvent(self, event: QFocusEvent):
-        document = cast("QTextDocument", self.document())
-        if document.isModified():
+    def focusOutEvent(self, event: QFocusEvent | None) -> None:
+        document = self.document()
+        if document is not None and document.isModified():
             document.setModified(False)
             self.send(self.toPlainText())
         super().focusOutEvent(event)
 
 
-def text_editor(send: Callable):
+def text_editor(send: Callable) -> tuple[TextBox, Callable[[object], None]]:
     box = TextBox(send)
     return box, box.display
 
 
 def slider_editor(
-    port: ld.In[float], send: Callable[[float], object]
-) -> tuple[QWidget, Callable[[float | None], None]]:
+    port: ld.In[float | None], send: Callable[[float], object]
+) -> tuple[QWidget, Callable[[object], None]]:
     """A slider across the bounds of a number, beside a field for the exact value."""
     edit, display = line_editor(port.type.parse or float, send)
     edit.setMinimumWidth(50)
@@ -287,14 +299,14 @@ def slider_editor(
 
     def show(value: object) -> None:
         display(value)
-        if value is not None and not slider.isSliderDown():
+        if isinstance(value, int | float) and not slider.isSliderDown():
             with QSignalBlocker(slider):
                 slider.setValue(round((value - port.low) / span * SLIDER))
 
     return beside(slider, edit), show
 
 
-def color_editor(send: Callable):
+def color_editor(send: Callable) -> tuple[QWidget, Callable[[object], None]]:
     """A swatch that opens the color dialog, beside the color as text."""
     edit, display = line_editor(color_text, send)
     swatch = QToolButton()
@@ -314,7 +326,7 @@ def color_editor(send: Callable):
     return beside(swatch, edit), show
 
 
-def editor(port: ld.In | ld.Out, send: Callable):
+def editor(port: ld.In | ld.Out, send: Callable) -> tuple[QWidget, Callable[[object], None]]:
     """Builds the editor that shows the values of a port."""
     if make_editor := getattr(port, "make_editor", None):
         return make_editor(send)
@@ -323,15 +335,15 @@ def editor(port: ld.In | ld.Out, send: Callable):
             send,
             QFileDialog.FileMode.Directory if port.is_directory else QFileDialog.FileMode.ExistingFile,
         )
-    if getattr(port, "choices", ()):
-        return choice_editor(port, send)
     if isinstance(port, ld.In):
+        if port.choices:
+            return choice_editor(port, send)
         if port.has_slider:
             return slider_editor(port, send)
         if port.is_multiline:
             return text_editor(send)
-    if factory := ld.ui.editor_for(port.type, is_output=isinstance(port, ld.Out)):
-        return factory(port, send)
+    if factory := ld.ui.editor_for(port):
+        return factory(send)
     if parse := port.type.parse:
         if isinstance(port, ld.In) and port.default is None:
             return line_editor(lambda text: parse(text) if text else None, send)
@@ -353,9 +365,9 @@ class Inspector(QFrame):
         self.caption.setMaximumWidth(FIGURE.width())
         self.column = QVBoxLayout(self)
         self.column.addWidget(self.caption)
-        self.body = None
-        self.preview = None
-        self.display = None
+        self.body: QWidget | None = None
+        self.preview: PreviewFactory | None = None
+        self.display: Callable | None = None
 
     def open(self, scene: Scene, node: ld.Node, port: str, position: QPoint):
         self.scene, self.node, self.port = scene, node, port
@@ -363,7 +375,7 @@ class Inspector(QFrame):
         self.move(position)
         self.show()
 
-    def closeEvent(self, event: QCloseEvent):
+    def closeEvent(self, event: QCloseEvent | None) -> None:
         self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
         super().closeEvent(event)
 

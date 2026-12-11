@@ -9,12 +9,14 @@ from labdag.media.images import Image, ImagePreview, ImageType
 from labdag.plugins.default._devices import CaptureSource
 
 if TYPE_CHECKING:
-    from PyQt6.QtMultimedia import QCameraDevice, QVideoFrame
+    from collections.abc import Iterator
+
+    from PyQt6.QtMultimedia import QCamera, QCameraDevice, QMediaCaptureSession, QVideoFrame, QVideoSink
 
 MENU = "system"
 
 
-class Camera(ImagePreview, CaptureSource):
+class Camera(ImagePreview, CaptureSource["QCameraDevice"]):
     """Shows and sends images from the selected camera while the graph plays."""
 
     KIND = "labdag.camera"
@@ -23,15 +25,16 @@ class Camera(ImagePreview, CaptureSource):
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
         self.active = None
-        self.session = None
+        # The capture session of the current run, with its camera and video sink.
+        self.session: tuple[QMediaCaptureSession, QCamera, QVideoSink] | None = None
 
-    def available_devices(self):
-        from PyQt6.QtMultimedia import QMediaDevices  # noqa: PLC0415 - Load the multimedia backend on device access.
+    def available_devices(self) -> Iterator[tuple[str, QCameraDevice]]:
+        from PyQt6.QtMultimedia import QMediaDevices
 
         for device in sorted(QMediaDevices.videoInputs(), key=lambda device: bytes(device.id())):
             yield device.description(), device
 
-    def device_key(self, _label: str, device: QCameraDevice):
+    def device_key(self, _label: str, device: QCameraDevice) -> str:
         return bytes(device.id()).hex()
 
     def capture(self, frame: QVideoFrame):
@@ -46,7 +49,7 @@ class Camera(ImagePreview, CaptureSource):
 
     def start(self):
         self.stop()
-        from PyQt6.QtMultimedia import QCamera, QMediaCaptureSession, QMediaDevices, QVideoSink  # noqa: PLC0415 - Load the multimedia backend on device access.
+        from PyQt6.QtMultimedia import QCamera, QMediaCaptureSession, QMediaDevices, QVideoSink
 
         device = self.selected_device()
         if device is None:
@@ -60,7 +63,7 @@ class Camera(ImagePreview, CaptureSource):
         session.setVideoSink(sink)
         camera.errorOccurred.connect(self.media_error)
         sink.videoFrameChanged.connect(self.capture)
-        self.session = session
+        self.session = session, camera, sink
         self.active = self.device
         try:
             camera.start()
@@ -75,6 +78,7 @@ class Camera(ImagePreview, CaptureSource):
     def stop(self):
         self.active = None
         if self.session is not None:
-            self.session.videoSink().videoFrameChanged.disconnect(self.capture)
-            self.session.camera().stop()
+            _, camera, sink = self.session
+            sink.videoFrameChanged.disconnect(self.capture)
+            camera.stop()
             self.session = None

@@ -2,6 +2,7 @@
 
 import functools
 import operator
+from collections.abc import Callable
 from dataclasses import replace
 from string import ascii_lowercase
 
@@ -15,10 +16,11 @@ from labdag.types import converters, number_text, registered_type
 
 VERTEX_ARRAY_DIMENSIONS = 2
 
-OPERATIONS = {
+# Each operation takes two operands of the types that it supports.
+OPERATIONS: dict[str, Callable[..., object]] = {
     "+": operator.add,
-    "−": operator.sub,  # noqa: RUF001
-    "×": operator.mul,  # noqa: RUF001
+    "−": operator.sub,
+    "×": operator.mul,
     "÷": operator.truediv,
     "^": operator.pow,
     "mod": operator.mod,
@@ -27,7 +29,7 @@ OPERATIONS = {
 }
 
 
-def absolute(value: object):
+def absolute(value: object) -> object:
     """Return an exact unsigned magnitude for signed integer samples."""
     if type(value) is int:
         return abs(value)
@@ -54,7 +56,7 @@ UNARY_OPERATIONS = {
 VALUE = ld.Number | ld.Array
 
 
-def truth(value: object):
+def truth(value: object) -> bool:
     """Reads a truth value. Text holds the word true or the word false, in any case."""
     if not isinstance(value, str):
         return bool(value)
@@ -63,12 +65,12 @@ def truth(value: object):
     return value.lower() == "true"
 
 
-def text(value: object):
+def text(value: object) -> str:
     """Writes a value as text. A whole number has no fraction, as on a wire into a Text input."""
     return number_text(value) if isinstance(value, float) else str(value)
 
 
-def listed(value: object):
+def listed(value: object) -> list:
     """Lists shape vertices, frames, samples, table rows, or collection items.
 
     A table row is a record. A scalar becomes a list of one item.
@@ -82,7 +84,7 @@ def listed(value: object):
     return [*value] if isinstance(value, (list, Table)) else [value]
 
 
-def array(value: object):
+def array(value: object) -> np.ndarray:
     """Reads samples, pixels, x and y of each vertex, the cells of numeric columns, or numbers."""
     if isinstance(value, Signal):
         return value.samples
@@ -91,13 +93,13 @@ def array(value: object):
     if isinstance(value, Shape):
         if value.other_rings:
             raise ValueError("A compound shape has several lists of points.")
-        return np.array([(p.x, p.y) for p in value.to_list()]).reshape(-1, 2)
+        return np.array([(p.x, p.y) for p in value.outline()]).reshape(-1, 2)
     if isinstance(value, Table):
         return np.asarray(list(value.columns.values()), float).T
     return np.atleast_1d(np.asarray(value, float))
 
 
-def shape(value: object):
+def shape(value: object) -> Shape:
     """Reads the vertices of a shape from a list of points or the rows of an array."""
     if isinstance(value, np.ndarray):
         if value.ndim != VERTEX_ARRAY_DIMENSIONS or value.shape[1] != POINT_DIMENSIONS:
@@ -106,7 +108,7 @@ def shape(value: object):
     return Shape.from_list(value)
 
 
-def point(value: object):
+def point(value: object) -> Point:
     """Reads a point from text of the form x, y, or from two numbers."""
     try:
         if isinstance(value, str):
@@ -118,12 +120,12 @@ def point(value: object):
     raise ValueError("Point conversion requires two finite numbers.")
 
 
-def to_table(value: object):
+def to_table(value: object) -> Table:
     """Reads rows from a list of records or one record, or columns from an array."""
     if isinstance(value, np.ndarray):
         columns = np.atleast_2d(value.T)
         return Table({f"Column {number}": cells for number, cells in enumerate(columns, 1)})
-    return Table.from_records([value] if isinstance(value, dict) else value)
+    return Table.from_records(value if isinstance(value, list) else [value])
 
 
 # Convert offers a target when its source type has a registered conversion.
@@ -140,7 +142,7 @@ ld.register_converter(PointType, point, (ld.Array, ld.List, ld.Text))
 ld.register_converter(TableType, to_table, (ld.Array, ld.List, ld.Record))
 
 
-def conversion_choices(kind: ld.DataType, value: object, selected: str | None = None):
+def conversion_choices(kind: ld.DataType, value: object, selected: str | None = None) -> tuple[str, ...]:
     """List registered targets and check value-dependent built-in conversions."""
     source = ld.value_type(value) if kind is ld.Any else kind
     choices = converters(None if source is ld.Any and value is None else source)
@@ -181,7 +183,7 @@ class Operation(ld.Node):
     """
 
     KIND = "labdag.operation"
-    operation = ld.In(ld.Text, "+", choices=(*OPERATIONS, *UNARY_OPERATIONS, "median"))
+    operation = ld.In(ld.Text, "+", choices=(*OPERATIONS, *UNARY_OPERATIONS, "median"), is_required=True)
     numbers = ld.Stack(minimum=2, value=ld.In(ld.Number | ld.Text | ld.Array | SignalType, None))
     out = ld.Out(ld.Any)
 
@@ -196,7 +198,7 @@ class Operation(ld.Node):
             result = replace(signals[0], samples=result)
         self.out = result
 
-    def result(self, ports: set[str]):
+    def result(self, ports: set[str]) -> object:
         """Computes the operation, or returns None while a row it needs is empty."""
         rows = self.numbers
         values = [row.value.samples if isinstance(row.value, Signal) else row.value for row in rows]
@@ -217,9 +219,10 @@ class Operation(ld.Node):
             ]
             if not values or any(value is None for value in values):
                 return None
-            if len(values) > 1:
-                return np.median(np.broadcast_arrays(*values), axis=0)
-            return np.median(values[0]) if np.size(values[0]) else None
+            arrays = [np.asarray(value) for value in values]
+            if len(arrays) > 1:
+                return np.median(np.broadcast_arrays(*arrays), axis=0)
+            return np.median(arrays[0]) if arrays[0].size else None
         if any(value is None for value in values):
             return None
         try:
@@ -232,7 +235,7 @@ class Operation(ld.Node):
             raise ValueError("Text only joins text, with +.") from None
 
 
-def argument_name(index: int):
+def argument_name(index: int) -> str:
     return ascii_lowercase[index] if index < len(ascii_lowercase) else f"arg{index + 1}"
 
 
@@ -244,7 +247,7 @@ class Python(ld.Node):
     """
 
     KIND = "labdag.python"
-    code = ld.In(ld.Text, "out = a", is_multiline=True)
+    code = ld.In(ld.Text, "out = a", is_multiline=True, is_required=True)
     args = ld.Stack(minimum=1, value=ld.In(ld.Any, row_label=argument_name))
     out = ld.Out(ld.Any, should_show_label=True)
 
@@ -258,8 +261,8 @@ class Round(ld.Node):
     """Rounds a number, or each item of an array, to a count of digits after the point."""
 
     KIND = "labdag.round"
-    value = ld.In(VALUE)
-    digits = ld.In(ld.Number)
+    value = ld.In(VALUE, is_required=True)
+    digits = ld.In(ld.Number, is_required=True)
     out = ld.Out(ld.Any, beside="value")
 
     def update(self, _ports: set[str]):
@@ -275,7 +278,7 @@ class Counter(ld.Node):
     KIND = "labdag.counter"
     value = ld.In(ld.Any)
     value_out = ld.Out(ld.Any, like="value")
-    interval = ld.In(ld.Number, 1.0)
+    interval = ld.In(ld.Number, 1.0, is_required=True)
     reset = ld.In(ld.Trigger)
     out = ld.Out(ld.Number)
 
@@ -310,7 +313,7 @@ class TypeCheck(ld.Node):
     items = ld.Stack(value=ld.In(ld.Any))
     out = ld.Out(ld.Bool)
 
-    def matches(self):
+    def matches(self) -> bool:
         kinds = set()
         for port, value in self.values.items():
             kind = self.graph.input_type(self, port)
@@ -341,7 +344,7 @@ class Convert(ld.Node):
 
     KIND = "labdag.convert"
     value = ld.In(ld.Any, is_required=True)
-    to = ld.In(ld.Text, "Number")
+    to = ld.In(ld.Text, "Number", is_required=True)
     out = ld.Out(ld.Any)
 
     def __init__(self, graph: ld.Graph):

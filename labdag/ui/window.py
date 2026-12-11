@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import pathlib
+from collections.abc import Mapping, Sequence
 from functools import partial
 from types import TracebackType
 
@@ -15,7 +16,9 @@ from PyQt6.QtCore import (
     QTimer,
 )
 from PyQt6.QtGui import (
+    QAction,
     QCloseEvent,
+    QKeyEvent,
     QKeySequence,
     QShowEvent,
 )
@@ -34,7 +37,7 @@ from PyQt6.QtWidgets import (
 
 from labdag.loader import ORDER, load
 from labdag.node import Node
-from labdag.types import read_json
+from labdag.types import read_record
 from labdag.ui.chips import BUNDLED, in_library, store
 from labdag.ui.plugins import PluginDialog, enabled_plugins
 from labdag.ui.scene import Scene
@@ -60,18 +63,22 @@ class Window(QWidget):
     has a menu that holds the reason. The graph starts paused, and pauses when a file opens.
     """
 
-    def __init__(self, plugins: dict[str, list[type[Node]]], failed: dict[str, str] | None = None):
+    def __init__(self, plugins: Mapping[str, Sequence[type[Node]]], failed: dict[str, str] | None = None):
         super().__init__()
         self.failed = failed or {}
-        self.plugin_dialog = None
+        self.plugin_dialog: PluginDialog | None = None
         self.scene = Scene(plugins)
-        self.saver = QTimer(self, interval=SETTLE, singleShot=True, timeout=self.autosave)
+        self.saver = QTimer(self)
+        self.saver.setInterval(SETTLE)
+        self.saver.setSingleShot(True)
+        self.saver.timeout.connect(self.autosave)
         self.scene.edited.connect(self.schedule_save)
         self.modified = False
         self.adopt(None)
         self.view = View(self.scene)
 
-        self.player = QToolButton(checkable=True)
+        self.player = QToolButton()
+        self.player.setCheckable(True)
         self.player.toggled.connect(self.play)
         self.play(on=False)
         self.defaults, self.others = QMenuBar(), QMenuBar()
@@ -89,31 +96,39 @@ class Window(QWidget):
             line.triggered.connect(
                 lambda action: self.scene.add(
                     action.data(),
-                    self.view.mapToScene(self.view.viewport().rect().center()),
+                    self.view.mapToScene(self.view.viewport_widget.rect().center()),
                     centered=True,
                 )
             )
-        self.search = None
-        self.fill_menus()
-        find = self.addAction("Find a node…", lambda: self.search.open())  # noqa: PLW0108 - Reloading plugins replaces the search widget.
+        self.search = self.view.search = self.fill_menus()
+        find = QAction("Find a node…", self)
+        find.triggered.connect(lambda: self.search.open())  # noqa: PLW0108 - Reloading plugins replaces the search widget.
         find.setShortcut(QKeySequence.StandardKey.Find)
+        self.addAction(find)
         files = QMenu(self)
-        open_action = files.addAction(icon("open"), "Open…", self.open)
+        open_action = QAction(icon("open"), "Open…", self)
+        open_action.triggered.connect(self.open)
         open_action.setShortcut(QKeySequence.StandardKey.Open)
         open_action.setToolTip("Open")
+        files.addAction(open_action)
         self.addAction(open_action)
-        self.recents = files.addMenu("Open Recent")
+        self.recents = QMenu("Open Recent", files)
+        files.addMenu(self.recents)
         self.recents.aboutToShow.connect(self.list_recent)
-        opener = QToolButton(accessibleName="Open")
+        opener = QToolButton()
+        opener.setAccessibleName("Open")
         opener.setDefaultAction(open_action)
         for text, keys, act in (
             ("Save", QKeySequence.StandardKey.Save, self.save),
             ("Save As…", QKeySequence.StandardKey.SaveAs, self.save_as),
         ):
-            action = files.addAction(text, act)
+            action = QAction(text, self)
+            action.triggered.connect(act)
             action.setShortcut(keys)
+            files.addAction(action)
             self.addAction(action)
-        disk = icon_button("save", "Save", popupMode=QToolButton.ToolButtonPopupMode.InstantPopup)
+        disk = icon_button("save", "Save")
+        disk.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         disk.setMenu(files)
         new = icon_button("plus", "New canvas")
         new.clicked.connect(self.new_canvas)
@@ -130,8 +145,8 @@ class Window(QWidget):
         layout.addLayout(bar)
         layout.addWidget(self.view)
 
-    def fill_menus(self):
-        """Lists the plugins of the scene in the component menus and the node search."""
+    def fill_menus(self) -> NodeSearch:
+        """Lists the plugins of the scene in the component menus, and returns a node search over them."""
         for line in (self.defaults, self.others):
             line.clear()
         self.scene.fill(self.defaults, default=True)
@@ -139,10 +154,12 @@ class Window(QWidget):
         for place, reason in self.failed.items():
             names = [name.capitalize() if name.islower() else name for name in place.split(".")]
             line = self.defaults if place.partition(".")[0] in ORDER else self.others
-            line.addMenu(" / ".join(names)).addAction(reason).setEnabled(False)
-        if self.search is not None:
-            self.search.deleteLater()
-        self.search = self.view.search = NodeSearch(self.view, (self.defaults, self.others))
+            menu = QMenu(" / ".join(names), line)
+            line.addMenu(menu)
+            action = QAction(reason, menu)
+            action.setEnabled(False)
+            menu.addAction(action)
+        return NodeSearch(self.view, (self.defaults, self.others))
 
     def manage_plugins(self):
         """Opens the plugin dialog, which loads the plugins again after a change."""
@@ -159,30 +176,37 @@ class Window(QWidget):
         """Loads the enabled plugins again and lists them in the menus."""
         self.failed.clear()
         self.scene.set_plugins(load(failed=self.failed, enabled=enabled_plugins()))
-        self.fill_menus()
+        self.search.deleteLater()
+        self.search = self.view.search = self.fill_menus()
 
     def report(self, kind: type[BaseException], error: BaseException, trace: TracebackType | None):
         """Logs and shows an error that no other code handled."""
         log.error("Unhandled %s", kind.__name__, exc_info=(kind, error, trace))
         self.view.message.post(f"{kind.__name__}: {error}")
 
-    def showEvent(self, event: QShowEvent):
+    def showEvent(self, event: QShowEvent | None) -> None:
         super().showEvent(event)
-        self.windowHandle().installEventFilter(self)
+        handle = self.windowHandle()
+        if handle is None:
+            return
+        handle.installEventFilter(self)
 
-    def eventFilter(self, watched: QObject, event: QEvent):
-        if watched is self.windowHandle():
+    def eventFilter(self, watched: QObject | None, event: QEvent | None) -> bool:
+        """Takes Z for the zip tie from the native window, and passes the other events on."""
+        if event is not None and watched is self.windowHandle():
             kind = event.type()
-            if kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Z:
+            is_key = kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease)
+            if is_key and isinstance(event, QKeyEvent) and event.key() == Qt.Key.Key_Z:
                 return self.view.tie_key(event)
             if kind == QEvent.Type.FocusOut:
                 self.view.cancel_stroke()
-        return super().eventFilter(watched, event)
+        return False
 
     def play(self, on: bool):  # noqa: FBT001 - Qt emits the toggle state by position.
         """Plays or pauses the graph. The button shows what a click does next."""
         icon = QStyle.StandardPixmap.SP_MediaPause if on else QStyle.StandardPixmap.SP_MediaPlay
-        self.player.setIcon(self.style().standardIcon(icon))
+        if (style := self.style()) is not None:
+            self.player.setIcon(style.standardIcon(icon))
         self.player.setToolTip("Pause" if on else "Play")
         if on:
             self.scene.graph.play()
@@ -254,7 +278,7 @@ class Window(QWidget):
         if not self.leave():
             return
         try:
-            data = read_json(path)
+            data = read_record(path)
             replacement = Scene.from_data(self.scene.plugins, data, pathlib.Path(path).parent)
         except Exception as error:
             log.exception("%s failed to open", path)
@@ -290,9 +314,10 @@ class Window(QWidget):
                 self.saver.start()
 
     def autosave(self):
-        self.write(self.file)
+        if self.file:
+            self.write(self.file)
 
-    def write(self, path: str):
+    def write(self, path: str) -> bool:
         self.scene.graph.flush(should_limit_to_pending=True)
         try:
             data = self.scene.dump(folder=pathlib.Path(path).parent)
@@ -313,7 +338,9 @@ class Window(QWidget):
         self.modified = False
         return True
 
-    def closeEvent(self, event: QCloseEvent):
+    def closeEvent(self, event: QCloseEvent | None) -> None:
+        if event is None:
+            return
         self.commit_fields()
         if not self.leave():
             event.ignore()

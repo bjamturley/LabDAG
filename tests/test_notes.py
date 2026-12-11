@@ -7,12 +7,12 @@ import pytest
 from PyQt6.QtCore import QCoreApplication, QEvent, QPointF, Qt
 from PyQt6.QtGui import QColor, QContextMenuEvent, QKeyEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QColorDialog, QFileDialog, QMenu
+from PyQt6.QtWidgets import QApplication, QColorDialog, QFileDialog, QLineEdit, QMenu
 
 import labdag as ld
 from labdag.ui import chips as library
 from labdag.ui.chips import Chip
-from labdag.ui.items import NOTE, SIZES, Note
+from labdag.ui.items import NOTE, SIZES, NodeItem, Note
 from labdag.ui.scene import Scene
 from labdag.ui.view import View
 from labdag.ui.window import Window
@@ -42,12 +42,13 @@ def window(app: QApplication):
     window.close()
 
 
-def write(window: Window, place: QPointF, text: str):
+def write(window: Window, place: QPointF, text: str) -> Note:
     """Adds a note at a place with the N key, types its text, and leaves it."""
     view = window.view
     QTest.mouseMove(view.viewport(), view.mapFromScene(place))
     QTest.keyClick(view, Qt.Key.Key_N)
     note = window.scene.focusItem()
+    assert isinstance(note, Note)
     QTest.keyClicks(view, text)
     QTest.keyClick(view, Qt.Key.Key_Escape)
     return note
@@ -56,7 +57,7 @@ def write(window: Window, place: QPointF, text: str):
 def click(window: Window, place: QPointF, *, double: bool = False):
     """Clicks a place of the scene, as the window system does."""
     view = window.view
-    spot = view.viewport().mapTo(window, view.mapFromScene(place))
+    spot = view.viewport_widget.mapTo(window, view.mapFromScene(place))
     (QTest.mouseDClick if double else QTest.mouseClick)(window.windowHandle(), LEFT, pos=spot)
 
 
@@ -105,6 +106,7 @@ def test_note_without_text_leaves_the_canvas(window: Window):
     QTest.mouseMove(view.viewport(), view.mapFromScene(QPointF(100, 50)))
     QTest.keyClick(view, Qt.Key.Key_N)
     blank = scene.focusItem()
+    assert blank is not None
     QTest.keyClicks(view, "  ")
     click(window, QPointF(-300, 150))
     assert blank.scene() is None
@@ -133,7 +135,7 @@ def test_note_button_places_a_note_at_the_next_click(window: Window):
     assert view.note_button.geometry().bottom() < view.tie_button.geometry().top()
     QTest.mouseClick(view.note_button, LEFT)
     assert view.note_button.isChecked()
-    assert view.viewport().cursor().shape() == Qt.CursorShape.IBeamCursor
+    assert view.viewport_widget.cursor().shape() == Qt.CursorShape.IBeamCursor
     QTest.keyClick(view, Qt.Key.Key_Escape)
     assert not view.note_button.isChecked()
     QTest.mouseClick(view.note_button, LEFT)
@@ -160,8 +162,12 @@ def test_note_button_places_a_note_at_the_next_click(window: Window):
     QTest.keyClick(view, Qt.Key.Key_Escape)
 
     node = scene.add(Relay, QPointF(0, 100))
+    assert node is not None
     field = scene.node_items[node].fields[node, "value"][0]
-    field.window().graphicsProxyWidget().setFocus()
+    assert isinstance(field, QLineEdit)
+    proxy = field.window().graphicsProxyWidget()
+    assert proxy is not None
+    proxy.setFocus()
     field.setFocus()
     QTest.mouseMove(view.viewport(), view.mapFromScene(QPointF(-200, -200)))
     QTest.keyClick(view, Qt.Key.Key_N)
@@ -201,7 +207,7 @@ def test_note_moves_scales_recolors_and_reopens(
     monkeypatch.setattr(QMenu, "exec", lambda menu, *_args: menu.actions()[0].trigger())
     monkeypatch.setattr(QColorDialog, "getColor", lambda *_args: QColor("#235789"))
     point = view.mapFromScene(note.sceneBoundingRect().center())
-    menu = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, view.viewport().mapToGlobal(point))
+    menu = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, point, view.viewport_widget.mapToGlobal(point))
     QCoreApplication.sendEvent(view.viewport(), menu)
     assert note.look["color"] == "#235789"
     assert note.defaultTextColor() == QColor("#235789")
@@ -235,6 +241,8 @@ def test_notes_copy_with_the_selection_and_stay_at_their_level(window: Window):
     view, scene = window.view, window.scene
     first = scene.add(Relay, QPointF(0, 100))
     second = scene.add(Relay, QPointF(300, 100))
+    assert first is not None
+    assert second is not None
     scene.graph.connect(first, "out", second, "value")
     scene.rewire()
     label = write(window, QPointF(0, 25), "Relays")
@@ -261,7 +269,9 @@ def test_notes_copy_with_the_selection_and_stay_at_their_level(window: Window):
     for item in (scene.node_items[first], scene.node_items[second], label):
         item.setSelected(True)
     scene.chip()
-    chip = scene.selectedItems()[0].node
+    selected = scene.selectedItems()[0]
+    assert isinstance(selected, NodeItem)
+    chip = selected.node
     assert isinstance(chip, Chip)
     assert label.level is chip
     assert other.level is None
@@ -289,7 +299,9 @@ def test_notes_copy_with_the_selection_and_stay_at_their_level(window: Window):
     assert [note["text"] for note in stored["notes"]] == ["Relays", "Inside"]
     assert all("chip" not in note for note in stored["notes"])
     scene.insert_chip("Pair", QPointF(0, 300))
-    fetched = scene.selectedItems()[0].node
+    selected = scene.selectedItems()[0]
+    assert isinstance(selected, NodeItem)
+    fetched = selected.node
     assert [note.look["text"] for note in scene.notes if note.level is fetched] == [
         "Relays",
         "Inside",

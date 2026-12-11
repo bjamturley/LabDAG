@@ -15,6 +15,7 @@ from PyQt6.QtTest import QTest
 from labdag.graph import Graph
 from labdag.media.images import Image
 from labdag.media.video import GraphicsType
+from labdag.media.video import ImageBuffer as Snapshot
 from labdag.media.video import Video as Clip
 from labdag.plugins.default.media import ImageBuffer, Video
 from labdag.plugins.default.outputs import SaveVideo
@@ -22,10 +23,17 @@ from labdag.plugins.default.system.camera import Camera
 from labdag.ui.scene import WakeSignal
 
 
-def frame(level: int, width: int = 64):
+def frame(level: int, width: int = 64) -> Image:
     image = Image(width, 48, QImage.Format.Format_RGB32)
     image.fill(QColor(level, level, level))
     return image
+
+
+def buffered(node: ImageBuffer) -> Snapshot:
+    """Returns the snapshot that an image buffer sent last."""
+    snapshot = node.sent["out"]
+    assert isinstance(snapshot, Snapshot)
+    return snapshot
 
 
 def test_graphics_dialog_lists_images_and_videos_in_its_first_filter():
@@ -43,24 +51,24 @@ def test_image_buffer_retains_independent_frames_and_resizes():
     original = frame(10)
     buffer.image = original
     graph.flush()
-    snapshot = buffer.sent["out"]
+    snapshot = buffered(buffer)
     original.fill(QColor("white"))
     for level in (20, 30):
         buffer.image = frame(level)
         graph.flush()
-    assert [f.pixelColor(0, 0).red() for f in buffer.sent["out"].frames] == [20, 30]
+    assert [f.pixelColor(0, 0).red() for f in buffered(buffer).frames] == [20, 30]
     assert len(snapshot.frames) == 1
     assert snapshot.frames[0].pixelColor(0, 0).red() == 10
     buffer.capacity = 1
     buffer.fps = 12.5
     graph.flush()
-    assert buffer.sent["out"].frames == (frame(30),)
-    assert buffer.sent["out"].fps == 12.5
+    assert buffered(buffer).frames == (frame(30),)
+    assert buffered(buffer).fps == 12.5
     graph.pause()
     graph.play()
     buffer.capacity = 3
     graph.flush()
-    assert buffer.sent["out"].frames == (frame(30),)
+    assert buffered(buffer).frames == (frame(30),)
     assert not errors
     buffer.capacity = 1.5
     graph.flush()
@@ -73,10 +81,10 @@ def test_image_buffer_retains_independent_frames_and_resizes():
     buffer.image = Image()
     graph.flush()
     assert "empty" in errors[-1]
-    assert buffer.sent["out"].frames == (frame(30),)
+    assert buffered(buffer).frames == (frame(30),)
     buffer.clear = True
     graph.flush()
-    assert buffer.sent["out"].frames == ()
+    assert buffered(buffer).frames == ()
     graph.pause()
 
 
@@ -216,7 +224,9 @@ def test_video_plays_a_file_at_its_recorded_frame_rate(tmp_path: pathlib.Path):
     try:
         graph.flush()
         deadline = time.monotonic() + 6
-        while video.player.mediaStatus() != QMediaPlayer.MediaStatus.EndOfMedia:
+        player = video.player
+        assert player is not None
+        while player.mediaStatus() != QMediaPlayer.MediaStatus.EndOfMedia:
             assert time.monotonic() < deadline
             QTest.qWait(10)
         graph.flush()

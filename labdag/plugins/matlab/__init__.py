@@ -37,7 +37,7 @@ ARRAY_CLASSES = {
 }
 
 
-def snapshot(value: object, position: int):
+def snapshot(value: object, position: int) -> str | np.ndarray | int | float:
     """Copy an argument on the graph thread before its source can reuse it."""
     if value is None:
         raise ValueError(f"Connect a value to argument {position} or remove its row.")
@@ -61,10 +61,10 @@ def snapshot(value: object, position: int):
 
 def call_function(
     matlab: ModuleType, engine: MatlabEngine, path: pathlib.Path, args: Sequence, count: int, stopped: threading.Event
-):
+) -> Sequence[np.ndarray | str | int | float]:
     engine.cd(str(path.parent), nargout=0)
     found = engine.which(path.stem)
-    if not found or pathlib.Path(found).resolve() != path:
+    if not isinstance(found, str) or not found or pathlib.Path(found).resolve() != path:
         raise ValueError(f"MATLAB resolved {path.stem} to {found!r}, expected {path}.")
 
     arguments = []
@@ -85,7 +85,8 @@ def call_function(
     result = future.result()
     if not count or stopped.is_set():
         return ()
-    values = (result,) if count == 1 else result
+    # MATLAB returns a tuple for more than one output.
+    values = result if isinstance(result, tuple) else (result,)
     array_types = tuple(getattr(matlab, name) for name in set(ARRAY_CLASSES.values()))
     converted = []
     for position, returned in enumerate(values, 1):
@@ -155,7 +156,7 @@ class MATLABFunction(ld.Node):
                 path, args, outputs = request
                 try:
                     if engine is None:
-                        import matlab.engine  # noqa: PLC0415 - Start the optional MATLAB engine on the worker.
+                        import matlab.engine
 
                         engine = matlab.engine.start_matlab()
                     if stopped.is_set():

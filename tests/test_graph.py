@@ -5,7 +5,7 @@ import json
 import pathlib
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from functools import partial
 
 import numpy as np
@@ -16,7 +16,7 @@ from labdag.graph import Graph
 from labdag.node import Missing
 
 
-def playing(**hooks: Callable):
+def playing(**hooks: Callable) -> Graph:
     graph = Graph(**hooks)
     graph.play()
     return graph
@@ -29,8 +29,8 @@ class Source(ld.Node):
 
 class Above(ld.Node):
     KIND = "test.above"
-    value = ld.In(ld.Number)
-    limit = ld.In(ld.Number)
+    value = ld.In(ld.Number, is_required=True)
+    limit = ld.In(ld.Number, is_required=True)
     out = ld.Out(ld.Bool)
 
     def update(self, _ports: set[str]) -> None:
@@ -53,7 +53,7 @@ class Counter(ld.Node):
     def start(self):
         self.count = 0
 
-    def update(self, ports: set[str]) -> None:
+    def update(self, ports: set[str]) -> Generator[None] | None:
         self.count += "trigger" in ports
 
 
@@ -95,7 +95,14 @@ def test_link_replay_respects_queued_edits_and_newer_emissions():
 def test_node_updates_after_every_node_upstream():
     """A value that jumps across a range never looks in range to a node downstream."""
     graph = playing()
-    source, low, high, relay, both, counter = (graph.add(cls) for cls in (Source, Above, Above, Both, Both, Counter))
+    source, low, high, relay, both, counter = (
+        graph.add(Source),
+        graph.add(Above),
+        graph.add(Above),
+        graph.add(Both),
+        graph.add(Both),
+        graph.add(Counter),
+    )
     graph.send(low, "limit", 100.0)
     graph.send(high, "value", 105.0)
     graph.connect(source, "out", low, "value")
@@ -192,7 +199,7 @@ def test_generator_receives_pulse_after_its_previous_update_yields():
     class Receiver(ld.Node):
         trigger = ld.In(ld.Trigger)
 
-        def update(self, ports: set[str]) -> Iterator[None]:
+        def update(self, ports: set[str]) -> Generator[None]:
             if "trigger" in ports:
                 levels.append(self.trigger)
             else:
@@ -381,6 +388,7 @@ def test_input_of_two_types_accepts_either():
 def test_type_joined_with_any_accepts_every_type_and_reads_text():
     kind = ld.Number | ld.Text | ld.Any
     assert all(kind.can_accept(other) for other in (ld.Bool, ld.Array, ld.List, DATE))
+    assert kind.parse is not None
     assert kind.parse("2.5") == 2.5
     assert kind.parse("run") == "run"
     assert ld.List.can_accept(ld.Array)
@@ -455,7 +463,7 @@ def test_remove_nodes_keeps_graph_intact_on_type_mismatch():
         value = ld.In(ld.DataType("Pulse only", takes=(ld.Trigger,)))
 
     graph = Graph()
-    pulse, switch, forward, sink = (graph.add(cls) for cls in (Pulse, Both, Forward, Sink))
+    pulse, switch, forward, sink = graph.add(Pulse), graph.add(Both), graph.add(Forward), graph.add(Sink)
     graph.connect(pulse, "out", forward, "pulse")
     graph.connect(switch, "out", forward, "pulse")
     graph.connect(forward, "out", sink, "value")
@@ -488,7 +496,7 @@ def test_remove_nodes_cancels_replays_and_restores_surviving_file_inputs():
         value = ld.In(binary)
 
     graph = playing()
-    source, removed, kept = (graph.add(cls) for cls in (Feed, File, File))
+    source, removed, kept = graph.add(Feed), graph.add(File), graph.add(File)
     graph.set_file(removed, "value", "first")
     graph.set_file(kept, "value", "second")
     source.out = "live"
@@ -603,7 +611,7 @@ def test_any_output_checks_live_and_replayed_values_and_recovers_on_a_bool():
 
     errors = []
     graph = playing(failed=errors.append)
-    source, counter, arrays, both = (graph.add(cls) for cls in (Dynamic, Counter, Arrays, Both))
+    source, counter, arrays, both = graph.add(Dynamic), graph.add(Counter), graph.add(Arrays), graph.add(Both)
     graph.connect(source, "out", counter, "trigger")
     graph.connect(source, "out", arrays, "value")
     source.out = np.array([1, 2])
@@ -634,7 +642,7 @@ def test_dynamic_values_only_reach_compatible_inputs(value: object, name: str):
 
     errors = []
     graph = playing(failed=errors.append)
-    source, counter, both, passes = (graph.add(cls) for cls in (Dynamic, Counter, Both, Pass))
+    source, counter, both, passes = graph.add(Dynamic), graph.add(Counter), graph.add(Both), graph.add(Pass)
     graph.connect(source, "out", counter, "trigger")
     graph.connect(source, "out", passes, "value")
     source.out = value
@@ -712,6 +720,7 @@ def test_trigger_wire_starts_low_on_connect_and_load():
     saved["nodes"][1]["values"]["enabled"] = True
     reopened = playing()
     _, target = reopened.load(saved, [Pulse, Enabled])
+    assert isinstance(target, Enabled)
     assert target.initial is False
 
     paused = Graph()
@@ -761,7 +770,7 @@ def test_bool_inputs_from_one_pulse_fall_together():
             self.out = self.a != self.b
 
     graph = playing()
-    pulse, different, counter = (graph.add(cls) for cls in (Pulse, Different, Counter))
+    pulse, different, counter = graph.add(Pulse), graph.add(Different), graph.add(Counter)
     for port in ("a", "b"):
         graph.connect(pulse, "out", different, port)
     graph.connect(different, "out", counter, "trigger")
@@ -781,7 +790,7 @@ def test_converging_pulses_each_get_a_downstream_turn():
                 self.out = True
 
     graph = playing()
-    source, receiver, counter = (graph.add(cls) for cls in (Pulse, Relay, Counter))
+    source, receiver, counter = graph.add(Pulse), graph.add(Relay), graph.add(Counter)
     for _ in range(3):
         branch = graph.add(Relay)
         graph.connect(source, "out", branch, "trigger")
@@ -794,7 +803,7 @@ def test_converging_pulses_each_get_a_downstream_turn():
 
 def test_trigger_input_takes_many_links_and_each_fires_on_its_own_turn():
     graph = playing()
-    pulse, low, high, counter = (graph.add(cls) for cls in (Pulse, Above, Above, Counter))
+    pulse, low, high, counter = graph.add(Pulse), graph.add(Above), graph.add(Above), graph.add(Counter)
     for source in (pulse, low, high):
         graph.connect(source, "out", counter, "trigger")
     graph.connect(pulse, "out", counter, "trigger")
@@ -825,7 +834,7 @@ def test_yielding_node_consumes_each_converging_pulse():
             self.a = self.b = self.c = self.d = True
 
     class Receiver(Counter):
-        def update(self, ports: set[str]) -> Iterator[None]:
+        def update(self, ports: set[str]) -> Generator[None]:
             super().update(ports)
             yield
 
@@ -904,7 +913,9 @@ class Table(ld.Node):
     def update(self, ports: set[str]) -> None:
         self.calls.append(ports)
         for row in self.rows:
-            row.out = row.value * 10
+            value = row.value
+            assert isinstance(value, float)
+            row.out = value * 10
 
 
 def test_stack_grows_and_shrinks():
@@ -964,7 +975,7 @@ def test_invalid_data_from_a_custom_encoder_fails_to_save():
 
 def test_dump_and_load_restore_the_graph():
     graph = playing()
-    _, above, table, day = (graph.add(cls) for cls in (Source, Above, Table, Day))
+    _, above, table, day = graph.add(Source), graph.add(Above), graph.add(Table), graph.add(Day)
     graph.push(table, "rows")
     graph.pop(table, "rows", 0)
     graph.send(table, "rows.1.value", 7.0)
@@ -982,6 +993,8 @@ def test_dump_and_load_restore_the_graph():
     copy.flush()
     _, above, table, day = copy.nodes
     assert [type(node) for node in copy.nodes] == [Source, Above, Table, Day]
+    assert isinstance(above, Above)
+    assert isinstance(day, Day)
     assert table.stacks == {"rows": [1]}
     assert copy.links == [(table, "rows.1.out", above, "value")]
     assert (above.value, above.limit) == (70.0, 3.0)
@@ -1069,6 +1082,7 @@ def test_node_of_an_absent_plugin_loads_as_a_placeholder_and_saves_unchanged():
     errors = []
     graph = Graph(failed=errors.append)
     stand_in, kept = graph.load(saved, [Above])
+    assert isinstance(kept, Above)
     graph.flush()
     assert isinstance(stand_in, Missing)
     assert list(stand_in.outputs) == ["out"]
@@ -1169,7 +1183,7 @@ def test_load_requires_the_current_graph_format(version: dict):
 def test_play_updates_nodes_in_order():
     """A stale value from before the pause fires nothing when the graph plays again."""
     graph = playing()
-    both, source, above, counter = (graph.add(cls) for cls in (Both, Source, Above, Counter))
+    both, source, above, counter = graph.add(Both), graph.add(Source), graph.add(Above), graph.add(Counter)
     graph.send(both, "b", value=True)
     graph.connect(source, "out", above, "value")
     graph.connect(above, "out", both, "a")
@@ -1259,7 +1273,7 @@ def test_failing_queued_work_reports_its_node_and_the_graph_carries_on():
 
 def test_custom_input_that_raises_rejects_the_value():
     class Strict(ld.In):
-        def receive(self, _value: float) -> None:
+        def receive(self, value: object) -> None:  # noqa: ARG002 - The input refuses every value.
             raise TypeError("bad receive")
 
     class Sink(ld.Node):
@@ -1277,7 +1291,8 @@ def test_custom_input_that_raises_rejects_the_value():
 
 def test_wire_reports_a_refused_value_once_until_the_input_takes_one(caplog: pytest.LogCaptureFixture):
     class Positive(ld.In):
-        def receive(self, value: float) -> float:
+        def receive(self, value: object) -> float:
+            assert isinstance(value, float)
             if value < 0:
                 raise ValueError(f"{self.name} expects a positive number.")
             return value
@@ -1363,7 +1378,7 @@ def test_each_value_from_one_update_gets_a_downstream_turn_in_order():
                 self.out = 2.0
 
     class Pair(ld.Node):
-        value = ld.In(ld.Number)
+        value = ld.In(ld.Number, is_required=True)
         out = ld.Out(ld.Number)
 
         def update(self, ports: set[str]) -> None:
@@ -1386,7 +1401,7 @@ def test_update_that_yields_continues_after_downstream_and_gives_way_to_new_inpu
         out = ld.Out(ld.Any)
         closed = 0
 
-        def update(self, _ports: set[str]) -> Iterator[None]:
+        def update(self, _ports: set[str]) -> Generator[None]:
             try:
                 for item in self.items or []:
                     self.out = item
@@ -1446,6 +1461,7 @@ def settle(graph: Graph, done: Callable):
 def test_posted_work_runs_on_the_graph_thread_and_stops_with_its_node():
     class Device(ld.Node):
         out = ld.Out(ld.Number)
+        threads: list[int]
 
         def publish(self, value: float) -> None:
             self.threads.append(threading.get_ident())
@@ -1474,7 +1490,7 @@ def test_background_work_hands_its_result_to_the_graph_thread_and_reports_a_fail
         return 1 / value
 
     class Inverse(ld.Node):
-        value = ld.In(ld.Number)
+        value = ld.In(ld.Number, is_required=True)
         out = ld.Out(ld.Number)
 
         def update(self, _ports: set[str]) -> None:
@@ -1502,7 +1518,7 @@ class Steps(ld.Node):
     items = ld.In(ld.List)
     out = ld.Out(ld.Any)
 
-    def update(self, _ports: set[str]) -> Iterator[None]:
+    def update(self, _ports: set[str]) -> Generator[None]:
         for item in self.items or []:
             self.out = item
             yield
@@ -1522,7 +1538,7 @@ class Slow(ld.Node):
         if self.value is not None:
             self.background(partial(self.double, self.value), self.done, should_keep_latest=True)
 
-    def double(self, value: float):
+    def double(self, value: float) -> float:
         self.gate.wait(5)
         return value * 2
 
@@ -1598,7 +1614,7 @@ def test_text_input_takes_a_number_as_text_and_a_path_as_it_is():
         out = ld.Out(ld.Path)
 
     graph = playing(failed=pytest.fail)
-    count, file, counted, named = (graph.add(cls) for cls in (Source, File, Label, Label))
+    count, file, counted, named = graph.add(Source), graph.add(File), graph.add(Label), graph.add(Label)
     graph.connect(count, "out", counted, "text")
     graph.connect(file, "out", named, "text")
     count.out, file.out = 3.0, "data/run.csv"
@@ -1635,6 +1651,7 @@ def test_union_loads_a_file_with_the_member_whose_filter_names_it():
         file_filter="Averages (*ave.fif *ave.fif.gz);;All files (*)",
     )
     load = (epochs | averages).load_file
+    assert load is not None
     assert load("run-ave.fif") == "averages run-ave.fif"
     assert load("RUN-AVE.FIF.GZ") == "averages RUN-AVE.FIF.GZ"
     assert load("run-epo.fif") == "epochs run-epo.fif"
@@ -1662,8 +1679,10 @@ def test_dump_leaves_out_wire_values_and_names_files_below_its_folder(
     assert saved["nodes"][2]["values"] == {"path": "data/run.csv"}
     assert graph.dump()["nodes"][2]["values"] == {"path": reader.path}
     restored = Graph().load(saved, [Source, Above, Reader], folder=tmp_path / "moved")
+    assert isinstance(restored[2], Reader)
     assert restored[2].path == str(tmp_path / "moved" / "data" / "run.csv")
     elsewhere = tmp_path / "graphs"
     saved = graph.dump(folder=elsewhere)
     restored = Graph().load(saved, [Source, Above, Reader], folder=elsewhere)
+    assert isinstance(restored[2], Reader)
     assert restored[2].path == str(tmp_path / "data" / "run.csv")

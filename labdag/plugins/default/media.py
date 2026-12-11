@@ -35,8 +35,8 @@ class ImageBuffer(ld.Node):
 
     KIND = "labdag.image_buffer"
     image = ld.In(ImageType)
-    capacity = ld.In(ld.Number, 30)
-    fps = ld.In(ld.Number, 30)
+    capacity = ld.In(ld.Number, 30, is_required=True)
+    fps = ld.In(ld.Number, 30, is_required=True)
     clear = ld.In(ld.Trigger)
     out = ld.Out(ImageBufferType)
 

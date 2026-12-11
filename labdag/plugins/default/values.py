@@ -3,32 +3,47 @@
 from __future__ import annotations
 
 import labdag as ld
+from labdag.plugins.default._holders import Holder
 
 
-def holder(kind_id: str, kind: ld.DataType, *, drop_files: tuple[str, ...] = ()):
-    """Builds the node that holds a value of a type and sends it on."""
+class Number(Holder[float]):
+    """Holds a value of type Number and sends it on."""
 
-    def update(self: ld.Node, _ports: set[str]) -> None:
-        self.out = self.value
-
-    return type(
-        kind.name,
-        (ld.Node,),
-        {
-            "KIND": kind_id,
-            "__doc__": f"Holds a value of type {kind.name} and sends it on.",
-            "value": ld.In(kind, drop_files=drop_files),
-            "out": ld.Out(kind, like="value"),
-            "update": update,
-        },
-    )
+    KIND = "labdag.number"
+    value = ld.In(ld.Number)
+    out = ld.Out(ld.Number, like="value")
 
 
-Number = holder("labdag.number", ld.Number)
-Text = holder("labdag.text", ld.Text)
-Bool = holder("labdag.bool", ld.Bool)
-Color = holder("labdag.color", ld.Color)
-Path = holder("labdag.path", ld.Path, drop_files=("*",))
+class Text(Holder[str]):
+    """Holds a value of type Text and sends it on."""
+
+    KIND = "labdag.text"
+    value = ld.In(ld.Text)
+    out = ld.Out(ld.Text, like="value")
+
+
+class Bool(Holder[bool]):
+    """Holds a value of type Bool and sends it on."""
+
+    KIND = "labdag.bool"
+    value = ld.In(ld.Bool)
+    out = ld.Out(ld.Bool, like="value")
+
+
+class Color(Holder[str]):
+    """Holds a value of type Color and sends it on."""
+
+    KIND = "labdag.color"
+    value = ld.In(ld.Color)
+    out = ld.Out(ld.Color, like="value")
+
+
+class Path(Holder[str]):
+    """Holds a value of type Path and sends it on."""
+
+    KIND = "labdag.path"
+    value = ld.In(ld.Path, drop_files=("*",))
+    out = ld.Out(ld.Path, like="value")
 
 
 class Textfield(ld.Node):
@@ -39,5 +54,5 @@ class Textfield(ld.Node):
     text = ld.In(ld.Text, is_multiline=True)
     out = ld.Out(ld.Text, like="text")
 
-    def update(self: ld.Node, _ports: set[str]):
+    def update(self, _ports: set[str]):
         self.out = self.text

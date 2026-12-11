@@ -5,8 +5,8 @@ import http.client
 import socket
 import threading
 import time
-from collections.abc import Callable
-from contextlib import closing
+from collections.abc import Callable, Generator
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -27,7 +27,7 @@ def graph():
     assert not errors
 
 
-def until(graph: Graph, condition: Callable[[], bool]):
+def until(graph: Graph, condition: Callable[[], object]):
     deadline = time.monotonic() + 5
     while not condition():
         graph.flush()
@@ -35,7 +35,14 @@ def until(graph: Graph, condition: Callable[[], bool]):
         time.sleep(0.002)
 
 
-def send(graph: Graph, node: ld.Node, payload: str | bytes):
+def collected(node: ld.Node) -> list:
+    """Returns the list that a List node sends."""
+    items = node.sent.get("out", [])
+    assert isinstance(items, list)
+    return items
+
+
+def send(graph: Graph, node: TCP | UDP, payload: str | bytes):
     node.payload = payload
     node.send = False
     node.send = True
@@ -60,8 +67,8 @@ def test_tcp_client_exchanges_utf8_lines_and_reports_disconnect(graph: Graph):
                 assert wire.readline() == b"READ?\n"
             peer.sendall(b"21\xc2")
             peer.sendall(b"\xb0C\r\n\nnext\n")
-            until(graph, lambda: len(lines.items) == 3)
-            assert lines.items == ["21°C", "", "next"]
+            until(graph, lambda: len(collected(lines)) == 3)
+            assert collected(lines) == ["21°C", "", "next"]
         until(graph, lambda: not client.sent["connected"])
 
 
@@ -71,6 +78,7 @@ def test_tcp_listens_again_after_peer_disconnect_and_graph_pause(graph: Graph):
     graph.play()
     until(graph, lambda: node.sent.get("bound_port"))
     port = node.sent["bound_port"]
+    assert isinstance(port, int)
     for data in (b"\xff", b"\x00"):
         with socket.create_connection(("127.0.0.1", port), timeout=5) as peer:
             until(graph, lambda: node.sent.get("connected"))
@@ -92,20 +100,25 @@ def test_tcp_listens_again_after_peer_disconnect_and_graph_pause(graph: Graph):
 def test_graph_can_pause_while_socket_worker_starts(graph: Graph, monkeypatch: pytest.MonkeyPatch):
     starting, release = threading.Event(), threading.Event()
 
-    class SlowRunner(asyncio.Runner):
-        def __enter__(self):
-            starting.set()
-            assert release.wait(5)
-            return super().__enter__()
+    runner = asyncio.Runner
 
-    monkeypatch.setattr(asyncio, "Runner", SlowRunner)
+    @contextmanager
+    def slow_runner(loop_factory: Callable[[], asyncio.AbstractEventLoop] | None = None) -> Generator[asyncio.Runner]:
+        starting.set()
+        assert release.wait(5)
+        with runner(loop_factory=loop_factory) as started:
+            yield started
+
+    monkeypatch.setattr(asyncio, "Runner", slow_runner)
     node = graph.add(UDP)
     node.enabled = True
     graph.play()
     try:
         graph.flush()
         assert starting.wait(5)
-        worker = node.session.thread
+        session = node.session
+        assert session is not None
+        worker = session.thread
         graph.pause()
     finally:
         release.set()
@@ -136,8 +149,8 @@ def test_udp_preserves_datagrams_and_sender(graph: Graph, fmt: str, payload: str
         assert data == wire_data
         peer.sendto(data, address)
         peer.sendto(b"", address)
-        until(graph, lambda: len(packets.items) == 2)
-        assert packets.items == [payload, ""]
+        until(graph, lambda: len(collected(packets)) == 2)
+        assert collected(packets) == [payload, ""]
         assert node.sent["bound_port"] == address[1]
         assert (node.sent["sender_host"], node.sent["sender_port"]) == peer.getsockname()
 
@@ -159,12 +172,17 @@ def test_http_and_webhook_exchange_text_headers_and_error_status(graph: Graph):
     until(graph, lambda: request.sent.get("received"))
     assert request.sent["status"] == 200
     assert request.sent["out"] == listener.reply
-    assert request.sent["response_headers"]["Content-Type"] == "text/plain; charset=utf-8"
+    response_headers = request.sent["response_headers"]
+    assert isinstance(response_headers, dict)
+    assert response_headers["Content-Type"] == "text/plain; charset=utf-8"
     assert listener.sent["target"] == "/webhook?rig=3"
     assert listener.sent["out"] == request.body
-    assert listener.sent["headers"]["Authorization"] == "Bearer test"
-    assert listener.sent["headers"]["Content-Type"] == "application/json"
+    headers = listener.sent["headers"]
+    assert isinstance(headers, dict)
+    assert headers["Authorization"] == "Bearer test"
+    assert headers["Content-Type"] == "application/json"
     (reopened,) = Graph().load(graph.dump([request]), [HTTP])
+    assert isinstance(reopened, HTTP)
     assert reopened.authorization == "Bearer test"
     listener.path = "/changed"
     request.send = False
@@ -204,11 +222,11 @@ def test_http_sends_command_snapshots_in_order(graph: Graph):
                 request.body = command if command in ("POST", "PUT", "PATCH") else ""
                 request.send = False
                 request.send = True
-            until(graph, lambda: len(responses.items) == len(commands))
+            until(graph, lambda: len(collected(responses)) == len(commands))
             assert requests == [
                 (cmd, "/" + cmd, cmd.encode() if cmd in ("POST", "PUT", "PATCH") else b"") for cmd in commands
             ]
-            assert responses.items == ["" if cmd == "HEAD" else cmd + " °" for cmd in commands]
+            assert collected(responses) == ["" if cmd == "HEAD" else cmd + " °" for cmd in commands]
         finally:
             server.shutdown()
             thread.join()
@@ -256,8 +274,8 @@ def test_http_discards_old_response_and_cancels_queued_requests(graph: Graph, li
             request.url = base + "/current"
             request.send = False
             request.send = True
-            until(graph, lambda: "/current" in responses.items)
-            assert responses.items == ["/current"]
+            until(graph, lambda: "/current" in collected(responses))
+            assert collected(responses) == ["/current"]
             assert paths == ["/first", "/current"]
         finally:
             release.set()
@@ -271,6 +289,7 @@ def test_webhook_rejects_invalid_body_and_releases_port(graph: Graph):
     graph.play()
     graph.flush()
     port = node.sent["bound_port"]
+    assert isinstance(port, int)
     with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as client:
         client.request("POST", "/webhook", b"\xff")
         with client.getresponse() as response:

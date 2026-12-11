@@ -5,6 +5,7 @@ import threading
 
 import pytest
 from PyQt6.QtCore import QPointF
+from PyQt6.QtWidgets import QComboBox
 
 from labdag.graph import Graph
 from labdag.plugins.default.system.console import SHELLS, Console
@@ -85,7 +86,9 @@ def test_shell_dropdown_controls_next_trigger_and_survives_reopen(monkeypatch: p
     scene.add(Console, QPointF())
     graph = scene.graph
     (node,) = graph.nodes
+    assert isinstance(node, Console)
     box = scene.node_items[node].fields[node, "shell"][0]
+    assert isinstance(box, QComboBox)
     programs = {"Bash": "bash", "PowerShell": "pwsh or powershell", "WSL": "wsl.exe", "Zsh": "zsh"}
     assert [box.itemText(i) for i in range(box.count())] == list(programs)
     errors = []
@@ -105,4 +108,6 @@ def test_shell_dropdown_controls_next_trigger_and_survives_reopen(monkeypatch: p
     graph.pause()
     restored = Scene.from_data(plugins, scene.dump())
     (saved,) = restored.graph.nodes
-    assert restored.node_items[saved].fields[saved, "shell"][0].currentText() == "Zsh"
+    saved_box = restored.node_items[saved].fields[saved, "shell"][0]
+    assert isinstance(saved_box, QComboBox)
+    assert saved_box.currentText() == "Zsh"

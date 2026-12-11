@@ -484,7 +484,7 @@ class Graph:
         """Lists the node and output name for each data source of an input."""
         return list(self._incoming.get((node, port), ()))
 
-    def resolve(self, node: Node, port: str, links: list[Link] | None = None) -> DataType:
+    def resolve(self, node: Node, port: str, links: Iterable[Link] | None = None) -> DataType:
         """Finds the type that a port carries.
 
         An output of type Any that is like an input carries what that input carries. An input

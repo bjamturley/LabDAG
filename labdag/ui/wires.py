@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable
-from itertools import pairwise
+from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import QLineF, QPointF, QRectF, Qt
@@ -15,6 +14,7 @@ if TYPE_CHECKING:
     from labdag.node import Link
     from labdag.ui.chips import Chip
     from labdag.ui.items import Port
+    from labdag.ui.scene import Scene
 
 # The lengths of a dash and of a gap on a wire that carries a value, in widths of the wire.
 DASHES = [5, 2]
@@ -38,12 +38,19 @@ class Wire(QGraphicsPathItem):
         self.solid = QPen(source.brush().color(), 2)
         self.setPen(self.solid)
         self.setZValue(-1)
-        self.sections = []
+        self.sections: list[tuple[int, QPainterPath]] = []
         # The time at which the dashes stop, and their offset while they run.
         self.flow_end = 0.0
-        self.dash = None
+        self.dash: float | None = None
 
-    def paint(self, painter: QPainter, _option: QStyleOptionGraphicsItem, _widget: QWidget | None = None):
+    def paint(
+        self,
+        painter: QPainter | None,
+        _option: QStyleOptionGraphicsItem | None,
+        widget: QWidget | None = None,  # noqa: ARG002 - Qt passes the widget that the item paints on.
+    ) -> None:
+        if painter is None:
+            return
         start = time.perf_counter()
         pen = self.pen()
         width = pen.widthF() * painter.deviceTransform().m11()
@@ -59,9 +66,9 @@ class Wire(QGraphicsPathItem):
         painter.setPen(pen)
         painter.drawPath(self.path())
         if self.dash is not None:
-            self.scene().stroked += time.perf_counter() - start
+            self.source.item.editor.stroked += time.perf_counter() - start
 
-    def shape(self):
+    def shape(self) -> QPainterPath:
         band = QPainterPathStroker()
         band.setWidth(REACH)
         return band.createStroke(self.path())
@@ -71,6 +78,8 @@ class Wire(QGraphicsPathItem):
     ):
         start = self.source.scenePos()
         end = self.target.scenePos() if self.target else loose_end
+        if end is None:
+            return
         direction = self.source.direction
         if not self.source.is_output:
             start, end = end, start
@@ -106,15 +115,15 @@ class Wire(QGraphicsPathItem):
             start = point
         self.setPath(path)
 
-    def crossing(self, stroke: QLineF):
+    def crossing(self, stroke: QLineF) -> tuple[int, QPointF] | None:
         """Finds the point where a stroke crosses a curve and the tie's place on the wire."""
         bounds = QRectF(stroke.p1(), stroke.p2()).normalized().adjusted(-1, -1, 1, 1)
         for order, curve in self.sections:
             if not bounds.intersects(curve.controlPointRect().adjusted(-1, -1, 1, 1)):
                 continue
             for polyline in curve.toSubpathPolygons():
-                for a, b in pairwise(polyline):
-                    hit, point = stroke.intersects(QLineF(a, b))
+                for index in range(1, len(polyline)):
+                    hit, point = stroke.intersects(QLineF(polyline[index - 1], polyline[index]))
                     if hit == QLineF.IntersectionType.BoundedIntersection:
                         return order, point
         return None
@@ -133,8 +142,10 @@ class Wire(QGraphicsPathItem):
 class ZipTie(QGraphicsPathItem):
     """A movable strap. Each link has a lane across the strap and an order along its wire."""
 
-    def __init__(self, position: QPointF, level: Chip | None, links: dict[Link, int]):
+    def __init__(self, editor: Scene, position: QPointF, level: Chip | None, links: dict[Link, int]):
         super().__init__()
+        # The scene that edits the tie.
+        self.editor = editor
         self.links = links
         self.level = level
         self.setPos(position)
@@ -153,7 +164,14 @@ class ZipTie(QGraphicsPathItem):
         strap.addRoundedRect(QRectF(-2.5, -half - 5, 5, 2 * half + 10), 1.5, 1.5)
         self.setPath(strap)
 
-    def paint(self, painter: QPainter, _option: QStyleOptionGraphicsItem, _widget: QWidget | None = None):
+    def paint(
+        self,
+        painter: QPainter | None,
+        _option: QStyleOptionGraphicsItem | None,
+        widget: QWidget | None = None,  # noqa: ARG002 - Qt passes the widget that the item paints on.
+    ) -> None:
+        if painter is None:
+            return
         pen = self.pen()
         if self.isSelected():
             pen.setColor(Qt.GlobalColor.white)
@@ -161,13 +179,13 @@ class ZipTie(QGraphicsPathItem):
         painter.setBrush(self.brush())
         painter.drawPath(self.path())
 
-    def guides(self):
+    def guides(self) -> Iterator[tuple[Link, tuple[int, QPointF]]]:
         for lane, (link, order) in enumerate(self.links.items()):
             offset = (lane - (len(self.links) - 1) / 2) * SPACING
             yield link, (order, self.pos() + QPointF(0, offset))
 
-    def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: object):
-        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged and self.scene():
-            self.scene().trace()
-            self.scene().edited.emit()
+    def itemChange(self, change: QGraphicsItem.GraphicsItemChange, value: object) -> object:
+        if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged and self.scene() is not None:
+            self.editor.trace()
+            self.editor.edited.emit()
         return super().itemChange(change, value)

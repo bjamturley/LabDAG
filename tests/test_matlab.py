@@ -16,7 +16,6 @@ import numpy as np
 import pytest
 
 from labdag.graph import Graph
-from labdag.node import Node
 from labdag.plugins.default.objects import Table
 from labdag.plugins.default.outputs import SaveTable
 from labdag.plugins.matlab import ARRAY_CLASSES, MATLABFunction, snapshot
@@ -31,7 +30,7 @@ def wait_for(graph: Graph, condition: Callable, timeout: int = 5):
         time.sleep(0.002)
 
 
-def fire(node: Node):
+def fire(node: MATLABFunction):
     node.trigger = True
     node.trigger = False
     node.graph.flush()
@@ -51,8 +50,21 @@ def rig(tmp_path: pathlib.Path):
     graph.pause()
 
 
+class EngineModule(ModuleType):
+    """Stands in for matlab.engine."""
+
+    RejectedExecutionError: type[RuntimeError]
+    start_matlab: Mock
+
+
+class MatlabModule(ModuleType):
+    """Stands in for the matlab package."""
+
+    engine: EngineModule
+
+
 @pytest.fixture
-def sdk(monkeypatch: pytest.MonkeyPatch):
+def sdk(monkeypatch: pytest.MonkeyPatch) -> EngineModule:
     class Array:
         def __init__(self, values: np.ndarray, *, size: tuple, is_complex: bool = False):
             assert np.iscomplexobj(values) == is_complex
@@ -61,10 +73,10 @@ def sdk(monkeypatch: pytest.MonkeyPatch):
         def tomemoryview(self) -> memoryview:
             return memoryview(self.array)
 
-    matlab = ModuleType("matlab")
+    matlab = MatlabModule("matlab")
     for name in set(ARRAY_CLASSES.values()):
         setattr(matlab, name, type(name, (Array,), {}))
-    api = matlab.engine = ModuleType("matlab.engine")
+    api = matlab.engine = EngineModule("matlab.engine")
     api.RejectedExecutionError = type("RejectedExecutionError", (RuntimeError,), {})
     engine = Mock()
     api.start_matlab = Mock(return_value=engine)
@@ -75,7 +87,7 @@ def sdk(monkeypatch: pytest.MonkeyPatch):
     return api
 
 
-def test_peak_call_publishes_one_csv_row_and_reuses_engine(rig: tuple, sdk: ModuleType, tmp_path: pathlib.Path):
+def test_peak_call_publishes_one_csv_row_and_reuses_engine(rig: tuple, sdk: EngineModule, tmp_path: pathlib.Path):
     graph, node, errors = rig
     engine = sdk.start_matlab.return_value
     table = graph.add(Table)
@@ -125,7 +137,7 @@ def test_peak_call_publishes_one_csv_row_and_reuses_engine(rig: tuple, sdk: Modu
 
 
 @pytest.mark.parametrize("change", ["pause", "remove"])
-def test_stopped_call_cancels_off_thread_and_cannot_publish_after_restart(rig: tuple, sdk: ModuleType, change: str):
+def test_stopped_call_cancels_off_thread_and_cannot_publish_after_restart(rig: tuple, sdk: EngineModule, change: str):
     graph, node, errors = rig
     engine = sdk.start_matlab.return_value
     pending = engine.feval.return_value
@@ -158,7 +170,7 @@ def test_stopped_call_cancels_off_thread_and_cannot_publish_after_restart(rig: t
     assert sdk.start_matlab.call_count == 2
 
 
-def test_failures_preserve_results_and_allow_retry(rig: tuple, sdk: ModuleType):
+def test_failures_preserve_results_and_allow_retry(rig: tuple, sdk: EngineModule):
     graph, node, errors = rig
     engine = sdk.start_matlab.return_value
     graph.push(node, "results")
@@ -200,7 +212,7 @@ def test_failures_preserve_results_and_allow_retry(rig: tuple, sdk: ModuleType):
     assert not errors
 
 
-def test_file_and_argument_errors_before_startup(rig: tuple, sdk: ModuleType):
+def test_file_and_argument_errors_before_startup(rig: tuple, sdk: EngineModule):
     _, node, errors = rig
     for value, message in [(None, "argument 1"), (np.array([object()]), "dtype"), (2**63, "int64")]:
         node.args[0].value = value
@@ -214,7 +226,7 @@ def test_file_and_argument_errors_before_startup(rig: tuple, sdk: ModuleType):
     assert "done" not in node.sent
 
 
-def test_startup_lookup_and_function_failures_allow_retry(rig: tuple, sdk: ModuleType, tmp_path: pathlib.Path):
+def test_startup_lookup_and_function_failures_allow_retry(rig: tuple, sdk: EngineModule, tmp_path: pathlib.Path):
     graph, node, errors = rig
     engine = sdk.start_matlab.return_value
     sdk.start_matlab.side_effect = [RuntimeError("license unavailable"), engine]
@@ -253,6 +265,7 @@ def test_saved_graph_opens_without_matlab_and_reports_setup_on_trigger(rig: tupl
     graph.pause()
     reopened = Graph(failed=errors.append)
     copy, _ = reopened.load(saved, [MATLABFunction, Table])
+    assert isinstance(copy, MATLABFunction)
     reopened.play()
     try:
         reopened.flush()
@@ -271,7 +284,7 @@ def test_saved_graph_opens_without_matlab_and_reports_setup_on_trigger(rig: tupl
         reopened.pause()
 
 
-def test_array_results_keep_matlab_dimensions_dtype_and_storage(rig: tuple, sdk: ModuleType):
+def test_array_results_keep_matlab_dimensions_dtype_and_storage(rig: tuple, sdk: EngineModule):
     graph, node, errors = rig
     engine = sdk.start_matlab.return_value
 

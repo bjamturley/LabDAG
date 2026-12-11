@@ -8,19 +8,17 @@ threads, and a figure keeps its plot until the next one is ready. Install with
 
 from __future__ import annotations
 
-import logging
-import threading
-from collections.abc import Callable
 from functools import partial
-from queue import SimpleQueue
 
 import matplotlib as mpl
-import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.figure import Figure
 
 import labdag as ld
 import mne
-from labdag.media.images import Image, ImagePreview, ImageType, ImageView
+from labdag.media.images import ImagePreview, ImageType, ImageView
+from labdag.plugins.mne._plots import Plot, picture
+from labdag.plugins.mne._steps import Step
 from labdag.tables import Name, Table, TablePreview, TableType
 
 MENU = "MNE"
@@ -28,173 +26,34 @@ mpl.use("Agg")
 mne.set_log_level("ERROR")
 mne.viz.set_browser_backend("matplotlib")
 
-RecordingType = ld.DataType("Recording", color="#5c8fd6")
-EpochsType = ld.DataType(
+RecordingType: ld.DataType[mne.io.BaseRaw] = ld.DataType("Recording", color="#5c8fd6")
+EpochsType: ld.DataType[mne.BaseEpochs] = ld.DataType(
     "Epochs",
     color="#d6a05c",
     load_file=mne.read_epochs,
     file_filter="Epochs (*epo.fif *epo.fif.gz);;All files (*)",
 )
-EvokedType = ld.DataType(
+EvokedType: ld.DataType[mne.Evoked] = ld.DataType(
     "Evoked",
     color="#c36bd1",
-    load_file=lambda path: mne.read_evokeds(path)[0],
+    load_file=lambda path: mne.Evoked(path, condition=0),
     file_filter="Evoked (*ave.fif *ave.fif.gz);;All files (*)",
 )
 ld.register_python_type(mne.io.BaseRaw, RecordingType)
 ld.register_python_type(mne.BaseEpochs, EpochsType)
 ld.register_python_type(mne.Evoked, EvokedType)
 SIGNAL = RecordingType | EpochsType | EvokedType
+# The values that a SIGNAL wire carries.
+Signal = mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked
 
 # The factor that turns the SI unit of each kind of channel into microvolts, femtoteslas, or
 # femtoteslas per centimeter.
 SCALE = {"eeg": 1e6, "eog": 1e6, "ecg": 1e6, "emg": 1e6, "mag": 1e15, "grad": 1e13}
 
 
-def scale(data: mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked | mne.time_frequency.Spectrum, picks: str | None = None):
+def scale(data: Signal | mne.time_frequency.Spectrum, picks: str | None = None) -> np.ndarray:
     """Lists the factor of each picked channel as a column."""
     return np.array([SCALE.get(kind, 1.0) for kind in data.get_channel_types(picks)])[:, None]
-
-
-# Held by the thread that draws a plot, as pyplot keeps one state for every thread.
-PYPLOT = threading.Lock()
-# The plots that the figures wait for.
-PLOTS = SimpleQueue()
-
-
-def draw_plots():
-    while True:
-        try:
-            PLOTS.get()()
-        except Exception:
-            logging.getLogger(__name__).exception("MNE plot worker failed")
-
-
-threading.Thread(target=draw_plots, daemon=True, name="MNE plots").start()
-
-
-def picture(plot: Callable, shape: tuple[int, int] | None = None):
-    """Renders the matplotlib figure that `plot()` draws as an image, and closes the figure.
-
-    Given the width and the height of the widget that shows the image, stretches the figure
-    to that shape.
-    """
-    with PYPLOT:
-        drawn = plot()
-        try:
-            if shape is not None:
-                drawn.set_size_inches(4.8, 4.8 * shape[1] / shape[0])
-            drawn.canvas.draw()
-            return Image.from_array(np.asarray(drawn.canvas.buffer_rgba()))
-        finally:
-            plt.close(drawn)
-
-
-class Plot(ImagePreview):
-    """Shows MNE's plot of the value on `out`.
-
-    A worker thread draws the plot, and the figure keeps its plot until the next one is ready.
-    """
-
-    def __init__(self, graph: ld.Graph) -> None:
-        super().__init__(graph)
-        # The value and the shape of the plot that the figure asked for last.
-        self.asked = None
-        # The newest plot.
-        self.image = None
-        self.rendering = False
-        self.plot_error = None
-
-    def plotted(self):
-        """Gives the value that the figure shows."""
-        return self.out
-
-    def plot(self, value: mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked):
-        if isinstance(value, mne.Evoked):
-            return value.plot(show=False)
-        return value.plot(show=False, show_scrollbars=False)
-
-    def draw(self, figure: ImageView):
-        value, shape = self.plotted(), (figure.width(), figure.height())
-        if value is None:
-            self.asked = self.image = self.plot_error = None
-        elif self.asked is None or self.asked[0] is not value or self.asked[1] != shape:
-            self.asked = value, shape
-            if not self.rendering:
-                self.rendering = True
-                PLOTS.put(self.render)
-        figure.set_image(self.image)
-        if self.plot_error is not None:
-            raise ValueError(self.plot_error)
-
-    def render(self):
-        """Takes the newest request when the worker reaches this node."""
-        if self.graph.is_closed:
-            return
-        request = self.asked
-        image = message = None
-        try:
-            if request is not None:
-                image = picture(partial(self.plot, request[0]), request[1])
-        except Exception as error:  # noqa: BLE001 - Report backend failures to the graph thread.
-            message = str(error) or type(error).__name__
-        self.graph.queue(partial(self.show, request, image, message), self)
-
-    def show(self, request: tuple[object, tuple[int, int]] | None, image: Image | None, message: str | None):
-        if request is self.asked:
-            self.plot_error = message
-            if message is None:
-                self.image = image
-        elif self.asked is not None:
-            PLOTS.put(self.render)
-            return
-        self.rendering = False
-        self.graph.updated(self)
-
-
-class Step:
-    """Does its work on a worker thread, as the work takes long on a long recording."""
-
-    def __init__(self, graph: ld.Graph) -> None:
-        super().__init__(graph)
-        # The token of the newest call of `compute`.
-        self.request = None
-
-    def compute(self, work: Callable, *inputs: object, done: Callable | None = None):
-        """Completes this update on the graph thread before downstream nodes run."""
-        self.request = request = object()
-        self.graph.wait_for_update(self, is_waiting=True)
-
-        def receive(result: object) -> None:
-            (done or self.send)(result)
-            self.end_request()
-
-        self.background(
-            partial(work, *inputs),
-            receive,
-            should_keep_latest=True,
-            active=lambda: self.request is request,
-            on_error=self.fail_request,
-        )
-
-    def fail_request(self):
-        try:
-            self.send(None)
-        finally:
-            self.end_request()
-
-    def end_request(self):
-        """Releases downstream nodes and discards later results for this request."""
-        self.request = None
-        self.graph.wait_for_update(self, is_waiting=False)
-
-    def stop(self):
-        if self.request is not None:
-            self.end_request()
-            self.touch()
-
-    def send(self, result: object):
-        self.out = result
 
 
 def offer(node: ld.Node, port: str, names: list[str]):
@@ -202,14 +61,14 @@ def offer(node: ld.Node, port: str, names: list[str]):
     node.set_choices(port, ("", *names))
 
 
-def chosen(node: ld.Node):
+def chosen(node: Pick | BadChannels | Reference, data: Signal) -> list[str]:
     """Offers the channels of the data in each row of `channels` and lists the names chosen."""
     for row in node.channels:
-        offer(node, row.port("name"), node.data.ch_names)
-    return [row.name for row in node.channels if row.name]
+        offer(node, row.port("name"), data.ch_names)
+    return [name for row in node.channels if isinstance(name := row.name, str) and name]
 
 
-class Recording(Plot, Step, ld.Node):
+class Recording(Plot[mne.io.BaseRaw], Step):
     """Reads a recording in any format that MNE knows by its file name."""
 
     KIND = "labdag.mne.recording"
@@ -225,7 +84,7 @@ class Recording(Plot, Step, ld.Node):
                 self.out = None
 
 
-class Filter(Plot, Step, ld.Node):
+class Filter(Plot[mne.io.BaseRaw], Step):
     """Keeps the frequencies from low to high and removes the notch frequency with its harmonics.
 
     Leave a field blank to skip that part.
@@ -245,9 +104,7 @@ class Filter(Plot, Step, ld.Node):
             self.end_request()
 
     @staticmethod
-    def filtered(
-        data: mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked, low: float | None, high: int | None, notch: float | None
-    ) -> mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked:
+    def filtered(data: mne.io.BaseRaw, low: float | None, high: float | None, notch: float | None) -> mne.io.BaseRaw:
         data = data.copy()
         if low is not None or high is not None:
             data.filter(low, high)
@@ -256,12 +113,12 @@ class Filter(Plot, Step, ld.Node):
         return data
 
 
-class Resample(Plot, Step, ld.Node):
+class Resample(Plot[Signal], Step):
     """Changes the sampling rate to a number of samples per second."""
 
     KIND = "labdag.mne.resample"
     data = ld.In(SIGNAL)
-    rate = ld.In(ld.Number, 250)
+    rate = ld.In(ld.Number, 250, is_required=True)
     out = ld.Out(ld.Any, like="data")
 
     def update(self, _ports: set[str]):
@@ -271,7 +128,7 @@ class Resample(Plot, Step, ld.Node):
             self.end_request()
 
 
-class Crop(Plot, Step, ld.Node):
+class Crop(Plot[Signal], Step):
     """Keeps the samples from begin to end, in seconds. A blank field keeps that end."""
 
     KIND = "labdag.mne.crop"
@@ -288,7 +145,7 @@ class Crop(Plot, Step, ld.Node):
         self.compute(lambda data, end: data.copy().crop(begin, end), self.data, self.end)
 
 
-class Pick(Plot, Step, ld.Node):
+class Pick(Plot[Signal], Step):
     """Keeps the channels you list. A blank list keeps every channel."""
 
     KIND = "labdag.mne.pick"
@@ -300,11 +157,11 @@ class Pick(Plot, Step, ld.Node):
         if self.data is None:
             self.end_request()
             return
-        names = chosen(self)
+        names = chosen(self, self.data)
         self.compute(lambda data: data.copy().pick(names) if names else data, self.data)
 
 
-class Montage(Plot, Step, ld.Node):
+class Montage(Plot[Signal], Step):
     """Gives each channel the position that a standard cap layout assigns to its name.
 
     Scalp maps and interpolation need positions. A channel that the layout lacks gets none.
@@ -325,11 +182,11 @@ class Montage(Plot, Step, ld.Node):
         else:
             self.end_request()
 
-    def plot(self, value: mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked):
+    def plot(self, value: Signal) -> Figure:
         return value.plot_sensors(show_names=True, show=False)
 
 
-class BadChannels(Plot, Step, ld.Node):
+class BadChannels(Plot[Signal], Step):
     """Marks the channels you list as bad. Interpolate rebuilds each from its neighbors.
 
     MNE leaves a channel marked bad out of references, component fits, and averages.
@@ -343,20 +200,19 @@ class BadChannels(Plot, Step, ld.Node):
 
     def update(self, _ports: set[str]):
         if self.data is not None:
-            self.compute(partial(self.marked, interpolate=self.interpolate), self.data, chosen(self))
+            # A blank interpolate leaves the bad channels as they are.
+            self.compute(partial(self.marked, interpolate=bool(self.interpolate)), self.data, chosen(self, self.data))
         else:
             self.end_request()
 
     @staticmethod
-    def marked(
-        data: mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked, names: list[str], *, interpolate: bool
-    ) -> mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked:
+    def marked(data: Signal, names: list[str], *, interpolate: bool) -> Signal:
         data = data.copy()
         data.info["bads"] += names
         return data.interpolate_bads() if interpolate else data
 
 
-class Reference(Plot, Step, ld.Node):
+class Reference(Plot[Signal], Step):
     """References EEG to the mean of the channels you list, or of every channel for a blank list."""
 
     KIND = "labdag.mne.reference"
@@ -366,13 +222,13 @@ class Reference(Plot, Step, ld.Node):
 
     def update(self, _ports: set[str]):
         if self.data is not None:
-            names = chosen(self) or "average"
+            names = chosen(self, self.data) or "average"
             self.compute(lambda data: data.copy().set_eeg_reference(names), self.data)
         else:
             self.end_request()
 
 
-class ICA(Plot, Step, ld.Node):
+class ICA(Plot[mne.io.BaseRaw | mne.BaseEpochs], Step):
     """Splits the signal into independent components and removes the ones you list.
 
     The figure maps each component on the scalp, or traces each one if the channels have no
@@ -383,7 +239,7 @@ class ICA(Plot, Step, ld.Node):
 
     KIND = "labdag.mne.ica"
     data = ld.In(RecordingType | EpochsType)
-    components = ld.In(ld.Number, 15)
+    components = ld.In(ld.Number, 15, is_required=True)
     exclude = ld.Stack(component=ld.In(ld.Number, None))
     out = ld.Out(ld.Any, like="data")
 
@@ -405,8 +261,7 @@ class ICA(Plot, Step, ld.Node):
             fit = mne.preprocessing.ICA(job[1], random_state=0).fit
             self.compute(fit, job[0], done=self.fitted)
         if self.fit is not None:
-            rows = [row.component for row in self.exclude]
-            self.fit.exclude = [int(number) for number in rows if number is not None]
+            self.fit.exclude = [int(number) for row in self.exclude if isinstance(number := row.component, int | float)]
             self.compute(lambda fit, data: fit.apply(data.copy()), self.fit, self.data)
 
     def fitted(self, fit: mne.preprocessing.ICA):
@@ -419,14 +274,18 @@ class ICA(Plot, Step, ld.Node):
             self.job = None
         super().stop()
 
-    def plot(self, value: mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked):
+    def plot(self, value: mne.io.BaseRaw | mne.BaseEpochs) -> Figure:
+        # The worker can reach a plot after new data discards the fit.
+        fit = self.fit
+        if fit is None:
+            raise ValueError("The components are not ready.")
         if value.get_montage() is None:
-            return self.fit.plot_sources(value, show=False, show_scrollbars=False)
-        rows = -(-self.fit.n_components_ // 5)
-        return self.fit.plot_components(nrows=rows, ncols=5, show=False)
+            return fit.plot_sources(value, show=False, show_scrollbars=False)
+        rows = -(-fit.n_components_ // 5)
+        return fit.plot_components(nrows=rows, ncols=5, show=False)
 
 
-def events_of(recording: mne.io.BaseRaw):
+def events_of(recording: mne.io.BaseRaw) -> tuple[np.ndarray, dict[str, int]]:
     """Reads events from annotations, or from the trigger channel of a recording without any."""
     if len(recording.annotations):
         return mne.events_from_annotations(recording)
@@ -451,7 +310,7 @@ class Events(TablePreview):
         self.out = Table({"time": times, "label": [labels[code] for code in events[:, 2]]})
 
 
-class Epoch(Plot, Step, ld.Node):
+class Epoch(Plot[mne.BaseEpochs], Step):
     """Cuts a trial from `before` seconds ahead of each event to `after` seconds past it.
 
     Uses the events of the recording unless a table with a time and a label column arrives on
@@ -462,8 +321,8 @@ class Epoch(Plot, Step, ld.Node):
     KIND = "labdag.mne.epoch"
     recording = ld.In(RecordingType)
     events = ld.In(TableType)
-    before = ld.In(ld.Number, 0.2)
-    after = ld.In(ld.Number, 0.5)
+    before = ld.In(ld.Number, 0.2, is_required=True)
+    after = ld.In(ld.Number, 0.5, is_required=True)
     baseline = ld.In(ld.Bool, default=True)
     reject = ld.In(ld.Number, None)
     out = ld.Out(EpochsType)
@@ -495,7 +354,7 @@ class Epoch(Plot, Step, ld.Node):
         )
 
 
-class Average(Plot, ld.Node):
+class Average(Plot[mne.Evoked]):
     """Averages the trials of one condition, or every trial for a blank choice."""
 
     KIND = "labdag.mne.average"
@@ -508,7 +367,7 @@ class Average(Plot, ld.Node):
         self.out = (self.epochs[self.condition] if self.condition else self.epochs).average()
 
 
-class Contrast(Plot, ld.Node):
+class Contrast(Plot[mne.Evoked]):
     """Subtracts response b from response a."""
 
     KIND = "labdag.mne.contrast"
@@ -520,7 +379,7 @@ class Contrast(Plot, ld.Node):
         self.out = mne.combine_evoked([self.a, self.b], [1, -1])
 
 
-class Topomap(ImagePreview, Step, ld.Node):
+class Topomap(ImagePreview, Step, ld.Node[ImageView]):
     """Maps a response on the scalp at each time you list, in seconds.
 
     For a blank list, MNE spreads the maps over the response.
@@ -539,7 +398,7 @@ class Topomap(ImagePreview, Step, ld.Node):
         self.compute(picture, partial(self.evoked.plot_topomap, times or "auto", show=False))
 
 
-class Spectrum(Plot, Step, ld.Node):
+class Spectrum(Plot[mne.time_frequency.Spectrum], Step):
     """Estimates the power of each channel at each frequency from low to high.
 
     Power is in microvolts squared per hertz for EEG. Epochs give the mean over trials.
@@ -547,14 +406,14 @@ class Spectrum(Plot, Step, ld.Node):
 
     KIND = "labdag.mne.spectrum"
     data = ld.In(SIGNAL)
-    low = ld.In(ld.Number, 1)
-    high = ld.In(ld.Number, 40)
+    low = ld.In(ld.Number, 1, is_required=True)
+    high = ld.In(ld.Number, 40, is_required=True)
     frequencies = ld.Out(ld.Array)
     power = ld.Out(ld.Array)
 
     def __init__(self, graph: ld.Graph) -> None:
         super().__init__(graph)
-        self.spectrum = None
+        self.spectrum: mne.time_frequency.Spectrum | None = None
 
     def update(self, _ports: set[str]):
         if self.data is not None:
@@ -563,13 +422,14 @@ class Spectrum(Plot, Step, ld.Node):
             self.end_request()
 
     @staticmethod
-    def estimated(
-        data: mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked, low: float, high: float
-    ) -> mne.time_frequency.Spectrum:
-        spectrum = data.compute_psd(fmin=low, fmax=high)
-        return spectrum.average() if isinstance(data, mne.BaseEpochs) else spectrum
+    def estimated(data: Signal, low: float, high: float) -> mne.time_frequency.Spectrum:
+        if isinstance(data, mne.BaseEpochs):
+            return data.compute_psd(fmin=low, fmax=high).average()
+        return data.compute_psd(fmin=low, fmax=high)
 
-    def send(self, spectrum: mne.time_frequency.Spectrum):
+    def send(self, result: object):
+        # A failed estimate sends None.
+        spectrum = result if isinstance(result, mne.time_frequency.Spectrum) else None
         self.spectrum = spectrum
         if spectrum is None:
             self.frequencies = self.power = None
@@ -577,14 +437,14 @@ class Spectrum(Plot, Step, ld.Node):
             power = spectrum.get_data() * scale(spectrum) ** 2
             self.frequencies, self.power = spectrum.freqs, power
 
-    def plotted(self):
+    def plotted(self) -> mne.time_frequency.Spectrum | None:
         return self.spectrum
 
-    def plot(self, value: mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked):
+    def plot(self, value: mne.time_frequency.Spectrum) -> Figure:
         return value.plot(show=False)
 
 
-class Samples(Step, ld.Node):
+class Samples(Step):
     """Sends the samples of one channel, or of every channel for a blank choice.
 
     Time is in seconds. Samples are in microvolts for EEG and in femtoteslas for MEG.
@@ -604,11 +464,12 @@ class Samples(Step, ld.Node):
         self.compute(self.scaled, self.data, self.channel or None)
 
     @staticmethod
-    def scaled(data: mne.io.BaseRaw | mne.BaseEpochs | mne.Evoked, picks: str | None) -> tuple[np.ndarray, np.ndarray]:
+    def scaled(data: Signal, picks: str | None) -> tuple[np.ndarray, np.ndarray]:
         return data.times, np.squeeze(data.get_data(picks) * scale(data, picks))
 
     def send(self, result: object):
-        self.time, self.samples = result if result is not None else (None, None)
+        # A failed read sends None.
+        self.time, self.samples = result if isinstance(result, tuple) else (None, None)
 
 
 class Measure(ld.Node):

@@ -1,6 +1,10 @@
 """Undo and redo canvas edits with snapshots."""
 
+from __future__ import annotations
+
+from collections.abc import Generator
 from contextlib import contextmanager
+from typing import TYPE_CHECKING
 
 from PyQt6.QtCore import (
     QPointF,
@@ -8,6 +12,9 @@ from PyQt6.QtCore import (
 
 import labdag as ld
 from labdag.ui.chips import Chip
+
+if TYPE_CHECKING:
+    from labdag.ui.scene import Scene
 
 UNDOS = 100
 ABSENT = object()
@@ -25,7 +32,7 @@ def differences(before: dict, after: dict) -> dict:
 
 
 class History:
-    def state(self) -> dict:
+    def state(self: Scene) -> dict:
         """Describes each part of the canvas that an edit changes.
 
         The parts are the look, the place, and the chip of each node and of each chip, the
@@ -55,21 +62,23 @@ class History:
                     state[element, "value", port] = value
         return state
 
-    def begin(self) -> bool:
+    def begin(self: Scene) -> bool:
         """Starts an edit that `commit` ends. Returns False inside another edit, which it joins."""
         if self.before is not None:
             return False
         self.before = self.state()
         return True
 
-    def commit(self):
+    def commit(self: Scene):
         """Ends an edit and keeps what it changed, for `undo`."""
         self.prune_ties()
         before, self.before = self.before, None
+        if before is None:
+            return
         self.record(differences(before, self.state()))
 
     @contextmanager
-    def edit(self):
+    def edit(self: Scene) -> Generator[None]:
         """Keeps what the edit inside changes, for `undo`."""
         outermost = self.begin()
         try:
@@ -78,26 +87,26 @@ class History:
             if outermost:
                 self.commit()
 
-    def record(self, changes: dict):
+    def record(self: Scene, changes: dict):
         """Keeps the parts that an edit changed, with the value of each before and after."""
         if changes:
             self.undos.append(changes)
             del self.undos[:-UNDOS]
             self.redos.clear()
 
-    def undo(self):
+    def undo(self: Scene):
         """Takes back the latest edit."""
         if self.undos and self.before is None:
             self.redos.append(self.undos.pop())
             self.restore(self.redos[-1], 0)
 
-    def redo(self):
+    def redo(self: Scene):
         """Makes the edit that `undo` took back last."""
         if self.redos and self.before is None:
             self.undos.append(self.redos.pop())
             self.restore(self.undos[-1], 1)
 
-    def restore(self, changes: dict, side: int):
+    def restore(self: Scene, changes: dict, side: int):
         """Gives each part that an edit changed the value it had before or after the edit.
 
         A node or a chip that this side lacks leaves the canvas, and one that it has returns,
@@ -193,7 +202,7 @@ class History:
         self.rewire()
         self.edited.emit()
 
-    def restack(self, node: ld.Node, stacks: dict[str, list[int]]):
+    def restack(self: Scene, node: ld.Node, stacks: dict[str, list[int]]):
         """Gives the stacks of a node the entries of a state, in order."""
         for stack, keys in stacks.items():
             for key in keys:
